@@ -1,7 +1,7 @@
 ---
 type: data-science
 complexity: simple
-status: in review
+status: done
 ---
 
 <!-- status: todo | in progress | in review | done | blocked |
@@ -46,3 +46,7 @@ What the fix changed in `notebooks/linear_ansatz_solutions.ipynb`, and why (the 
 7. Flag, unchanged: lam = lam0 exp(-q^2 / (2 l^2)) is the spectrum of a real-space Gaussian of width 1/l (a test checks this); the width is l only if written exp(-l^2 q^2 / 2). The two agree at l = 1.
 
 With sx = sy = [1, 1] the two modes coincide, so c^1 = c^2 and the 3D curve is the diagonal.
+
+## Review
+
+A correctness and style review found 11 findings: a merge collision with the PI's untracked notebook (handled by the PM with a backup); the 3D panel not full-width; c indistinguishable from the pole; unvalidated helper inputs; vacuous uniqueness and q-grid tests; format; the changelog cell; a relative tmp path; a weak notebook test; and module conventions. All are fixed. A confirmation review verified that the tests fail on deliberately broken code (the old spurious-root solver, sY in h, the wrong lam convention, 1/V, a missing 2 pi) and found 3 low edge cases (empty inputs, non-finite r, delta = 0 at the boundary), fixed in this commit series.
