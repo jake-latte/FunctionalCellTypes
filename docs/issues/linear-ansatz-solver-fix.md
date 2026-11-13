@@ -32,3 +32,17 @@ PI's layout kept; every gamma drawn as a curve; 3D box aspect with gamma as the 
 - Uniqueness: c above the pole, residual ~0, d_q > 0, for gamma in {0, 0.5, 1, 2} on the notebook lattice.
 - q-grid: Nd^d modes, symmetric, (1/N) sum_q lam_q equals the real-space kernel diagonal.
 - Notebook executes headless in well under a minute; figure saved to `tmp/linear_ansatz_solutions.png`; ruff clean.
+
+## Findings
+
+What the fix changed in `notebooks/linear_ansatz_solutions.ipynb`, and why (the seven points above):
+
+1. The root is the unique physical one: `fct.linear_theory.ansatz_solution` solves each mode and gamma with the bracketed `physical_root` above the pole gamma sYhat sqrt(max h). Roots between poles exist (a test shows one) but are not physical. The multistart is gone.
+2. The sum is (1/N) with N = Nd^d modes; the continuum limit is a^d int_BZ d^dq/(2 pi)^d.
+3. `lattice_q` gives the FFT-ordered grid 2 pi fftfreq(Nd, a) per dimension.
+4. h uses sXhat^2 in its denominator (hidden while sX = sY).
+5. Newton, with no cap or bracket, is replaced by bisection.
+6. Plots: the data panel draws sY for the second bar; the 3D panel draws every gamma as a curve with the pole dashed; the layout went from 2x2 to 2x3 with a new top-right panel of c minus the pole on a log axis, because c sits within 1e-3 of the pole and the two curves overlap on a linear axis. The 3D axes are placed explicitly so gamma uses the figure width.
+7. Flag, unchanged: lam = lam0 exp(-q^2 / (2 l^2)) is the spectrum of a real-space Gaussian of width 1/l (a test checks this); the width is l only if written exp(-l^2 q^2 / 2). The two agree at l = 1.
+
+With sx = sy = [1, 1] the two modes coincide, so c^1 = c^2 and the 3D curve is the diagonal.
