@@ -453,6 +453,46 @@ def solve_mode(
     return Mode(c, pi * c**2 / (c**2 - sy2 * h), _tau(h, sy2, c))
 
 
+def lattice_q(Nd: int, a: float, d: int) -> torch.Tensor:
+    """(Nd^d, d) float64 Fourier modes q = 2 pi n / L of a periodic lattice of Nd sites per
+    dimension with spacing a (L = Nd a), in FFT order per dimension, covering [-pi/a, pi/a)."""
+    if Nd < 1 or d < 1 or not a > 0:
+        raise ValueError(f"need Nd >= 1, d >= 1, a > 0; got Nd={Nd}, d={d}, a={a}")
+    axis = 2 * torch.pi * torch.fft.fftfreq(Nd, d=a, dtype=torch.float64)
+    grids = torch.meshgrid(*(axis for _ in range(d)), indexing="ij")
+    return torch.stack([g.flatten() for g in grids], dim=1)
+
+
+def ansatz_roots(
+    lam: ArrayOrTensor,
+    sx2: ArrayOrTensor,
+    sy2: ArrayOrTensor,
+    r: float,
+    delta: float,
+    gammas: ArrayOrTensor,
+) -> np.ndarray:
+    """(G, P) physical roots c of eq:linear-soln at sigma = 0 for each target strength gamma
+    (rows) and data mode mu (columns), with sx2, sy2 the (P,) hatted data variances.
+
+    Under the ansatz the modes decouple and each root is unique, so no search is needed: gamma
+    multiplies the target, i.e. sY2hat -> gamma^2 sY2hat in `physical_root`.
+    """
+    sx2, sy2, gammas = _array(sx2, "sx2"), _array(sy2, "sy2"), _array(gammas, "gammas")
+    if sx2.shape != sy2.shape:
+        raise ValueError(f"sx2 {sx2.shape} and sy2 {sy2.shape} must have the same shape")
+    hs = [pi_lam(lam, s, 0.0, r) for s in sx2]
+    return np.array([[physical_root(h, g**2 * s, delta) for h, s in zip(hs, sy2)] for g in gammas])
+
+
+def ansatz_poles(
+    lam: ArrayOrTensor, sx2: ArrayOrTensor, sy2: ArrayOrTensor, r: float, gammas: ArrayOrTensor
+) -> np.ndarray:
+    """(G, P) the pole gamma sYhat sqrt(max_q h_q) of each mode: c must stay above it."""
+    sx2, sy2, gammas = _array(sx2, "sx2"), _array(sy2, "sy2"), _array(gammas, "gammas")
+    hmax = np.array([pi_lam(lam, s, 0.0, r).max() for s in sx2])
+    return gammas[:, None] * np.sqrt(sy2 * hmax)[None, :]
+
+
 def _tau(h: np.ndarray, sy2: float, c: float) -> float:
     """tau = sY2 max_q h_q / c^2 (eq:knobs)."""
     return sy2 * h.max() / c**2
