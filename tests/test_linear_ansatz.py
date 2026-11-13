@@ -2,6 +2,7 @@
 on the Fourier modes of a periodic lattice."""
 
 import math
+from pathlib import Path
 
 import numpy as np
 import pytest
@@ -57,7 +58,7 @@ def test_constant_spectrum_recovers_the_closed_form_root(gamma, sx, sy, r, delta
 def test_vanishing_delta_matches_the_quadratic():
     # tex eq:isotropic-solution: c = [h + sqrt(h^2 + 4 s h)] / 2 as delta -> 0
     h, s = 0.37, 1.7
-    lam, sx2, r = 1.0, 0.37, 0.0  # r = 0, lam = 1: h = sx2
+    sx2, r = 0.37, 0.0  # r = 0 and lam = 1: h = sx2
     c = ansatz_roots(np.ones(20), np.array([sx2]), np.array([s]), r, 1e-12, np.array([1.0]))[0, 0]
     assert c == pytest.approx((h + math.sqrt(h**2 + 4 * s * h)) / 2, rel=1e-9)
 
@@ -151,3 +152,15 @@ def test_kernel_diagonal_is_the_mean_of_lam_over_the_lattice():
     assert np.allclose(K.real, K.real.T)
     # (1/N) sum_q -> a int dq/(2 pi); a Gaussian of width 1 integrates to a / sqrt(2 pi)
     assert lam.mean() == pytest.approx(a / math.sqrt(2 * math.pi), rel=1e-6)
+
+
+def test_notebook_executes_and_saves_the_figure():
+    import nbformat
+    from nbclient import NotebookClient
+
+    repo = Path(__file__).parents[1]
+    nb = nbformat.read(repo / "notebooks" / "linear_ansatz_solutions.ipynb", 4)
+    NotebookClient(
+        nb, timeout=120, kernel_name="python3", resources={"metadata": {"path": str(repo)}}
+    ).execute()
+    assert (repo / "tmp" / "linear_ansatz_solutions.png").stat().st_size > 0
