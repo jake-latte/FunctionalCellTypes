@@ -144,6 +144,11 @@ def test_pole_is_gamma_sy_sqrt_max_h():
         ({"lam": np.ones((4, 2))}, "1-D"),
         ({"sx2": [1.0], "sy2": [1.0, 1.0]}, "same shape"),
         ({"delta": 0.0}, "delta"),
+        ({"delta": float("nan")}, "delta"),
+        ({"r": float("inf")}, "r must be finite"),
+        ({"gammas": []}, "gammas must not be empty"),
+        ({"sx2": [], "sy2": []}, "sx2 must not be empty"),
+        ({"lam": np.array([])}, "lam must not be empty"),
     ],
 )
 def test_invalid_inputs_are_rejected(kwargs, match):

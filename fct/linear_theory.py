@@ -468,10 +468,12 @@ def lattice_q(Nd: int, a: float, d: int) -> np.ndarray:
 
 
 def _check_vector(**values: np.ndarray) -> None:
-    """Raise naming the first value that is not a 1-D array of finite entries >= 0."""
+    """Raise naming the first value that is not a non-empty 1-D array of entries >= 0."""
     for name, v in values.items():
         if v.ndim != 1:
             raise ValueError(f"{name} must be 1-D (wrap a scalar in a list), got shape {v.shape}")
+        if v.size == 0:
+            raise ValueError(f"{name} must not be empty")
         if not (v >= 0).all():
             raise ValueError(f"{name} must be >= 0 everywhere, got min {v.min()}")
 
@@ -496,6 +498,10 @@ def ansatz_solution(
         _array(x, n) for x, n in ((lam, "lam"), (sx2, "sx2"), (sy2, "sy2"), (gammas, "gammas"))
     )
     _check_nonnegative(r=r)
+    if not np.isfinite(r):
+        raise ValueError(f"r must be finite, got {r}")
+    if not delta > 0:
+        raise ValueError(f"delta must be > 0, got {delta}")
     _check_vector(lam=lam, sx2=sx2, sy2=sy2, gammas=gammas)
     if sx2.shape != sy2.shape:
         raise ValueError(f"sx2 {sx2.shape} and sy2 {sy2.shape} must have the same shape")
