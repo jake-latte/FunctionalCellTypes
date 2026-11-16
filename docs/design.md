@@ -148,8 +148,8 @@ with `train.make_net_from_config`.
 Teacher = Literal["gaussian", "orthonormal"]       # the linear teacher's map type (DataConfig, LinearTeacherParams)
 def reject_latent_range(data: Any) -> None        # ValueError naming latent_min / latent_max if a raw mapping
                                                   # still carries the removed latent_range (a before-validator of both models)
-def check_latent_interval(latent_min, latent_max) -> None   # ValueError unless latent_min < latent_max and
-                                                  # latent_max - latent_min is finite (an after-validator of both models)
+def check_latent_interval(latent_min, latent_max, n_latents) -> None   # ValueError unless every latent's interval has lo < hi and a finite
+                                                  # width and a list bound has n_latents entries (fct.schema.per_latent_bounds; an after-validator of both models)
 class DataConfig(BaseModel):      # model_config = ConfigDict(extra="forbid") on every model
     task: Literal["position", "linear_teacher", "object_action", "what_where"] = "position"
     P: int = 4096; D_in: int = 64
@@ -159,7 +159,7 @@ class DataConfig(BaseModel):      # model_config = ConfigDict(extra="forbid") on
     embedding: Literal["linear", "fourier"] = "fourier"
     # linear_teacher
     n_latents: int = 3                              # k latents, iid uniform on [latent_min, latent_max]
-    latent_min: float = -1.0; latent_max: float = 1.0   # finite, latent_min < latent_max with a finite difference; a config with the
+    latent_min: float | list[float] = -1.0; latent_max: float | list[float] = 1.0   # each a float (all latents) or n_latents floats (latent i on [latent_min[i], latent_max[i]]); finite, lo < hi with a finite difference per latent; a config with the
                                                     # removed latent_range fails naming these two
     teacher: Teacher = "gaussian"                   # Literal["gaussian", "orthonormal"]. W_X, W_Y: iid N(0, 1/k), or the
                                                     # sign-canonical Q factor of those same draws (orthonormal columns,
@@ -250,7 +250,7 @@ def resolve_device(cfg: Config) -> torch.device   # "auto" -> cuda if available 
 def resolve_dtype(name: str) -> torch.dtype
 ```
 
-`task` selects the generator and only that task's fields are read; the fields of other tasks are ignored but still enter the cache hash (changing one makes an existing data cache stale). Fields are range-constrained (sizes and intervals >= 1, rates and scales > 0, `target_accept` in (0,1), `tilt_floor` in [0,1); `D_in` must be even for the position task with `embedding="fourier"`; for `linear_teacher`, `D_in` (the number of features m of both x and y) must exceed `n_latents`; `max_objects` >= 0 while `n_latents`, `grid_size`, `n_motifs` are >= 1; `latent_min < latent_max`; `max_objects <= grid_size**2`, `n_motifs <= 511`, and for `object_action` / `what_where` `D_in` must equal the fixed 2*G*G / 81), and `load_config` raises `ValidationError` naming the field.
+`task` selects the generator and only that task's fields are read; the fields of other tasks are ignored but still enter the cache hash (changing one makes an existing data cache stale). Fields are range-constrained (sizes and intervals >= 1, rates and scales > 0, `target_accept` in (0,1), `tilt_floor` in [0,1); `D_in` must be even for the position task with `embedding="fourier"`; for `linear_teacher`, `D_in` (the number of features m of both x and y) must exceed `n_latents`; `max_objects` >= 0 while `n_latents`, `grid_size`, `n_motifs` are >= 1; `latent_min < latent_max` (per latent; a list bound has `n_latents` entries); `max_objects <= grid_size**2`, `n_motifs <= 511`, and for `object_action` / `what_where` `D_in` must equal the fixed 2*G*G / 81), and `load_config` raises `ValidationError` naming the field.
 
 ## activations.py
 

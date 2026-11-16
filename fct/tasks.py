@@ -20,6 +20,8 @@ from typing import TYPE_CHECKING
 import torch
 from torch import Tensor
 
+from fct.schema import LatentBound, per_latent_bounds
+
 if TYPE_CHECKING:
     from fct.config import DataConfig
 
@@ -91,8 +93,25 @@ def _orthonormal_columns(w: Tensor) -> Tensor:
     return q * sign
 
 
+def _scale_latents(u: Tensor, lo: LatentBound, hi: LatentBound) -> Tensor:
+    """Latents on [lo, hi] from `u` (P, k) uniform on [0, 1): column i is lo_i + (hi_i - lo_i) u_i.
+
+    Scalar bounds keep the one-line formula, so the values (hence every existing dataset) are
+    bit for bit what they were; per-latent bounds are the same formula with (k,) tensors, the
+    widths taken in double precision like the scalar's Python float.
+    """
+    if not isinstance(lo, list) and not isinstance(hi, list):
+        return lo + (hi - lo) * u
+    k = u.shape[1]
+    los, his = per_latent_bounds(lo, hi, k)
+    lo_t = torch.tensor(los, dtype=u.dtype, device=u.device)
+    width = torch.tensor([b - a for a, b in zip(los, his)], dtype=u.dtype, device=u.device)
+    return lo_t + width * u
+
+
 def linear_teacher(cfg: DataConfig, device: torch.device, dtype: torch.dtype) -> Dataset:
-    """x = Z W_X^T and y = Z W_Y^T for latents Z (P, k) iid uniform on [latent_min, latent_max].
+    """x = Z W_X^T and y = Z W_Y^T for latents Z (P, k) independent and uniform on
+    [latent_min, latent_max] (each bound a float, or one float per latent).
 
     W_X and W_Y are (m, k) with iid N(0, 1/k) entries, fixed by the seed; m = cfg.D_in is the
     number of features of both x and y. With cfg.teacher = "orthonormal" each map is replaced
@@ -102,10 +121,12 @@ def linear_teacher(cfg: DataConfig, device: torch.device, dtype: torch.dtype) ->
     and y falls by a factor of about k / m. Every latent is its own factor and its own group.
     """
     _validate_linear_teacher(cfg)
-    k, m, lo, hi = cfg.n_latents, cfg.D_in, cfg.latent_min, cfg.latent_max
+    k, m = cfg.n_latents, cfg.D_in
     gen = torch.Generator().manual_seed(cfg.seed)
     # With the default [-1, 1] this is -1 + 2 * rand, bit for bit the symmetric 2 * rand - 1.
-    z = lo + (hi - lo) * torch.rand((cfg.P, k), dtype=dtype, generator=gen)
+    z = _scale_latents(
+        torch.rand((cfg.P, k), dtype=dtype, generator=gen), cfg.latent_min, cfg.latent_max
+    )
     w_x = torch.randn((m, k), dtype=dtype, generator=gen) / k**0.5
     w_y = torch.randn((m, k), dtype=dtype, generator=gen) / k**0.5
     if cfg.teacher == "orthonormal":
@@ -373,10 +394,10 @@ def _teacher_maps(cfg: DataConfig, reference: Dataset) -> tuple[Tensor, Tensor]:
 def latent_lattice_dataset(cfg: DataConfig, reference: Dataset) -> Dataset:
     """One sample per point of the lattice {lo, mid, hi}^k of a linear teacher's latents.
 
-    k = cfg.n_latents, lo = cfg.latent_min, hi = cfg.latent_max and mid = (lo + hi) / 2, giving
-    3^k rows. Row i is the i-th element of the Cartesian product of (lo, mid, hi) taken k times:
-    z0 varies slowest, the last latent fastest, so row i is reproducible from i alone (digit j
-    of i in base 3, most significant first, selects latent j's value from (lo, mid, hi)). x and
+    k = cfg.n_latents, and for latent i lo_i, hi_i = its bounds (`latent_min`, `latent_max`, a
+    float or one per latent) and mid_i = (lo_i + hi_i) / 2, giving 3^k rows. Row i is the i-th element of the Cartesian product of the k triples
+    (lo_i, mid_i, hi_i): z0 varies slowest, the last latent fastest, so row i is reproducible from i alone (digit j
+    of i in base 3, most significant first, selects latent j's value from its triple). x and
     y use the W_X and W_Y in `reference.extras`, so the points are held-out data of the same
     teacher. Pure: nothing is read or written on disk.
 
@@ -390,11 +411,13 @@ def latent_lattice_dataset(cfg: DataConfig, reference: Dataset) -> Dataset:
             f"latent_lattice_dataset is defined for task 'linear_teacher', not {cfg.task!r}"
         )
     w_x, w_y = _teacher_maps(cfg, reference)
-    k, lo, hi = cfg.n_latents, cfg.latent_min, cfg.latent_max
-    values = torch.tensor(
-        [lo, (lo + hi) / 2, hi], dtype=reference.x.dtype, device=reference.x.device
-    )
-    z = torch.cartesian_prod(*[values] * k).reshape(-1, k)  # reshape: k = 1 yields a 1-D tensor
+    k = cfg.n_latents
+    los, his = per_latent_bounds(cfg.latent_min, cfg.latent_max, k)
+    triples = [
+        torch.tensor([lo, (lo + hi) / 2, hi], dtype=reference.x.dtype, device=reference.x.device)
+        for lo, hi in zip(los, his)
+    ]
+    z = torch.cartesian_prod(*triples).reshape(-1, k)  # reshape: k = 1 yields a 1-D tensor
     names = [f"z{i}" for i in range(k)]
     return Dataset(
         x=z @ w_x.T,

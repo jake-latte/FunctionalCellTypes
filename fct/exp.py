@@ -37,7 +37,7 @@ from typing import Annotated, Any, Literal, NamedTuple, Self
 
 import numpy as np
 import torch
-from pydantic import Field, FiniteFloat, ValidationError, model_validator
+from pydantic import Field, ValidationError, model_validator
 
 from fct.cache import (
     CachePaths,
@@ -73,7 +73,7 @@ from fct.config import (
 from fct.data import Dataset, get_dataset, make_dataset, task_dims
 from fct.meanfield import meanfield_hash, run_meanfield
 from fct.monitor import make_monitor
-from fct.schema import exclude_at_default
+from fct.schema import LatentBound, exclude_at_default
 from fct.spatial import SpatialConfig
 from fct.spectrum import latent_basis
 from fct.train import (
@@ -172,8 +172,8 @@ class Setting:
 class LinearTeacherParams(StrictModel):
     n_features: PosInt  # m: dimension of both x and y
     n_latents: PosInt
-    latent_min: FiniteFloat
-    latent_max: FiniteFloat
+    latent_min: LatentBound  # a float, or one float per latent
+    latent_max: LatentBound
     teacher: Teacher = "gaussian"
 
     @model_validator(mode="before")
@@ -184,7 +184,7 @@ class LinearTeacherParams(StrictModel):
 
     @model_validator(mode="after")
     def _latent_interval_is_nonempty(self) -> Self:
-        check_latent_interval(self.latent_min, self.latent_max)
+        check_latent_interval(self.latent_min, self.latent_max, self.n_latents)
         return self
 
 

@@ -1,7 +1,7 @@
 ---
 type: infrastructure
 complexity: simple
-status: in progress
+status: in review
 ---
 
 <!-- status: todo | in progress | in review | done | blocked |
@@ -35,3 +35,14 @@ large-data experiment.
   width raises naming the latent index.
 - An exp.json with per-latent bounds round-trips through expand / setting_config.
 - Every other reader covered by a test; ruff clean; full suite green.
+
+## Readers of the bounds
+- `fct/tasks.py::linear_teacher` (draw) and `latent_lattice_dataset`: per-latent, tested.
+- `fct/exp.py::_task_fields`: passes the bounds through unchanged, tested.
+- `fct/phase_view.py` (`_check_matches_training`, `random_test_set`): regenerate through
+  `make_dataset` / `resample`, so they follow the lists; tested.
+- Spectrum-monitor frame check (`_validate_spectrum_frames`, `fct.spectrum.latent_basis`) and
+  `fct/linear_theory.py::theory_parameters`: judge the generated latents, not the config
+  fields, so they apply their own rule to per-latent data; tested for the monitor.
+- `fct/linear_theory.py::uniform_latent_s2(P, K, a)`: takes an explicit scalar `a`, reads no
+  config; unchanged.
