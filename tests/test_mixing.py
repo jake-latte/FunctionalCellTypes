@@ -33,22 +33,35 @@ def test_autocorrelation_of_white_noise_is_a_delta():
     assert np.abs(rho[1:20]).max() < 4 / math.sqrt(4000)
 
 
+def _recovers(estimates: np.ndarray, truth: float, upward_allowance: float) -> bool:
+    """Whether the mean of replicate estimates lies within [-3 SE, allowance + 3 SE] of the
+    truth, relatively, with SE = sd / sqrt(R) the standard error of the mean (not of one
+    estimate). The allowance is a documented, one-sided finite-S bias."""
+    rel_bias = estimates.mean() / truth - 1
+    rel_se = estimates.std(ddof=1) / math.sqrt(estimates.size) / truth
+    return -3 * rel_se <= rel_bias <= upward_allowance + 3 * rel_se
+
+
+# Truncating the autocorrelation sum at the initial positive sequence biases tau upwards at
+# finite S: +2.5% to +3.6% at S = 2000 for these rho (measured over 400 seeded replicates; it
+# falls to about +1.5% at S = 5000). The tau test allows +5%.
+TAU_ALLOWANCE = 0.05
+
+
 @pytest.mark.parametrize("rho", [0.0, 0.5, 0.8, 0.9])
-def test_tau_int_recovers_the_ar1_value_within_its_standard_error(rho):
-    """The estimator's SE is the spread of its estimates over 200 seeded replicate chains; the
-    mean estimate lies within one SE of tau = (1 + rho)/(1 - rho) (the bias is well under the
-    SE), and so does the ESS = S / tau."""
-    S, R = 2000, 200
+def test_tau_int_recovers_the_ar1_value_within_the_se_of_the_mean(rho):
+    """tau = (1 + rho)/(1 - rho): the mean of 400 seeded replicate estimates is within three
+    standard errors of the mean of it, up to the documented upward bias; an estimator 10% too
+    large fails the same check, and so does the ESS = S / tau."""
+    S, R = 2000, 400
     tau = (1 + rho) / (1 - rho)
     chains = ar1(np.random.default_rng(1), rho, (R, S))
     tau_hat = mx.integrated_autocorr_time(chains)
     assert tau_hat.shape == (R,)
-    se = tau_hat.std(ddof=1)
-    assert abs(tau_hat.mean() - tau) < se
-    assert abs(tau_hat[0] - tau) < 3 * se
+    assert _recovers(tau_hat, tau, TAU_ALLOWANCE)
+    assert not _recovers(1.1 * tau_hat, tau, TAU_ALLOWANCE)
     ess = mx.effective_sample_size(chains)
     np.testing.assert_allclose(ess, S / tau_hat)
-    assert abs(np.mean(ess) - S / tau) < 3 * ess.std(ddof=1)
 
 
 def test_tau_int_of_a_single_dense_record():
@@ -61,15 +74,113 @@ def test_tau_int_of_a_single_dense_record():
 
 @pytest.mark.parametrize("rho", [0.0, 0.7])
 def test_multichain_ess_recovers_b_s_over_tau(rho):
-    """B chains of S samples carry B S / tau independent draws; the SE is again the spread over
-    seeded replicate ensembles."""
-    B, S, R = 8, 1000, 40
-    tau = (1 + rho) / (1 - rho)
+    """B chains of S samples carry B S / tau independent draws: the mean over 100 seeded
+    replicate ensembles is within three SEs of the mean of it, allowing 3% for the finite-S
+    bias (measured below 1% here); an ESS 10% too large fails."""
+    B, S, R = 8, 1000, 100
+    target = B * S * (1 - rho) / (1 + rho)
     reps = ar1(np.random.default_rng(3), rho, (R, B, S))
     for split, rank in [(False, False), (True, True)]:
         ess = np.array([mx.multichain_ess(c, split=split, rank_normalise=rank) for c in reps])
-        se = ess.std(ddof=1)
-        assert abs(ess.mean() - B * S / tau) < 1.5 * se, (split, rank)
+        assert _recovers(ess, target, 0.03) and _recovers(target**2 / ess, target, 0.03)
+        assert not _recovers(1.1 * ess, target, 0.03), (split, rank)
+
+
+def _stan_ess_reference(chains: np.ndarray) -> float:
+    """arviz's `_ess` (the port of Stan's compute_effective_sample_size), written out loop by
+    loop as the reference for `multichain_ess(split=False, rank_normalise=False)`."""
+    n_chain, n_draw = chains.shape
+    acov = np.array(
+        [
+            [
+                np.sum((c[: n_draw - t] - c.mean()) * (c[t:] - c.mean())) / n_draw
+                for t in range(n_draw)
+            ]
+            for c in chains
+        ]
+    )
+    mean_var = np.mean(acov[:, 0]) * n_draw / (n_draw - 1.0)
+    var_plus = mean_var * (n_draw - 1.0) / n_draw
+    if n_chain > 1:
+        var_plus += np.var(chains.mean(axis=1), ddof=1)
+    rho_hat_t = np.zeros(n_draw)
+    rho_hat_even = 1.0
+    rho_hat_t[0] = rho_hat_even
+    rho_hat_odd = 1.0 - (mean_var - np.mean(acov[:, 1])) / var_plus
+    rho_hat_t[1] = rho_hat_odd
+    t = 1
+    while t < (n_draw - 3) and (rho_hat_even + rho_hat_odd) > 0.0:
+        rho_hat_even = 1.0 - (mean_var - np.mean(acov[:, t + 1])) / var_plus
+        rho_hat_odd = 1.0 - (mean_var - np.mean(acov[:, t + 2])) / var_plus
+        if (rho_hat_even + rho_hat_odd) >= 0:
+            rho_hat_t[t + 1] = rho_hat_even
+            rho_hat_t[t + 2] = rho_hat_odd
+        t += 2
+    max_t = t - 2
+    if rho_hat_even > 0:
+        rho_hat_t[max_t + 1] = rho_hat_even
+    t = 1
+    while t <= max_t - 2:
+        if (rho_hat_t[t + 1] + rho_hat_t[t + 2]) > (rho_hat_t[t - 1] + rho_hat_t[t]):
+            rho_hat_t[t + 1] = (rho_hat_t[t - 1] + rho_hat_t[t]) / 2.0
+            rho_hat_t[t + 2] = rho_hat_t[t + 1]
+        t += 2
+    n = n_chain * n_draw
+    tau_hat = -1.0 + 2.0 * np.sum(rho_hat_t[: max_t + 1]) + np.sum(rho_hat_t[max_t + 1 : max_t + 2])
+    return n / max(tau_hat, 1 / np.log10(n))
+
+
+@pytest.mark.parametrize(
+    "shape, rho", [((4, 100), 0.6), ((3, 57), 0.9), ((1, 200), 0.3), ((2, 9), 0.0), ((4, 4), 0.5)]
+)
+def test_ess_matches_stan_on_fixed_arrays(shape, rho):
+    """Initial positive and monotone sequences, the last-even-lag term and the floor all as in
+    Stan; the AR(1) draws only fix the arrays (odd and tiny S included)."""
+    chains = ar1(np.random.default_rng(20), rho, shape)
+    expected = _stan_ess_reference(chains)
+    ess = mx.multichain_ess(chains, split=False, rank_normalise=False)
+    assert ess == pytest.approx(expected, rel=1e-10)
+    per_chain = [_stan_ess_reference(c[None]) for c in chains]
+    np.testing.assert_allclose(mx.effective_sample_size(chains), per_chain, rtol=1e-10)
+
+
+def test_monotone_sequence_changes_the_estimate():
+    """A fixed rho whose pair sums rise again before they turn negative: the initial positive
+    sequence alone sums them as they are, the monotone step caps the rise."""
+    rho = np.array([1.0, 0.5, 0.1, 0.0, 0.3, 0.2, -0.4, -0.2, 0.0, 0.0])
+    # Pairs 1.5, 0.1, 0.5, -0.6 (J = 3): stop at m* = 3; monotone 1.5, 0.1, 0.1; the last even
+    # lag rho_6 = -0.4 is not positive, so it is left out.
+    assert mx._geyer_tau(rho, 10**6) == pytest.approx(-1 + 2 * (1.5 + 0.1 + 0.1))
+
+
+@pytest.mark.parametrize("S", [2, 3])
+def test_tau_and_ess_refuse_fewer_than_four_draws(S):
+    """With S = 2 the pair sums give tau = 0 (an infinite ESS); with S = 3 tau can be negative.
+    Stan returns NaN below 4 draws; these raise."""
+    chains = np.random.default_rng(21).standard_normal((4, S))
+    for f in (mx.integrated_autocorr_time, mx.effective_sample_size):
+        with pytest.raises(ValueError, match="S >= 4"):
+            f(chains)
+    with pytest.raises(ValueError, match="S >= 4"):
+        mx.multichain_ess(chains, split=False)
+    with pytest.raises(ValueError, match="S >= 8"):
+        mx.multichain_ess(np.random.default_rng(21).standard_normal((4, 2 * S + 1)))
+
+
+def test_tau_is_floored_for_short_and_antithetic_chains():
+    """Every estimate is positive and finite: tau >= 1/log10(n), Stan's floor."""
+    short = np.random.default_rng(22).standard_normal((50, 4))
+    assert np.all(mx.integrated_autocorr_time(short) >= 1 / math.log10(4))
+    alternating = np.tile([1.0, -1.0], 50)
+    assert mx.integrated_autocorr_time(alternating) == pytest.approx(1 / math.log10(100))
+    assert mx.effective_sample_size(alternating) == pytest.approx(100 * math.log10(100))
+
+
+def test_multichain_ess_of_one_chain_is_its_single_chain_ess():
+    """M = 1 drops the undefined between-chain variance, as Stan does."""
+    chain = ar1(np.random.default_rng(23), 0.5, (1, 100))
+    ess = mx.multichain_ess(chain, split=False, rank_normalise=False)
+    assert ess > 0 and ess == pytest.approx(mx.effective_sample_size(chain)[0])
 
 
 def test_within_chain_measures_refuse_single_samples():

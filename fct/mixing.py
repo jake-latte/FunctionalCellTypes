@@ -74,15 +74,8 @@ def autocorrelation(x) -> np.ndarray:
 
     the standard biased autocovariance (divided by S, not S - t), computed by FFT. ValueError for
     a constant record (gamma_0 = 0), whose autocorrelation is undefined."""
-    return _autocorrelation(as_float64(x, "x", (1, 2)), "x")
-
-
-def _autocorrelation(arr: np.ndarray, name: str) -> np.ndarray:
-    """`autocorrelation` of arr (S,) or (B, S), ValueError naming `name` for a constant chain."""
-    # The range is exactly 0 for a constant chain; gamma_0 can be lifted off 0 by rounding.
-    constant = np.flatnonzero(np.atleast_1d(np.ptp(arr, axis=-1) == 0))
-    if constant.size:
-        raise ValueError(f"{name}: chain {constant[0]} is constant, so rho_t is undefined")
+    arr = as_float64(x, "x", (1, 2))
+    _check_not_constant(_chains(arr, "x"), "x")
     gamma = _autocovariance(arr)
     return gamma / gamma[..., :1]
 
@@ -96,71 +89,120 @@ def _autocovariance(x: np.ndarray) -> np.ndarray:
     return np.fft.irfft(f * np.conj(f), n=2 * S, axis=-1)[..., :S] / S
 
 
-def _geyer_tau(rho: np.ndarray) -> np.ndarray:
-    """Geyer's initial positive sequence estimate of tau_int from rho (..., S), rho_0 = 1.
+# Fewest draws per chain for tau and the ESS. Stan and arviz return NaN below 4 draws: the
+# pair sums of the autocorrelation are then not estimable (with S = 2 the estimate is 0).
+MIN_DRAWS = 4
 
-    The pair sums Gamma_m = rho_{2m} + rho_{2m+1} of a reversible chain are positive, so the
-    sum is truncated at the first non-positive Gamma_m, where noise has taken over:
 
-        tau_int = 1 + 2 sum_{t>=1} rho_t = -1 + 2 sum_{m=0}^{M} Gamma_m,
+def _stan_rho(chains: np.ndarray) -> np.ndarray:
+    """The combined autocorrelation (S,) of chains (M, S), as Stan and arviz compute it:
 
-    M the last m with Gamma_0, ..., Gamma_M all > 0."""
-    n_pairs = rho.shape[-1] // 2
-    gamma = rho[..., 0 : 2 * n_pairs : 2] + rho[..., 1 : 2 * n_pairs : 2]
-    initial_positive = np.cumprod(gamma > 0, axis=-1).astype(bool)
-    return -1.0 + 2.0 * np.sum(np.where(initial_positive, gamma, 0.0), axis=-1)
+        rho_0 = 1,   rho_t = 1 - (W - (1/M) sum_m gamma_{m,t}) / var_plus,
+        W = (1/M) sum_m S/(S-1) gamma_{m,0},   var_plus = (S-1)/S W + var_b(thetabar_m),
+
+    gamma_{m,t} chain m's autocovariance (`_autocovariance`) and var_b(thetabar_m) the
+    variance (ddof 1) of the chain means, a term dropped for M = 1, where it is undefined.
+    For one chain this is gamma_t / gamma_0 - 1/(S-1): the plain autocorrelation, shifted by
+    the bias of the variance estimate. ValueError when var_plus is not positive and finite."""
+    M, S = chains.shape
+    gamma = _autocovariance(chains)
+    W = gamma[:, 0].mean() * S / (S - 1)
+    var_plus = W * (S - 1) / S
+    if M > 1:
+        var_plus += chains.mean(axis=1).var(ddof=1)
+    if not (np.isfinite(var_plus) and var_plus > 0):
+        raise ValueError(f"theta: var_plus = {var_plus} (constant chains?), so tau is undefined")
+    rho = 1.0 - (W - gamma.mean(axis=0)) / var_plus
+    rho[0] = 1.0
+    return rho
+
+
+def _geyer_tau(rho: np.ndarray, n_total: int) -> float:
+    """tau_int from the autocorrelation rho (S,), rho_0 = 1, as Stan computes it
+    (stan/analyze/mcmc/compute_effective_sample_size.hpp; arviz `ess`):
+
+    1. Initial positive sequence (Geyer 1992). The pair sums Gamma_m = rho_{2m} + rho_{2m+1}
+       of a reversible chain are positive. They are scanned for m = 0..J, J the largest m with
+       2m < S - 2, up to the first m* with Gamma_{m*} <= 0 (m* = J if there is none).
+    2. Initial monotone sequence (Geyer 1992). Gamma_m <- min(Gamma_0, ..., Gamma_m) for
+       m < m*, since the true pair sums also decrease.
+    3. tau = -1 + 2 sum_{m < m*} Gamma_m + rho_{2m*}. The last even lag enters once, and
+       when the scan stopped at a non-positive pair only if rho_{2m*} > 0.
+    4. tau = max(tau, 1 / log10(n_total)), n_total the number of draws over all chains:
+       Stan's floor, which keeps the ESS positive and finite (at most n log10 n) for
+       antithetic chains or noisy short ones, where the sum can be <= 0."""
+    S = rho.size
+    J = max(0, (S - 3) // 2)
+    pairs = rho[0 : 2 * J + 2 : 2] + rho[1 : 2 * J + 2 : 2]
+    non_positive = np.flatnonzero(pairs <= 0)
+    if non_positive.size:
+        stop = int(non_positive[0])
+        last_even = max(rho[2 * stop], 0.0)
+    else:
+        stop, last_even = J, rho[2 * J]
+    monotone = np.minimum.accumulate(pairs[:stop])
+    tau = -1.0 + 2.0 * monotone.sum() + last_even
+    return max(float(tau), 1.0 / math.log10(n_total))
+
+
+def _check_not_constant(chains: np.ndarray, name: str = "theta") -> None:
+    """ValueError naming `name` if a chain of chains (B, S) is constant (its autocorrelation is
+    undefined). The range is exactly 0 then; gamma_0 can be lifted off 0 by rounding."""
+    constant = np.flatnonzero(np.ptp(chains, axis=-1) == 0)
+    if constant.size:
+        raise ValueError(f"{name}: chain {constant[0]} is constant, so rho_t is undefined")
 
 
 def integrated_autocorr_time(theta) -> np.ndarray | float:
-    """tau_int of each chain of theta (B, S), or of one evenly spaced record (S,) such as a
-    loss history (then a float):
+    """tau_int of each chain of theta (B, S) on its own, or of one evenly spaced record (S,)
+    such as a loss history (then a float):
 
         tau_int = 1 + 2 sum_{t>=1} rho_t,
 
-    rho_t the chain's autocorrelation (`autocorrelation`), the sum truncated by Geyer's (1992)
-    initial positive sequence (`_geyer_tau`). tau_int is in units of the record's spacing: for
-    a dense record it says how many steps apart two values must be to count as independent, so
-    a sample interval >> tau_int gives effectively independent samples. ValueError for S = 1 or
-    a constant chain."""
+    rho_t the chain's autocorrelation in Stan's single-chain form (`_stan_rho` with M = 1),
+    the sum truncated and regularised as in Stan (`_geyer_tau`: Geyer's initial positive and
+    initial monotone sequences, and the floor tau >= 1/log10(S)). tau_int is in units of the
+    record's spacing: for a dense record it says how many steps apart two values must be to
+    count as independent, so a sample interval >> tau_int gives effectively independent
+    samples. ValueError for S < 4 (`MIN_DRAWS`) or a constant chain."""
     arr = as_float64(theta, "theta", (1, 2))
-    _require_samples(arr.shape[-1], 2, "tau_int")
-    tau = _geyer_tau(_autocorrelation(arr, "theta"))
-    return float(tau) if arr.ndim == 1 else tau
+    chains = _chains(arr)
+    S = chains.shape[1]
+    _require_samples(S, MIN_DRAWS, "tau_int")
+    _check_not_constant(chains)
+    tau = np.array([_geyer_tau(_stan_rho(chain[None]), S) for chain in chains])
+    return float(tau[0]) if arr.ndim == 1 else tau
 
 
 def effective_sample_size(theta) -> np.ndarray | float:
     """ESS = S / tau_int of each chain of theta (B, S) (or of one record (S,)), with tau_int
-    from `integrated_autocorr_time`."""
+    from `integrated_autocorr_time`; at most S log10 S, by its floor."""
     S = as_float64(theta, "theta", (1, 2)).shape[-1]
-    _require_samples(S, 2, "the ESS")
     return S / integrated_autocorr_time(theta)
 
 
 def multichain_ess(theta, split: bool = True, rank_normalise: bool = True) -> float:
-    """The multi-chain ESS of theta (B, S) (Vehtari et al. 2021, as in Stan):
+    """The multi-chain ESS of theta (B, S) (Vehtari et al. 2021), as Stan and arviz compute it:
 
-        rho_t = 1 - (W - (1/M) sum_m gamma_{m,t}) / var_plus,   ESS = M S' / tau,
+        ESS = M S' / tau,
 
     over the M chains of S' samples (M = 2B, S' = floor(S/2) when `split`, which halves every
-    chain so a drift within a chain counts against mixing), gamma_{m,t} chain m's
-    autocovariance, W the mean within-chain variance and var_plus = (S'-1)/S' W + B_var/S'
-    (`_variances`); tau = -1 + 2 sum Gamma_m by Geyer's initial positive sequence with
-    rho_0 = 1. Unlike S / tau_int per chain, the between-chain variance enters, so chains that
-    disagree have a small ESS. `rank_normalise` replaces the draws by their normal scores
-    (`normal_scores`), the bulk-ESS of the paper. ValueError for S = 1 (or S < 4 when split)."""
+    chain so a drift within a chain counts against mixing), tau from the combined
+    autocorrelation `_stan_rho` (between-chain variance included, so chains that disagree have
+    a small ESS) by `_geyer_tau`, floored at 1/log10(M S'). One chain (M = 1, possible only
+    without `split`) gives the single-chain ESS. `rank_normalise` replaces the draws by their
+    normal scores (`normal_scores`), the bulk-ESS of the paper. ValueError for fewer than
+    `MIN_DRAWS` samples per chain after splitting (S < 8 split, S < 4 unsplit) or constant
+    chains."""
     arr = _chains(theta)
-    _require_samples(arr.shape[1], 4 if split else 2, "the multi-chain ESS")
+    _require_samples(arr.shape[1], 2 * MIN_DRAWS if split else MIN_DRAWS, "the multi-chain ESS")
     if split:
         arr = split_chains(arr)
     if rank_normalise:
         arr = normal_scores(arr)
-    M, S = arr.shape
-    W, var_plus = _variances(arr)
-    if var_plus == 0:
+    if np.ptp(arr) == 0:
         raise ValueError("theta is constant over every chain, so the ESS is undefined")
-    rho = 1.0 - (W - _autocovariance(arr).mean(axis=0)) / var_plus
-    rho[0] = 1.0
-    return M * S / float(_geyer_tau(rho))
+    return arr.size / _geyer_tau(_stan_rho(arr), arr.size)
 
 
 # --- 2. rank-normalised split-R-hat ---------------------------------------------------------
