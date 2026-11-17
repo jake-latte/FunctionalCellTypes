@@ -30,6 +30,8 @@ from fct.exp import (
     Setting,
     exp_hash,
     expand,
+    mark_sgld_step_rule,
+    trains_sgld,
     write_exp_text,
 )
 
@@ -51,6 +53,7 @@ class MigrationPlan:
     setting_texts: dict[Path, str]
     resumed: bool
     notes: tuple[str, ...] = ()
+    then: str | None = None  # the command to run next, printed last
 
 
 # ---------------------------------------------------------------------------- pure conversion
@@ -118,9 +121,13 @@ def _refuse_latent_range(tree: dict[str, Any], root: Path) -> None:
 
 
 def _validated(tree: dict[str, Any], root: Path) -> ExpConfig:
+    """The converted experiment, validated. A legacy file predates the SGLD step rule
+    (`ExpConfig.sgld_step_version`), so an SGLD one is validated with the rule marked; the
+    exp.json written stays unmarked, which keeps it the old-rule file `exp migrate-lr`
+    converts next."""
     _refuse_latent_range(tree, root)
     try:
-        return ExpConfig.model_validate(tree)
+        return ExpConfig.model_validate(mark_sgld_step_rule(tree))
     except ValidationError as err:
         fields = sorted({".".join(str(part) for part in e["loc"]) for e in err.errors()})
         raise MigrationError(
@@ -203,7 +210,15 @@ def plan_migration(root: Path) -> MigrationPlan:
         )
     texts, done, notes = _setting_texts(root, _validated(tree, root))
     plan_exp = None if has_exp else _dump(tree)
-    return MigrationPlan(plan_exp, texts, resumed=has_exp or done > 0, notes=tuple(notes))
+    then = None
+    if trains_sgld(tree):
+        then = (
+            f"the experiment trains with SGLD under the old step rule (step = lr): run "
+            f"`python -m fct exp migrate-lr {root}` next, which makes lr intensive and keeps "
+            "every run's step"
+        )
+    resumed = has_exp or done > 0
+    return MigrationPlan(plan_exp, texts, resumed=resumed, notes=tuple(notes), then=then)
 
 
 # ---------------------------------------------------------------------------- write
@@ -232,6 +247,8 @@ def apply_plan(root: Path, plan: MigrationPlan) -> list[str]:
         lines.append(f"wrote {root / EXP_FILE} ({LEGACY_AXES_KEY} -> axes)")
     (root / LEGACY_EXP_FILE).unlink()
     lines.append(f"removed {root / LEGACY_EXP_FILE}")
+    if plan.then is not None:
+        lines.append(plan.then)
     return lines
 
 

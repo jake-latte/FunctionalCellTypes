@@ -379,6 +379,34 @@ def test_a_setting_whose_step_cannot_be_kept_is_converted_but_left_stale(tmp_pat
     assert setting_statuses(root, load_exp(root))[0][2] == "stale"
 
 
+# ---------------------------------------------------------------------------- the paths in
+def test_a_legacy_sgld_sweep_migrates_then_takes_the_intensive_lr(tmp_path, capsys):
+    """A legacy sweep.json predates the step rule: `exp migrate` writes its exp.json unmarked
+    and says to run `exp migrate-lr` next, which then converts it to the preset as written now."""
+    tree = json.loads(exp_text(preset("spatial_exp")))
+    del tree["sgld_step_version"]
+    tree["lr"] = 0.01  # the step, as the old rule wrote it
+    legacy = {("grid" if key == "axes" else key): value for key, value in tree.items()}
+    (tmp_path / "sweep.json").write_text(json.dumps(legacy, indent=2) + "\n")
+    capsys.readouterr()
+    assert main(["exp", "migrate", str(tmp_path)]) == 0
+    assert "exp migrate-lr" in capsys.readouterr().out.splitlines()[-1]
+    assert "sgld_step_version" not in json.loads((tmp_path / "exp.json").read_text())
+    with pytest.raises(ValueError, match="migrate-lr"):
+        load_exp(tmp_path)
+    assert main(["exp", "migrate-lr", str(tmp_path)]) == 0
+    assert load_exp(tmp_path) == preset("spatial_exp")
+
+
+def test_save_exp_refuses_an_sgld_experiment_without_its_step_rule(tmp_path):
+    """`model_copy` skips validation; an exp.json written from it unmarked would later be
+    divided by N a second time by `exp migrate-lr`."""
+    unmarked = preset("tiny").model_copy(update={"optimizer": "sgld"})
+    with pytest.raises(ValueError, match="sgld_step_version"):
+        save_exp(unmarked, tmp_path)
+    assert not (tmp_path / "exp.json").exists()
+
+
 def test_a_stale_artefact_is_left_as_it_is(fresh_L_axis, tmp_path):
     old = _old_copy(fresh_L_axis, tmp_path)
     final = old / expand(_old_exp(old))[1].relpath / "train" / "final.pt"

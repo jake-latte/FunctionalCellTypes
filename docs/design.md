@@ -540,7 +540,8 @@ of every setting whose step is kept over: every `*.pt` in a setting's `train/`, 
 an extension carries its own size's hash) is re-stamped with the new hash, nothing else in it touched; config.json
 takes the new lr, setting.json the new exp hash and axis values, and a setting directory whose name holds an lr value
 is renamed; an artefact with any other hash is stale under both rules and left as it is (reported). exp.json is the
-authority on the rule: `ExpConfig.sgld_step_version` (`config.SGLD_STEP_VERSION`) must be stated by every exp.json
+authority on the rule (`save_exp` validates the experiment again, so a `model_copy` cannot write an unmarked SGLD
+exp.json): `ExpConfig.sgld_step_version` (`config.SGLD_STEP_VERSION`) must be stated by every exp.json
 that trains a setting with SGLD (its `optimizer`, or a `train.optimizer` axis value), so one without it is old and
 `load_exp` (every command) refuses it, naming `exp migrate-lr` and the hand edit (divide lr and any `train.lr` axis
 by N, add the field); a version other than the current one is refused too. `exp init` writes it for an SGLD
@@ -1191,6 +1192,8 @@ conversion, is an interrupted run: running the command again finishes it (settin
 the conversion, if sweep.json is missing, or if any file is inconsistent. Nothing else should run the old code on the folder meanwhile (a
 checkout or SLURM job still on the old code would write `grid_hash` again). `load_exp` on a folder with sweep.json and no exp.json raises
 `UnmigratedExpError` naming `exp migrate`, so every command that loads the experiment (and `exp init`) stops with that message.
+A legacy sweep.json predates the SGLD step rule: an SGLD one is validated with `sgld_step_version` marked, its exp.json is
+written unmarked (so it stays the old-rule file), and the command's last line says to run `exp migrate-lr ROOT` next.
 Solver settings are `meanfield` in exp.json, set with `--set meanfield.n_points=50 --set meanfield.solver.n_outer=100 ...` at `exp init`. `lrtune.py` and `notebooks/build_modularity.py` are written for the modularity experiment (they read
 `setting.axes["net.L"]`, `["net.phi"]`, `["train.rate_lambda"]`); `report.py` needs those three axes too (see below).
 

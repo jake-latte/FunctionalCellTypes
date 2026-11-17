@@ -556,6 +556,11 @@ def write_exp_text(path: Path, text: str) -> None:
 
 
 def save_exp(exp: ExpConfig, root: Path) -> None:
+    """Write ROOT/exp.json. `exp` is validated again first: one made by `model_copy`, which skips
+    validation, could otherwise be written as an SGLD experiment without its step rule
+    (`ExpConfig.sgld_step_version`), which `exp migrate-lr` would then divide by N a second
+    time. ValidationError for an invalid experiment, nothing written."""
+    exp = ExpConfig.model_validate(exp.model_dump())
     path = exp_path(root)
     path.parent.mkdir(parents=True, exist_ok=True)
     write_exp_text(path, exp_text(exp))
