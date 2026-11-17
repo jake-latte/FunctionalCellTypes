@@ -106,7 +106,7 @@ plus noise, so in the same number of epochs it fits the teacher less closely tha
 
 TRAINING = """OPTIMIZER = "sgld"  # "sgld" (Langevin noise of variance 2 * LR / BETA per step) or "adam"
 BETA = 1e4  # inverse temperature, read by SGLD only
-LR = 1e-2
+LR = 0.000625
 N_EPOCHS = 2000
 TRAIN_SEED = 0"""
 
