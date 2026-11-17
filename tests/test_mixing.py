@@ -3,6 +3,7 @@ autocorrelation time, iid and shifted chains for R-hat and the energy test, and 
 shared component. Every random draw is seeded."""
 
 import math
+import warnings
 
 import numpy as np
 import pytest
@@ -42,9 +43,10 @@ def _recovers(estimates: np.ndarray, truth: float, upward_allowance: float) -> b
     return -3 * rel_se <= rel_bias <= upward_allowance + 3 * rel_se
 
 
-# Truncating the autocorrelation sum at the initial positive sequence biases tau upwards at
-# finite S: +2.5% to +3.6% at S = 2000 for these rho (measured over 400 seeded replicates; it
-# falls to about +1.5% at S = 5000). The tau test allows +5%.
+# The estimator's finite-S bias depends on S / tau. At S = 2000 and these rho (S / tau >= 100)
+# it is upward, +2.5% to +3.6% (measured over 400 seeded replicates; about +1.5% at S = 5000),
+# and the tau test allows +5%. It turns strongly negative once S / tau is about 10 or less
+# (-24% at S = 200, rho = 0.9): an overestimated ESS, which `ShortChainWarning` flags.
 TAU_ALLOWANCE = 0.05
 
 
@@ -131,8 +133,9 @@ def _stan_ess_reference(chains: np.ndarray) -> float:
 
 
 @pytest.mark.parametrize(
-    "shape, rho", [((4, 100), 0.6), ((3, 57), 0.9), ((1, 200), 0.3), ((2, 9), 0.0), ((4, 4), 0.5)]
+    "shape, rho", [((4, 100), 0.6), ((3, 57), 0.9), ((1, 200), 0.3), ((2, 9), 0.0), ((4, 5), 0.5)]
 )
+@pytest.mark.filterwarnings("ignore::fct.mixing.ShortChainWarning")
 def test_ess_matches_stan_on_fixed_arrays(shape, rho):
     """Initial positive and monotone sequences, the last-even-lag term and the floor all as in
     Stan; the AR(1) draws only fix the arrays (odd and tiny S included)."""
@@ -153,27 +156,59 @@ def test_monotone_sequence_changes_the_estimate():
     assert mx._geyer_tau(rho, 10**6) == pytest.approx(-1 + 2 * (1.5 + 0.1 + 0.1))
 
 
-@pytest.mark.parametrize("S", [2, 3])
-def test_tau_and_ess_refuse_fewer_than_four_draws(S):
-    """With S = 2 the pair sums give tau = 0 (an infinite ESS); with S = 3 tau can be negative.
-    Stan returns NaN below 4 draws; these raise."""
+@pytest.mark.parametrize("S", [2, 3, 4])
+def test_tau_and_ess_refuse_fewer_than_five_draws(S):
+    """With S = 2 the pair sums give tau = 0 (an infinite ESS) and with S = 3 a negative tau;
+    up to S = 4 the pair scan never runs, so the floor alone would set tau. These raise."""
     chains = np.random.default_rng(21).standard_normal((4, S))
     for f in (mx.integrated_autocorr_time, mx.effective_sample_size):
-        with pytest.raises(ValueError, match="S >= 4"):
+        with pytest.raises(ValueError, match="S >= 5"):
             f(chains)
-    with pytest.raises(ValueError, match="S >= 4"):
+    with pytest.raises(ValueError, match="S >= 5"):
         mx.multichain_ess(chains, split=False)
-    with pytest.raises(ValueError, match="S >= 8"):
+    with pytest.raises(ValueError, match="S >= 10"):
         mx.multichain_ess(np.random.default_rng(21).standard_normal((4, 2 * S + 1)))
 
 
-def test_tau_is_floored_for_short_and_antithetic_chains():
-    """Every estimate is positive and finite: tau >= 1/log10(n), Stan's floor."""
-    short = np.random.default_rng(22).standard_normal((50, 4))
-    assert np.all(mx.integrated_autocorr_time(short) >= 1 / math.log10(4))
+def test_stuck_chains_at_eight_draws_raise():
+    """Four chains stuck at 0, 10, 20, 30 (R-hat 2.7) split into halves of 4 draws: the old
+    minimum floored tau and reported an ESS of 32 log10(32) = 48 > 32 draws."""
+    stuck = np.repeat([[0.0], [10.0], [20.0], [30.0]], 8, axis=1)
+    stuck += 1e-3 * np.random.default_rng(24).standard_normal(stuck.shape)
+    with pytest.raises(ValueError, match="S >= 10"):
+        mx.multichain_ess(stuck)
+
+
+def test_tau_is_floored_for_short_and_antithetic_chains_with_a_warning():
+    """Every estimate is positive and finite, tau >= 1/log10(n) (Stan's floor), and a floored
+    estimate is never silent."""
+    short = np.random.default_rng(22).standard_normal((50, 5))
+    with pytest.warns(mx.ShortChainWarning) as record:
+        assert np.all(mx.integrated_autocorr_time(short) >= 1 / math.log10(5))
+    # At S = 5 every chain is also short relative to tau: S / tau <= 5 log10(5) = 3.5.
+    messages = [str(w.message) for w in record]
+    assert any("floor" in m for m in messages) and any("S / tau < 20" in m for m in messages)
     alternating = np.tile([1.0, -1.0], 50)
-    assert mx.integrated_autocorr_time(alternating) == pytest.approx(1 / math.log10(100))
-    assert mx.effective_sample_size(alternating) == pytest.approx(100 * math.log10(100))
+    with pytest.warns(mx.ShortChainWarning, match="floor"):
+        assert mx.integrated_autocorr_time(alternating) == pytest.approx(1 / math.log10(100))
+    with pytest.warns(mx.ShortChainWarning, match="floor"):
+        assert mx.effective_sample_size(alternating) == pytest.approx(100 * math.log10(100))
+    with pytest.warns(mx.ShortChainWarning, match="floor"):
+        mx.multichain_ess(np.tile([1.0, -1.0], (4, 50)), split=False, rank_normalise=False)
+
+
+def test_short_chains_relative_to_tau_warn():
+    """S = 200 draws of chains with tau = 39 (S / tau about 5): the ESS is overestimated there,
+    so it warns, per chain and over chains; long chains do not."""
+    slow = ar1(np.random.default_rng(25), 0.95, (4, 200))
+    with pytest.warns(mx.ShortChainWarning, match="S / tau < 20"):
+        mx.effective_sample_size(slow)
+    with pytest.warns(mx.ShortChainWarning, match="S / tau < 20"):
+        mx.multichain_ess(slow)
+    with warnings.catch_warnings():
+        warnings.simplefilter("error", mx.ShortChainWarning)
+        mx.effective_sample_size(ar1(np.random.default_rng(26), 0.5, (4, 2000)))
+        mx.multichain_ess(ar1(np.random.default_rng(26), 0.5, (4, 2000)))
 
 
 def test_multichain_ess_of_one_chain_is_its_single_chain_ess():

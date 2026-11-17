@@ -20,6 +20,7 @@ References:
 from __future__ import annotations
 
 import math
+import warnings
 from dataclasses import dataclass
 from typing import NamedTuple
 
@@ -89,9 +90,44 @@ def _autocovariance(x: np.ndarray) -> np.ndarray:
     return np.fft.irfft(f * np.conj(f), n=2 * S, axis=-1)[..., :S] / S
 
 
-# Fewest draws per chain for tau and the ESS. Stan and arviz return NaN below 4 draws: the
-# pair sums of the autocorrelation are then not estimable (with S = 2 the estimate is 0).
-MIN_DRAWS = 4
+# Fewest draws per chain for tau and the ESS. Geyer's pair scan (`_geyer_tau`) first looks
+# past the lag-0 pair at S = 5: with S <= 4 it never runs, tau is the floor whatever the data
+# (four stuck chains at S = 4 would get an ESS above their draw count). Stan and arviz stop
+# returning NaN at 4 draws, but the pair sums are not estimable there.
+MIN_DRAWS = 5
+
+# Below this many draws per estimated tau (S / tau, per chain) the ESS is flagged: the
+# estimator's bias turns strongly negative in tau (the ESS too large) around S / tau ~ 10.
+MIN_DRAWS_PER_TAU = 20
+
+
+class ShortChainWarning(UserWarning):
+    """tau or an ESS rests on too short a chain: S / tau < `MIN_DRAWS_PER_TAU`, or the floor
+    tau >= 1/log10(n) decided the value. Filter or record it by this category."""
+
+
+def _warn_if_short(S: int, tau: np.ndarray, n_total: int, what: str) -> None:
+    """A `ShortChainWarning` naming `what` if any of the tau (one per chain, or the combined
+    one) of chains of S draws was floored at 1/log10(n_total), or has S / tau below
+    `MIN_DRAWS_PER_TAU`."""
+    floored = int(np.sum(tau <= 1.0 / math.log10(n_total)))
+    if floored:
+        warnings.warn(
+            f"{what}: the floor tau >= 1/log10({n_total}) decided {floored} of {tau.size} "
+            f"estimates, which then do not depend on the data (S = {S} draws per chain is "
+            "too short to estimate tau)",
+            ShortChainWarning,
+            stacklevel=3,
+        )
+    short = int(np.sum(S / tau < MIN_DRAWS_PER_TAU))
+    if short:
+        warnings.warn(
+            f"{what}: {short} of {tau.size} estimates have S / tau < {MIN_DRAWS_PER_TAU} (min "
+            f"{np.min(S / tau):.3g}); there the estimator underestimates tau, and so "
+            "overestimates the ESS, by up to tens of percent",
+            ShortChainWarning,
+            stacklevel=3,
+        )
 
 
 def _stan_rho(chains: np.ndarray) -> np.ndarray:
@@ -164,19 +200,31 @@ def integrated_autocorr_time(theta) -> np.ndarray | float:
     initial monotone sequences, and the floor tau >= 1/log10(S)). tau_int is in units of the
     record's spacing: for a dense record it says how many steps apart two values must be to
     count as independent, so a sample interval >> tau_int gives effectively independent
-    samples. ValueError for S < 4 (`MIN_DRAWS`) or a constant chain."""
+    samples.
+
+    For most short chains the floor, not the data, decides the answer: among white-noise
+    chains it is applied to about 99.6% at S = 5, 86% at S = 8, 54% at S = 16 and 22% at
+    S = 32. The estimator's bias depends on S / tau: slightly upward (+2.5% to +3.6% for tau)
+    at S / tau of 100 or more, but strongly downward once S / tau is about 10 or less (-24%
+    for tau, so an ESS 30% too large, at S = 200 with tau = 19), which is the dangerous
+    direction for a mixing check. A `ShortChainWarning` flags a floored estimate and one with
+    S / tau < `MIN_DRAWS_PER_TAU` = 20.
+
+    ValueError for S < 5 (`MIN_DRAWS`) or a constant chain."""
     arr = as_float64(theta, "theta", (1, 2))
     chains = _chains(arr)
     S = chains.shape[1]
     _require_samples(S, MIN_DRAWS, "tau_int")
     _check_not_constant(chains)
     tau = np.array([_geyer_tau(_stan_rho(chain[None]), S) for chain in chains])
+    _warn_if_short(S, tau, S, "tau_int")
     return float(tau[0]) if arr.ndim == 1 else tau
 
 
 def effective_sample_size(theta) -> np.ndarray | float:
     """ESS = S / tau_int of each chain of theta (B, S) (or of one record (S,)), with tau_int
-    from `integrated_autocorr_time`; at most S log10 S, by its floor."""
+    from `integrated_autocorr_time`; at most S log10 S, by its floor, which decides it for
+    most short chains. A `ShortChainWarning` flags floored or short (S / tau < 20) chains."""
     S = as_float64(theta, "theta", (1, 2)).shape[-1]
     return S / integrated_autocorr_time(theta)
 
@@ -191,9 +239,15 @@ def multichain_ess(theta, split: bool = True, rank_normalise: bool = True) -> fl
     autocorrelation `_stan_rho` (between-chain variance included, so chains that disagree have
     a small ESS) by `_geyer_tau`, floored at 1/log10(M S'). One chain (M = 1, possible only
     without `split`) gives the single-chain ESS. `rank_normalise` replaces the draws by their
-    normal scores (`normal_scores`), the bulk-ESS of the paper. ValueError for fewer than
-    `MIN_DRAWS` samples per chain after splitting (S < 8 split, S < 4 unsplit) or constant
-    chains."""
+    normal scores (`normal_scores`), the bulk-ESS of the paper.
+
+    Short chains are as in `integrated_autocorr_time`, with S read as S', the draws per
+    (split) chain: the floor decides most estimates at small S' (the shares quoted there are
+    for single white-noise chains), the bias turns strongly negative in tau (the ESS too
+    large) once S' / tau is about 10 or less, and a `ShortChainWarning` flags both cases.
+
+    ValueError for fewer than `MIN_DRAWS` samples per chain after splitting (S < 10 split,
+    S < 5 unsplit) or constant chains."""
     arr = _chains(theta)
     _require_samples(arr.shape[1], 2 * MIN_DRAWS if split else MIN_DRAWS, "the multi-chain ESS")
     if split:
@@ -202,7 +256,9 @@ def multichain_ess(theta, split: bool = True, rank_normalise: bool = True) -> fl
         arr = normal_scores(arr)
     if np.ptp(arr) == 0:
         raise ValueError("theta is constant over every chain, so the ESS is undefined")
-    return arr.size / _geyer_tau(_stan_rho(arr), arr.size)
+    tau = _geyer_tau(_stan_rho(arr), arr.size)
+    _warn_if_short(arr.shape[1], np.array([tau]), arr.size, "the multi-chain ESS")
+    return arr.size / tau
 
 
 # --- 2. rank-normalised split-R-hat ---------------------------------------------------------
