@@ -102,8 +102,7 @@ def _scale_latents(u: Tensor, lo: LatentBound, hi: LatentBound) -> Tensor:
     """
     if not isinstance(lo, list) and not isinstance(hi, list):
         return lo + (hi - lo) * u
-    k = u.shape[1]
-    los, his = per_latent_bounds(lo, hi, k)
+    los, his = per_latent_bounds(lo, hi, u.shape[1])
     lo_t = torch.tensor(los, dtype=u.dtype, device=u.device)
     width = torch.tensor([b - a for a, b in zip(los, his)], dtype=u.dtype, device=u.device)
     return lo_t + width * u

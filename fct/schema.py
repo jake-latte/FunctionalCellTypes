@@ -2,6 +2,8 @@
 
 They live apart from `fct.config` so that modules whose own config is a section of `Config`
 (`fct.spatial`) can use them without importing `fct.config`, which imports those sections.
+`per_latent_bounds` lives here too: `fct.tasks` (which the config imports for `TASK_SPECS`) and
+the config both need it, and a home in either would make an import cycle.
 """
 
 import math

@@ -11,7 +11,7 @@ must reproduce its maths exactly (same formulas, same defaults), only the
 ```
 fct/
   __init__.py
-  schema.py        # StrictModel and the constrained field types shared by every config model
+  schema.py        # StrictModel, the constrained field types and LatentBound shared by every config model, and per_latent_bounds (here, not in config or tasks, to avoid their import cycle)
   config.py        # pydantic Config (data/net/train/meanfield/analysis/spatial/device), JSON I/O, section hashes
   activations.py   # PHI registry (name -> callable), get_phi, phi_prime
   cache.py         # cache-directory layout + load_or_compute helpers (I/O layer)
@@ -114,6 +114,8 @@ are listed once, in two tables of dotted paths: `config.HASH_OMITTED_AT_DEFAULT`
 `schema.exclude_at_default(model, table) -> exclude`, which builds the nested pydantic `exclude` and skips a path whose
 parent is None (an unset `spatial` section). A new field of this kind is a new table entry, nothing else.
 
+`schema.LatentBound = float | list[float]` types `latent_min` / `latent_max`; `schema.per_latent_bounds(latent_min, latent_max, n_latents) -> (lo, hi)` (two lists of `n_latents` floats, a scalar broadcast) is the one place the bounds are validated (list length, `lo_i < hi_i`, finite width, errors naming the field and the latent) and normalised; the data and experiment validators, the generator, the lattice and the experiment's axis-repeat check all use it. A scalar bound dumps as the bare float, so scalar configs hash as they always did.
+
 The meanfield section enters every hash as `MeanFieldConfig.hash_payload()`, not as its nested dump: the problem fields
 and the solver fields that existed before the sampler choice (`config.LEGACY_SOLVER_FIELDS`, `log_int` and `save_int`
 included) in one flat dict, which is how the section was hashed before it was split. The step-control fields
@@ -148,8 +150,6 @@ with `train.make_net_from_config`.
 Teacher = Literal["gaussian", "orthonormal"]       # the linear teacher's map type (DataConfig, LinearTeacherParams)
 def reject_latent_range(data: Any) -> None        # ValueError naming latent_min / latent_max if a raw mapping
                                                   # still carries the removed latent_range (a before-validator of both models)
-def check_latent_interval(latent_min, latent_max, n_latents) -> None   # ValueError unless every latent's interval has lo < hi and a finite
-                                                  # width and a list bound has n_latents entries (fct.schema.per_latent_bounds; an after-validator of both models)
 class DataConfig(BaseModel):      # model_config = ConfigDict(extra="forbid") on every model
     task: Literal["position", "linear_teacher", "object_action", "what_where"] = "position"
     P: int = 4096; D_in: int = 64
@@ -158,7 +158,7 @@ class DataConfig(BaseModel):      # model_config = ConfigDict(extra="forbid") on
     cov: list[list[float]] | None = None          # None -> identity
     embedding: Literal["linear", "fourier"] = "fourier"
     # linear_teacher
-    n_latents: int = 3                              # k latents, iid uniform on [latent_min, latent_max]
+    n_latents: int = 3                              # k latents, independent and uniform on [latent_min, latent_max] (per latent when a bound is a list)
     latent_min: float | list[float] = -1.0; latent_max: float | list[float] = 1.0   # each a float (all latents) or n_latents floats (latent i on [latent_min[i], latent_max[i]]); finite, lo < hi with a finite difference per latent; a config with the
                                                     # removed latent_range fails naming these two
     teacher: Teacher = "gaussian"                   # Literal["gaussian", "orthonormal"]. W_X, W_Y: iid N(0, 1/k), or the
@@ -314,7 +314,7 @@ because the config imports `TASK_SPECS`.
 
 ```python
 def linear_teacher(cfg, device, dtype) -> Dataset   # Q = period = None
-    # Z (P,k) iid U[latent_min, latent_max] (lo + (hi - lo) * rand; the default [-1, 1] is 2 * rand - 1 bit for bit); W_X, W_Y (m,k) iid N(0,1/k), m = cfg.D_in; x = Z W_X^T, y = Z W_Y^T, both (P,m)
+    # Z (P,k) independent, column i uniform on [lo_i, hi_i] (lo_i + (hi_i - lo_i) * rand; scalar bounds keep the one-line formula bit for bit, the default [-1, 1] is 2 * rand - 1; list bounds scale each column by its own lo_i, width_i); W_X, W_Y (m,k) iid N(0,1/k), m = cfg.D_in; x = Z W_X^T, y = Z W_Y^T, both (P,m)
     # teacher = "orthonormal": W_X, W_Y replaced by the Q of torch.linalg.qr(W, mode="reduced") of the same draws,
     # each column's sign fixed so diag(R) >= 0 (a zero diagonal counts as +1): canonical, a function of the Gaussian
     # draws (column j has positive overlap with W[:, j]) independent of LAPACK backend and dtype, not Haar-distributed.
@@ -345,8 +345,8 @@ def resample(cfg, reference: Dataset, seed, device, dtype) -> Dataset
     # definition in reference.extras (object_action has none: the new seed is enough). Generators are unchanged.
 def latent_lattice_dataset(cfg, reference: Dataset) -> Dataset
     # linear_teacher only (ValueError naming the task otherwise; ValueError if reference.extras lacks W_X / W_Y): one
-    # row per point of {lo, (lo + hi)/2, hi}^k, lo = latent_min, hi = latent_max, 3^k rows, z0 slowest and the last
-    # latent fastest, values in the order (lo, (lo + hi)/2, hi); x = z W_X^T, y = z W_Y^T with the reference's maps; factors z0..z{k-1}, singleton groups,
+    # row per point of the product of the triples (lo_i, (lo_i + hi_i)/2, hi_i), lo_i / hi_i = latent i's bounds (a scalar bound is shared), 3^k rows, z0 slowest and the last
+    # latent fastest, each latent's values in the order (lo_i, mid_i, hi_i); x = z W_X^T, y = z W_Y^T with the reference's maps; factors z0..z{k-1}, singleton groups,
     # extras = reference.extras; device and dtype of reference.x
 ```
 
@@ -1059,7 +1059,7 @@ MODULARITY_EXP_AXES = {"data.task": EXP_TASKS, "net.L": LAYERS, "net.phi": PHIS,
     # consumers read axes explicitly, e.g. setting.axes["net.L"]
 MODULARITY_AXES = ("net.L", "net.phi", "train.rate_lambda"); EXP_OWNED_AXES: dict[axis, the experiment field to change instead]
 class ExpConfig(StrictModel)   # description: str | None = None (what the experiment is; documentation only: in no hash, directory name, setting.json record or same_experiment check; omitted from exp.json when None), N, P, n_epochs, lr, log_int, save_int, monitor_int (>=1), monitor_bins, monitor_shuffles, monitor_kind = "mir" (TrainConfig.monitor_kind of every setting; omitted from exp.json at "mir"; "spectrum" is rejected at load unless every setting is linear_teacher with latents latent_basis accepts, checked by building each distinct dataset and calling latent_basis),
-                             # linear_teacher: LinearTeacherParams(n_features, n_latents, latent_min, latent_max, teacher = "gaussian"), object_action: ObjectActionParams(grid_size, max_objects),
+                             # linear_teacher: LinearTeacherParams(n_features, n_latents, latent_min, latent_max (each a float or one float per latent), teacher = "gaussian"), object_action: ObjectActionParams(grid_size, max_objects),
                              # what_where: WhatWhereParams(n_motifs), seeds: Seeds(data, net, train) = 0, dtype = "float32", device = "auto",
                              # task = "linear_teacher" (the base task, used unless data.task is an axis), meanfield: MeanFieldConfig = MeanFieldConfig(), axes: dict[str, list] | None = None
     # base_B: int | None = None: the B before the first `exp extend`, recorded by it and never changed after (at most B, equal once an extension is backed out by setting B back; refused beside a net.B axis and by `exp init --set`; compared by same_experiment); omitted from exp.json while None, in no hash; read by fct.ring_view for the accuracy budget

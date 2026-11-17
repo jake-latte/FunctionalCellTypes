@@ -83,10 +83,11 @@ def test_mixed_scalar_and_list_bounds_broadcast():
     assert z[:, 1].max() < 0.5 and z[:, 2].max() > 3.0
 
 
-def test_a_list_of_equal_scalars_draws_the_scalar_dataset_up_to_rounding():
-    a = make_dataset(_cfg(latent_min=-1.0, latent_max=1.0), CPU, F64)
-    b = make_dataset(_cfg(latent_min=[-1.0] * 3, latent_max=[1.0] * 3), CPU, F64)
-    assert torch.allclose(_latents(a, 3), _latents(b, 3), atol=1e-15)
+@pytest.mark.parametrize("dtype", [torch.float32, torch.float64])
+def test_a_list_of_equal_scalars_draws_the_scalar_dataset_bitwise(dtype):
+    a = make_dataset(_cfg(latent_min=-1.0, latent_max=1.0), CPU, dtype)
+    b = make_dataset(_cfg(latent_min=[-1.0] * 3, latent_max=[1.0] * 3), CPU, dtype)
+    assert torch.equal(_latents(a, 3), _latents(b, 3))
     assert torch.equal(a.extras["W_X"], b.extras["W_X"])
 
 
@@ -221,3 +222,10 @@ def test_the_spectrum_frame_check_judges_the_per_latent_latents(tiny):
     with pytest.raises(ValueError, match="symmetric"):
         with_axes(exp([-w for w in widths], widths), axes)
     with_axes(exp([0.0] * k, widths), axes)
+
+
+def test_an_axis_repeating_a_scalar_as_a_list_is_refused(tiny):
+    k = tiny.linear_teacher.n_latents
+    with pytest.raises(ValueError, match="repeats a value"):
+        with_axes(tiny, {"data.latent_min": [[-1.0] * k, -1.0]})
+    with_axes(tiny, {"data.latent_min": [[-1.0] * k, [-2.0] + [-1.0] * (k - 1)]})

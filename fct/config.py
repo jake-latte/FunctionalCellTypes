@@ -60,12 +60,6 @@ def reject_latent_range(data: Any) -> None:
         )
 
 
-def check_latent_interval(latent_min: LatentBound, latent_max: LatentBound, n_latents: int) -> None:
-    """ValueError unless the bounds give each of the `n_latents` latents a non-empty interval of
-    finite width (`fct.schema.per_latent_bounds`)."""
-    per_latent_bounds(latent_min, latent_max, n_latents)
-
-
 Teacher = Literal["gaussian", "orthonormal"]
 
 
@@ -113,7 +107,7 @@ class DataConfig(StrictModel):
 
     @model_validator(mode="after")
     def _latent_interval_is_nonempty(self) -> Self:
-        check_latent_interval(self.latent_min, self.latent_max, self.n_latents)
+        per_latent_bounds(self.latent_min, self.latent_max, self.n_latents)
         return self
 
     @model_validator(mode="after")
