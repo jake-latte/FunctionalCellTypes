@@ -98,15 +98,16 @@ DEVICE = "cpu"  # "cpu", "cuda" or "auto"; these nets are tiny"""
 
 TRAINING_TEXT = r"""## Training
 
-With `OPTIMIZER = "sgld"` every epoch is one full-batch Langevin step on all weights $\theta$,
-$$\theta \leftarrow \theta - \mathrm{lr}\, \nabla_\theta \mathcal{L} + \sqrt{2\, \mathrm{lr} / \beta}\; \xi, \qquad \xi \sim \mathcal{N}(0, I),$$
+With `OPTIMIZER = "sgld"` every epoch is one full-batch Langevin step of size $N\, \mathrm{lr}$ on all
+weights $\theta$ ($N$ = `N` units per hidden layer; `LR` is intensive),
+$$\theta \leftarrow \theta - N \mathrm{lr}\, \nabla_\theta \mathcal{L} + \sqrt{2\, N \mathrm{lr} / \beta}\; \xi, \qquad \xi \sim \mathcal{N}(0, I),$$
 whose stationary law for a small step is $p(\theta) \propto e^{-\beta \mathcal{L}(\theta)}$, with $\beta$ =
 `BETA`. With `"adam"` the net minimises $\mathcal{L}$ and $\beta$ is unused. SGLD takes plain gradient steps
 plus noise, so in the same number of epochs it fits the teacher less closely than Adam does."""
 
-TRAINING = """OPTIMIZER = "sgld"  # "sgld" (Langevin noise of variance 2 * LR / BETA per step) or "adam"
+TRAINING = """OPTIMIZER = "sgld"  # "sgld" (Langevin steps of size N * LR, noise variance 2 N LR / BETA) or "adam" (steps of size LR)
 BETA = 1e4  # inverse temperature, read by SGLD only
-LR = 1e-2
+LR = 0.000625
 N_EPOCHS = 2000
 TRAIN_SEED = 0"""
 
@@ -173,7 +174,7 @@ they are a prior on the weights, not the mean-field kernels $\Phi^{(l)}$ over *s
 `fct/meanfield.py`. Under this prior those kernels gain a pair of unit indices; they are shown,
 built from the trained activity and these $K$, in their own section below."""
 
-SPATIAL = """from fct.config import law_beta
+SPATIAL = """from fct.config import law_beta, lr_text
 from fct.spatial import SpatialConfig
 from fct.spatial_view import population_spec
 
@@ -227,22 +228,22 @@ finite. It sets the largest penalty eigenvalue of a population, and that of a la
 product of those of its two factors, so the floor enters squared:
 $$\lambda_{\max}(M^p) = \frac{1}{\epsilon\, \lambda_{\max}(K^p)}, \qquad \lambda_{\max}(M_l) = \lambda_{\max}(M^{\mathrm{post}}_l)\, \lambda_{\max}(M^{\mathrm{pre}}_l) = \frac{1}{\epsilon^2\, \lambda_{\max}(K^{\mathrm{post}}_l)\, \lambda_{\max}(K^{\mathrm{pre}}_l)}.$$
 The prior term has curvature $(\lambda_w / \beta)\, \lambda_{\max}(M_l)$ along its stiffest direction, and
-an Euler step of size lr on a quadratic diverges once lr times its curvature reaches 2, so SGLD
-needs (and `fct.train` refuses to start otherwise)
-$$\mathrm{lr}\, \frac{\lambda_w}{2\beta}\, \lambda_{\max}(M_l) < 1 \quad \text{for every layer } l.$$
+an Euler step on a quadratic diverges once the step times its curvature reaches 2; the SGLD step
+is $N\, \mathrm{lr}$, so SGLD needs (and `fct.train` refuses to start otherwise)
+$$N \mathrm{lr}\, \frac{\lambda_w}{2\beta}\, \lambda_{\max}(M_l) < 1 \quad \text{for every layer } l.$$
 At the defaults (rings of 12 input, 16 hidden and 12 output units, $\ell = 0.15$, $A = 1$,
 $\epsilon = 10^{-2}$), $\lambda_{\max}(K) \approx 4.51$ for 12 units and $6.02$ for 16, so
 $\lambda_{\max}(M_l) \approx 1 / (\epsilon^2 \cdot 4.51 \cdot 6.02) = 1 / (10^{-4} \cdot 4.51 \cdot 6.02) \approx 368$ and
-$\mathrm{lr}\, \frac{\lambda_w}{2\beta}\, \lambda_{\max}(M_l) \approx 10^{-2} \cdot 3 \cdot 10^{-3} \cdot 368 \approx 0.011$ (`PRIOR_COEFF` $= 3 \cdot 10^{-3}$):
+$N \mathrm{lr}\, \frac{\lambda_w}{2\beta}\, \lambda_{\max}(M_l) \approx 16 \cdot 6.25 \cdot 10^{-4} \cdot 3 \cdot 10^{-3} \cdot 368 \approx 0.011$ (step $N \mathrm{lr} = 10^{-2}$, `PRIOR_COEFF` $= 3 \cdot 10^{-3}$):
 both optimisers are stable and 2000 epochs take seconds on a CPU. The library default
 $\epsilon = 10^{-6}$ would make both $10^8$ times larger ($\lambda_{\max}(M_l) \approx 3.7 \cdot 10^{10}$,
-$\mathrm{lr}\, \frac{\lambda_w}{2\beta}\, \lambda_{\max}(M_l) \approx 1.1 \cdot 10^6$); a larger network or a lower floor needs a
-smaller `LR` or `PRIOR_COEFF`. The tables give the numbers for the current settings.
+$N \mathrm{lr}\, \frac{\lambda_w}{2\beta}\, \lambda_{\max}(M_l) \approx 1.1 \cdot 10^6$); a larger network (whose step $N\, \mathrm{lr}$ grows with $N$) or a
+lower floor needs a smaller `LR` or `PRIOR_COEFF`. The tables give the numbers for the current settings.
 
 Under the whitened parametrisation (`PARAMETRISATION = "whitened"`) none of this applies: the
 trained parameters are $\xi_l$ with $W_l = S^{\mathrm{post}}_l \xi_l S^{\mathrm{pre}}_l$, $S = K^{1/2}$,
 nothing is floored (the prior is $K$ itself), the penalty is $\|\xi_l\|^2$ with stiffness 1 in
-every direction, and the bound is $\mathrm{lr}\, \lambda_w / (2\beta) < 1$ for every layer; the
+every direction, and the bound is $N \mathrm{lr}\, \lambda_w / (2\beta) < 1$ for every layer; the
 loss curvature is checked when training starts."""
 
 FLOOR = r"""def top_eigenvalue(matrix):
@@ -267,6 +268,8 @@ def penalty_top(p):
     return "unused (whitened)" if CFG.is_whitened else f"{top_eigenvalue(p.M):.3g}"
 
 
+# the SGLD step N lr (fct.config.sgld_step); under Adam, the step SGLD would take at this lr
+STEP = CFG.net.N * CFG.train.lr
 populations = [SPACES[0].pre, *(space.post for space in SPACES)]
 population_table = [
     r"| population | eigenvalues floored | $\lambda_{\max}(K^p)$ | $\lambda_{\max}(M^p)$ |",
@@ -279,12 +282,12 @@ population_table = [
 layer_table = [
     (
         r"| layer $l$ | stiffness: $\lambda_{\max}(M_l)$, or 1 whitened "
-        r"| $\mathrm{lr}\, \frac{\lambda_w}{2\beta}\,$ stiffness (SGLD needs < 1) |"
+        r"| $N \mathrm{lr}\, \frac{\lambda_w}{2\beta}\,$ stiffness (SGLD needs < 1) |"
     ),
     "|---|---|---|",
     *(
         f"| {s.layer + 1} ({s.pre.name} to {s.post.name}) | {stiffness(s):.3g} "
-        f"| {LR * PRIOR_COEFF * stiffness(s):.3g} |"
+        f"| {STEP * PRIOR_COEFF * stiffness(s):.3g} |"
         for s in SPACES
     ),
 ]
@@ -360,7 +363,7 @@ sampler = f"SGLD, beta = {tc.beta:g}" if tc.optimizer == "sgld" else "Adam"
 last = {key: RUN.history[key][-1] for key in ("epoch", "loss", "mse", "weight_l2", "rate_l2")}
 display(
     Markdown(
-        f"**Trained with {sampler}**, lr = {tc.lr:g}, {tc.n_epochs} epochs; run cached in "
+        f"**Trained with {sampler}**, {lr_text(tc, CFG.net.N)}, {tc.n_epochs} epochs; run cached in "
         f"`{RUN.cache_dir.name}`. At the last logged epoch ({last['epoch']}): loss "
         f"{last['loss']:.4g}, mse {last['mse']:.4g}, weight penalty {last['weight_l2']:.4g}, "
         f"rate penalty {last['rate_l2']:.4g}."

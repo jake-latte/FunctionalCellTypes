@@ -351,6 +351,7 @@ def _tiny_exp():
         update={
             "N": 6, "P": 16, "n_epochs": 4, "log_int": 2, "save_int": 2, "monitor_int": 2,
             "monitor_bins": 4, "monitor_shuffles": 2, "device": "cpu",
+            "lr": 0.01 / 6,  # the preset's step N lr = 0.01 at N = 6
             "linear_teacher": preset("tiny").linear_teacher.model_copy(update={"n_features": 8}),
         }
     )  # fmt: skip

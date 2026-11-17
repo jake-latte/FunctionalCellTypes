@@ -17,6 +17,7 @@ import torch
 from torch import Tensor
 
 from fct import linear_ring as lr
+from fct.config import lr_text
 from fct.exp import (
     B_AXIS,
     ExpConfig,
@@ -390,7 +391,7 @@ def describe_run(run: RingRun) -> str:
     head = (
         f"**{run_title(run)}** of `{run.root.name}`: N = {cfg.net.N}, "
         f"P = {cfg.data.P}, K = {run.K}, ell = {run.law.ell} sites, "
-        f"beta = {cfg.train.beta:g}, r = {cfg.train.rate_lambda:g}, lr = {cfg.train.lr:g}, "
+        f"beta = {cfg.train.beta:g}, r = {cfg.train.rate_lambda:g}, {lr_text(cfg.train, cfg.net.N)}, "
         f"{cfg.train.n_epochs} epochs, B = {cfg.net.B} members, "
         f"{int((~run.law.keep).sum())} of {cfg.net.N} frequencies excluded by the floor "
         f"(min_rel_eig {cfg.spatial.min_rel_eig:g})."

@@ -955,12 +955,12 @@
   "exp_hash": "81680a4cfcf3",
   "n_settings": 2,
   "train": [
-   "560aaf831f03",
-   "e76de85a3140"
+   "4b9b8236602c",
+   "e1c358665490"
   ],
   "solve": [
-   "09caa64f7633",
-   "61b893a3ee9b"
+   "76be8c751363",
+   "48d8effb7f30"
   ],
   "relpaths": [
    "linear_teacher/s0000_N4",
@@ -971,18 +971,18 @@
   "exp_hash": "5f9b829c8fdc",
   "n_settings": 5,
   "train": [
-   "070dca6e2681",
-   "43ddf2738ee6",
-   "687241a7ce1a",
-   "1b0234cb5739",
-   "796f46eba73b"
+   "5d06fede92b2",
+   "aa29f9b56457",
+   "956c0b9ad892",
+   "7ad47dafe40d",
+   "734fad77c647"
   ],
   "solve": [
-   "9de02eb254d7",
-   "39d90e50e89f",
-   "c40c976fddbc",
-   "08b02971736f",
-   "0914bcb2b334"
+   "1295e55a78f6",
+   "6c4c1897ad15",
+   "03e6a18c1be1",
+   "e29f0eb4a594",
+   "daab088a0c05"
   ],
   "relpaths": [
    "linear_teacher/s0000_N64",
@@ -996,56 +996,56 @@
   "exp_hash": "5963d42ab2b5",
   "n_settings": 24,
   "train": [
-   "c55116a4746b",
-   "7ab35bd931e9",
-   "ff9c06779179",
-   "acf54dab6662",
-   "7eede04e810c",
-   "e2dc4a0f752d",
-   "488a16c621e5",
-   "df8de64e2e4e",
-   "80e32d4ed115",
-   "9e4c68c79b97",
-   "c032ca1f0292",
-   "135abe953371",
-   "6097d75919b1",
-   "36fadb02bf62",
-   "b08f6e7ccd03",
-   "b1782d60686c",
-   "5b1d5ff33e72",
-   "243f8a1db1b3",
-   "00d7f7e4962b",
-   "aa73e86e7a16",
-   "a0171fd3ee25",
-   "7bf1f0d18766",
-   "d5543a677476",
-   "99f76f0b52c4"
+   "d00bac992f6c",
+   "f747c090bea0",
+   "09044889c66f",
+   "fdfb9e1802dc",
+   "5acb9781958d",
+   "e92a50781a9c",
+   "3620dc09098c",
+   "b43d83c88600",
+   "4591770bc036",
+   "81210d092be9",
+   "c1ff1e54af40",
+   "4454d0f5c04d",
+   "346386e25bfd",
+   "4eff22abc21b",
+   "e3c2b60afdb4",
+   "fbee6d708453",
+   "4da815cf9b9d",
+   "532e2d7eb7e3",
+   "881a5f70c90a",
+   "5adad49c3d75",
+   "000c43212a2c",
+   "f9f4016a2447",
+   "f061732b481e",
+   "c0ad9bc29031"
   ],
   "solve": [
-   "7bea10cb5322",
-   "aeecd28f579b",
-   "26a1cb335d8f",
-   "5f97bed5aad1",
-   "20cbe24a5ecb",
-   "243e3fc0aae4",
-   "044e1a446634",
-   "749591f25616",
-   "a1166bbf858c",
-   "801e0c7e6a92",
-   "96b2aafdb784",
-   "ac5bba53aa3d",
-   "ba5efced85da",
-   "060073b1f356",
-   "05d527f3daa8",
-   "5024c67e42e0",
-   "055a7a9d2c4a",
-   "1d77f2f025e9",
-   "8700d76d561f",
-   "dc8bcf98af51",
-   "453df8bbee6c",
-   "921a14573b09",
-   "9c8bf4838d38",
-   "2327b9763dc4"
+   "30cfff0182c0",
+   "4a4938f77f4c",
+   "acceb4faed72",
+   "f6cb4ee99e3d",
+   "c02eedbca8f3",
+   "a38a6c82aa0e",
+   "646fe4951d43",
+   "405e0a925d81",
+   "ad0e0c5b08f2",
+   "0f2ab75fb904",
+   "c102c0d7e3e7",
+   "c04e29693eb5",
+   "4548ba324dab",
+   "c645b6a1a93d",
+   "908fc66bef52",
+   "0e023f5ce239",
+   "c7b41505ec97",
+   "57df6a5641b3",
+   "ae8b28075af1",
+   "d3cfc1846293",
+   "a5f72f36ce80",
+   "385f4a5f40bc",
+   "8b3a761f9d28",
+   "70b6676e2088"
   ],
   "relpaths": [
    "linear_teacher/s0000_phiid_n_latents2_length_scale0.05",
@@ -1078,48 +1078,48 @@
   "exp_hash": "3b95e63b2256",
   "n_settings": 20,
   "train": [
-   "f524ed04557f",
-   "409091b614d6",
-   "eaeff05da474",
-   "0de72314a6fe",
-   "a1ca1e90b01b",
-   "78998dffebb1",
-   "2be38b4c094d",
-   "963a173fcc60",
-   "da8e90fa327a",
-   "4ede505d9306",
-   "9058edafcb54",
-   "67475d507552",
-   "bd5cd6b548b8",
-   "b8878d27c9bf",
-   "df4264441fb8",
-   "e7ae2edcbf85",
-   "77aad3d6e895",
-   "8725aea49687",
-   "5e76db73fe26",
-   "ddc844268b07"
+   "96b5d1c111b5",
+   "f62d4b198cda",
+   "ee6eafc6e5fe",
+   "02c7b6af75b5",
+   "9246cd1dfa00",
+   "45fab0926b2a",
+   "11d6e94ee0e0",
+   "40762ebdbbf5",
+   "08ab2b50fbc3",
+   "80ae35fda0a8",
+   "452c13c4271a",
+   "6b97fcc673dd",
+   "c342424e8ca1",
+   "6b676f335f3b",
+   "04e720310688",
+   "7b10a2be50bf",
+   "8bf1b8c72d27",
+   "795879003c1e",
+   "af84db9e1f48",
+   "a1941fc664e2"
   ],
   "solve": [
-   "ea1a43a89fed",
-   "a9278baa1f64",
-   "37f80a2c28b7",
-   "7c7fe0cd9301",
-   "ee24bce39b63",
-   "3718c339e22a",
-   "d80fd87aab7a",
-   "7e0073c51517",
-   "efe4759cc89c",
-   "f3ffdbd1cea0",
-   "e58dcf9f4603",
-   "6aeadfdc2b67",
-   "a889e78dfa72",
-   "4e49ad125270",
-   "c6c91fb473de",
-   "ba68e4be3b05",
-   "966c7edfd839",
-   "bd5326c112b4",
-   "8f33eb7d9137",
-   "2927df141d7a"
+   "b8200b6ea315",
+   "5e48aa8ea874",
+   "9090adbe7fe7",
+   "a44794030158",
+   "7bc1f574e112",
+   "b88b3cb6efee",
+   "7f1964b4f53a",
+   "eb8dbe96a53a",
+   "93d9d7ac1b72",
+   "af32eefde16f",
+   "6490141d270f",
+   "7b749bd6aa98",
+   "4fba7ad7a3c2",
+   "2976428e0f5b",
+   "faaad9ab8471",
+   "7dc70c0bf00a",
+   "713ea186cb83",
+   "ea73712d462f",
+   "dd02c7f6ef2b",
+   "4d655a6c3c28"
   ],
   "relpaths": [
    "linear_teacher/s0000_d1_lambda_max0.1",
@@ -1148,45 +1148,45 @@
   "exp_hash": "3b5402e181f5",
   "n_settings": 1,
   "train": [
-   "feefd18a847a"
+   "80c3e7460a44"
   ],
   "solve": [
-   "83d5fe88b6fe"
+   "35f7ac5dd338"
   ],
   "relpaths": [
    "linear_teacher/s0000_beta10"
   ]
  },
  "linear_ring_tiny": {
-  "exp_hash": "95912920ff67",
+  "exp_hash": "55dbbb0d6914",
   "n_settings": 4,
   "train": [
-   "69da152bf346",
-   "c85ae3f97282",
-   "4ccf74e7b02e",
-   "05837c5d1430"
+   "c12db36f53c4",
+   "0950c862d743",
+   "eb66c40149ab",
+   "14a451bc9ef2"
   ],
   "solve": [
-   "d65fb10b357b",
-   "a81c18186a9a",
-   "39c74c8583ea",
-   "e458220f13b5"
+   "77199a6265db",
+   "2ac2cb69f469",
+   "a52f069b36a4",
+   "0d3fa52edfce"
   ],
   "relpaths": [
-   "linear_teacher/s0000_parametrisationpenalty_lr0.0006",
-   "linear_teacher/s0001_parametrisationpenalty_lr0.005",
-   "linear_teacher/s0002_parametrisationwhitened_lr0.0006",
-   "linear_teacher/s0003_parametrisationwhitened_lr0.005"
+   "linear_teacher/s0000_parametrisationpenalty_lr3.75e-05",
+   "linear_teacher/s0001_parametrisationpenalty_lr0.0003125",
+   "linear_teacher/s0002_parametrisationwhitened_lr3.75e-05",
+   "linear_teacher/s0003_parametrisationwhitened_lr0.0003125"
   ]
  },
  "linear_ring_equivalence": {
   "exp_hash": "3b5402e181f5",
   "n_settings": 1,
   "train": [
-   "1cc16a7d2162"
+   "15d32e320376"
   ],
   "solve": [
-   "72bb5609e5af"
+   "a9c72b38976d"
   ],
   "relpaths": [
    "linear_teacher/s0000_beta10"

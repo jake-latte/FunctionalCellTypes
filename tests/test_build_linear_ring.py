@@ -163,7 +163,8 @@ def test_executes_on_the_two_parametrisations_side_by_side(root):
     text = _text_outputs(nb)
     assert "ERROR" not in text
     assert _n_figures_in(nb) == N_FIGURES
-    assert "| 0 | penalty | 0.0006 | done |" in text and "| 3 | whitened | 0.005 | done |" in text
+    assert "| 0 | penalty | 3.75e-05 | done |" in text
+    assert "| 3 | whitened | 0.0003125 | done |" in text
     assert text.count("Trained; 41 records, the last at epoch 10000") == 2
     assert "made from the preset `linear_ring_tiny` with overrides" in text
     assert "defined only at K = 3; the shown settings have K = 2: skipped" in text
@@ -181,7 +182,7 @@ def test_executes_on_the_two_parametrisations_side_by_side(root):
 def test_executes_on_one_setting_swept_along_an_axis(root):
     nb = _execute(
         root,
-        SETTING={"spatial.parametrisation": "whitened", "train.lr": 0.005},
+        SETTING={"spatial.parametrisation": "whitened", "train.lr": 0.0003125},
         TWIN_SETTING=None,
         SWEEP_AXIS="train.lr",
         BURN_IN=2000,
@@ -201,7 +202,7 @@ def test_a_twin_in_the_same_root_gets_its_own_sweep_along_an_axis(root):
     shown = rv.trained(rv.load_shown(root, nb_settings()[0], None, nb_settings()[1]))
     titles, sweeps = rv.load_sweeps(shown, "train.lr")
     assert len(titles) == 2 and "parametrisation = penalty" in titles[0]
-    assert [s["values"].tolist() for s in sweeps] == [[0.0006], [0.005]]
+    assert [s["values"].tolist() for s in sweeps] == [[3.75e-05], [0.0003125]]
 
 
 @pytest.mark.slow
@@ -229,7 +230,7 @@ def test_executes_at_k_3_with_the_angle_histogram_and_the_hexatic_row(tmp_path_f
 def test_a_setting_that_is_not_trained_is_reported_and_its_figures_skipped(root):
     nb = _execute(
         root,
-        SETTING={"spatial.parametrisation": "whitened", "train.lr": 0.0006},
+        SETTING={"spatial.parametrisation": "whitened", "train.lr": 3.75e-05},
         TWIN_SETTING=None,
     )
     text = _text_outputs(nb)

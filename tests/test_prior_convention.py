@@ -154,8 +154,9 @@ def _sgld_step_is_accepted(cfg: Config) -> bool:
 
 def test_the_sgld_stability_bound_is_lr_times_the_scaled_coefficient_times_lambda_max():
     """The prior (weight_lambda / 2 beta) M has curvature (weight_lambda / beta) lambda_max, so a
-    larger beta softens it: lambda_max ~ 4e4 here (see the spatial prior tests), lr = 1e-2,
-    weight_lambda = 1 and beta = 50 give lr * coefficient * lambda_max = 4 >= 1 (rejected), and
+    larger beta softens it: lambda_max ~ 4e4 here (see the spatial prior tests), a step
+    N lr = 1e-2, weight_lambda = 1 and beta = 50 give step * coefficient * lambda_max = 4 >= 1
+    (rejected), and
     beta = 500 gives 0.4 (accepted)."""
     base = _train_cfg(optimizer="sgld", weight_lambda=1.0)  # beta = 50
     assert not _sgld_step_is_accepted(base)
@@ -193,7 +194,9 @@ RATE_FREE = {
     "sgld": Config(train=TrainConfig(rate_lambda=0.0, optimizer="sgld", beta=4.0)),
 }
 # Hashes of the configs above from the LOSS_VERSION 4, MODEL_VERSION 2 code, before the rate
-# penalty was scaled by 1 / (2 beta): a config without a rate penalty must keep them.
+# penalty was scaled by 1 / (2 beta): a config without a rate penalty must keep them. They predate
+# the SGLD step rule in the hash too, so they are compared at sgld_step_version 1 (which leaves
+# an Adam hash as it is): the loss version is what these pins guard.
 RATE_FREE_PINS = {
     "adam": {TRAIN: "bfb7ec92fda0", RESULT: "d5b83dea0258"},
     "sgld": {TRAIN: "91f4d1cbc870", RESULT: "f270bb8e6903"},
@@ -212,7 +215,8 @@ WITH_RATE_VERSION_4 = {
 @pytest.mark.parametrize("name", RATE_FREE)
 def test_a_config_without_a_rate_penalty_keeps_its_hashes(name):
     cfg = RATE_FREE[name]
-    assert {s: cfg.section_hash(*s) for s in RATE_FREE_PINS[name]} == RATE_FREE_PINS[name]
+    hashes = {s: cfg.section_hash(*s, sgld_step_version=1) for s in RATE_FREE_PINS[name]}
+    assert hashes == RATE_FREE_PINS[name]
 
 
 @pytest.mark.parametrize("name", WITH_RATE)
@@ -227,9 +231,8 @@ def test_a_config_with_a_rate_penalty_hashed_under_version_4_is_the_old_hash(nam
     """Version 4 is the only difference: the rule moves nothing else in the hash."""
     monkeypatch.setattr(fct.config, "LOSS_VERSION", 4)
     cfg = WITH_RATE[name]
-    assert {s: cfg.section_hash(*s) for s in WITH_RATE_VERSION_4[name]} == (
-        WITH_RATE_VERSION_4[name]
-    )
+    hashes = {s: cfg.section_hash(*s, sgld_step_version=1) for s in WITH_RATE_VERSION_4[name]}
+    assert hashes == WITH_RATE_VERSION_4[name]
 
 
 @pytest.mark.parametrize(

@@ -159,7 +159,8 @@ def test_population_spec_builds_a_kernel_and_an_embedding():
 
 @pytest.mark.parametrize("optimizer", ["adam", "sgld"])
 def test_train_run_trains_then_reloads_from_the_cache(tmp_path, optimizer):
-    cfg = _tiny(optimizer=optimizer, spatial=SpatialConfig(min_rel_eig=1e-2), lr=1e-3)
+    lr = 1e-3 if optimizer == "adam" else 1e-3 / 8  # a step of 1e-3 either way (SGLD: N lr)
+    cfg = _tiny(optimizer=optimizer, spatial=SpatialConfig(min_rel_eig=1e-2), lr=lr)
     lines: list[str] = []
     first = train_run(cfg, tmp_path, log=lines.append)
     assert (first.cache_dir / "config.json").exists() and lines

@@ -29,7 +29,7 @@ from fct.cache import (
     save_artefact,
     write_checkpoint,
 )
-from fct.config import Config, TrainConfig, law_beta, resolve_device, resolve_dtype
+from fct.config import Config, TrainConfig, law_beta, resolve_device, resolve_dtype, sgld_step
 from fct.data import Dataset
 from fct.model import MLP, EnsembleMLP, Net, make_net
 from fct.sgld import SGLD
@@ -235,21 +235,27 @@ def prior_stiffness(factors: dict[str, tuple[Tensor, Tensor]]) -> float:
     )
 
 
-def _check_sgld_step_resolves_the_prior(stiffness: float, prior: str, tc: TrainConfig) -> None:
-    """Raise if an SGLD step of size lr is unstable on the prior term alone, whose curvature
-    along its stiffest direction is 2 c `stiffness` (c = `prior_coefficient(tc)` = weight_lambda
-    / (2 beta); `prior_stiffness`): an Euler step on a quadratic of curvature k diverges once
-    lr * k >= 2, so lr * c * stiffness >= 1 fails at the start instead of after the run has
-    filled with NaN. `prior` names the prior in the message. Passing it is necessary, not
-    sufficient: the data and rate terms add curvature of their own
-    (`_check_sgld_step_resolves_the_loss`). Adam rescales its steps and needs no such check.
+def _check_sgld_step_resolves_the_prior(
+    stiffness: float, prior: str, tc: TrainConfig, N: int
+) -> None:
+    """Raise if an SGLD step of size N lr (`sgld_step`, N the net's width) is unstable on the
+    prior term alone, whose curvature along its stiffest direction is 2 c `stiffness` (c =
+    `prior_coefficient(tc)` = weight_lambda / (2 beta); `prior_stiffness`): an Euler step on a
+    quadratic of curvature k diverges once step * k >= 2, so N lr c stiffness >= 1 fails at the
+    start instead of after the run has filled with NaN. The prior's curvature does not shrink
+    with N, unlike the data term's, so a large N meets this bound at a smaller lr. `prior` names
+    the prior in the message. Passing it is necessary, not sufficient: the data and rate terms
+    add curvature of their own (`_check_sgld_step_resolves_the_loss`). Adam rescales its steps
+    and needs no such check.
     """
-    step = tc.lr * prior_coefficient(tc) * stiffness
-    if step >= 1:
+    curvature = prior_coefficient(tc) * stiffness
+    value = sgld_step(tc, N) * curvature
+    if value >= 1:
         raise ValueError(
-            f"SGLD with lr={tc.lr:g} diverges on the {prior} alone: lr * weight_lambda / "
-            f"(2 beta) * stiffness = {step:.3g} must be < 1 (stiffness {stiffness:.3g}); lower "
-            "lr or weight_lambda, or raise beta"
+            f"SGLD with lr={tc.lr:g} at N={N} (step N lr = {sgld_step(tc, N):.3g}) diverges on "
+            f"the {prior} alone: N lr weight_lambda / (2 beta) stiffness = {value:.3g} must be "
+            f"< 1 (stiffness {stiffness:.3g}), i.e. lr < {1 / (N * curvature):.3g}; lower lr or "
+            "weight_lambda, or raise beta"
         )
 
 
@@ -340,26 +346,30 @@ def _check_sgld_step_resolves_the_loss(
     weight_penalty: WeightPenalty,
     log: Callable[[str], None],
 ) -> None:
-    """Raise if an SGLD step of size lr is unstable on the full loss at the current net: the
-    data term adds, along the directions the data spans, a curvature the prior-only bound
-    does not see. lr * lambda_max(Hessian) >= 1, half the divergence limit, is refused; the
-    value is logged otherwise. A step with lr * lambda_max <= 0.1 inflates the stationary
-    variance of the stiffest mode by at most 5% (1 / (1 - lr c / 2) on a quadratic of
-    curvature c)."""
+    """Raise if an SGLD step of size N lr (`sgld_step`) is unstable on the full loss at the
+    current net: the data term adds, along the directions the data spans, a curvature the
+    prior-only bound does not see. step * lambda_max(Hessian) >= 1, half the divergence limit,
+    is refused; the value is logged otherwise. A step with step * lambda_max <= 0.1 inflates
+    the stationary variance of the stiffest mode by at most 5% (1 / (1 - step c / 2) on a
+    quadratic of curvature c)."""
     coefficients = loss_coefficients(tc)
 
     def loss() -> Tensor:
         return compute_loss(net, dataset.x, dataset.y, coefficients, weight_penalty)[0]
 
     lam = largest_hessian_eigenvalue(loss, net.parameters())
-    step = tc.lr * lam
-    if step >= 1:
+    step = sgld_step(tc, net.N)
+    value = step * lam
+    if value >= 1:
         raise ValueError(
-            f"SGLD with lr={tc.lr:g} is unstable on the loss at the initial net: lr * "
-            f"lambda_max(loss Hessian) = {step:.3g} must be < 1 (lambda_max = {lam:.3g} from "
-            "Lanczos); lower lr"
+            f"SGLD with lr={tc.lr:g} at N={net.N} (step N lr = {step:.3g}) is unstable on the "
+            f"loss at the initial net: N lr lambda_max(loss Hessian) = {value:.3g} must be < 1 "
+            f"(lambda_max = {lam:.3g} from Lanczos), i.e. lr < {1 / (net.N * lam):.3g}; lower lr"
         )
-    log(f"SGLD step check: lr * lambda_max(loss Hessian) = {step:.3g} (lambda_max = {lam:.3g})")
+    log(
+        f"SGLD step check: N lr lambda_max(loss Hessian) = {value:.3g} (N = {net.N}, "
+        f"lambda_max = {lam:.3g})"
+    )
 
 
 def make_weight_penalty(cfg: Config, net: Net) -> WeightPenalty:
@@ -369,16 +379,16 @@ def make_weight_penalty(cfg: Config, net: Net) -> WeightPenalty:
     spatial prior (per member for an ensemble) with the penalty matrices built for `net`'s
     sizes (float64 on the CPU) and then cast to its dtype and device. They are built here, once
     per run, and are not parameters: a resumed run rebuilds the same matrices from the config.
-    For SGLD it raises if `train.lr` cannot resolve the prior
-    (`_check_sgld_step_resolves_the_prior`), on either path. ValueError if the net's
-    parametrisation is not the config's.
+    For SGLD it raises if the step N lr cannot resolve the prior
+    (`_check_sgld_step_resolves_the_prior`), on every path: the plain prior c |W|^2 and the
+    whitened c |xi|^2 have stiffness 1. ValueError if the net's parametrisation is not the
+    config's.
     """
     _check_parametrisation_matches(cfg, net)
-    if cfg.spatial is None:
-        return type(net).weight_l2
-    if cfg.is_whitened:
+    if cfg.spatial is None or cfg.is_whitened:
         if cfg.train.optimizer == "sgld":
-            _check_sgld_step_resolves_the_prior(1.0, "whitened spatial prior", cfg.train)
+            prior = "weight prior" if cfg.spatial is None else "whitened spatial prior"
+            _check_sgld_step_resolves_the_prior(1.0, prior, cfg.train, net.N)
         return type(net).weight_l2
     spaces = build_spaces(cfg.spatial, m=net.D_in, N=net.N, L=net.L, n_out=net.D_out)
     factors64 = parameter_factors(spaces)
@@ -395,6 +405,7 @@ def make_weight_penalty(cfg: Config, net: Net) -> WeightPenalty:
             "spatial prior (stiffness lambda_max(M_rows) lambda_max(M_cols), which a wider "
             "floor min_rel_eig lowers)",
             cfg.train,
+            net.N,
         )
     factors = {
         name: (rows.to(net.device, net.dtype), cols.to(net.device, net.dtype))
@@ -510,9 +521,13 @@ def _record(history: History, epoch: int, parts: dict[str, float | list[float]])
 
 
 def _make_optimiser(net: Net, tc: TrainConfig) -> torch.optim.Optimizer:
+    """SGLD at step N lr (`sgld_step`), or Adam at lr. N enters here, not in `SGLD`, so the
+    optimiser's `lr` (and the `lr` its saved state holds) is the step it takes, which keeps
+    `SGLD.last_msd / (2 lr)` the effective temperature."""
     if tc.optimizer == "sgld":
         member_axis = net.member_axes == 1
-        return SGLD(net.parameters(), lr=tc.lr, beta=tc.beta, member_axis=member_axis)
+        step = sgld_step(tc, net.N)
+        return SGLD(net.parameters(), lr=step, beta=tc.beta, member_axis=member_axis)
     # Adam's moments are elementwise, so the members of an ensemble do not interact.
     return torch.optim.Adam(net.parameters(), lr=tc.lr)
 
@@ -622,8 +637,8 @@ def train(
     weight penalty of `make_weight_penalty`; resume from the latest checkpoint if any.
 
     If `final.pt` exists the net is loaded from it and nothing else happens (no optimiser,
-    no RNG change). A fresh SGLD run under the whitened spatial prior first checks that `lr`
-    resolves the loss's curvature at the initial net (`_check_sgld_step_resolves_the_loss`,
+    no RNG change). A fresh SGLD run under the whitened spatial prior first checks that its
+    step N lr resolves the loss's curvature at the initial net (`_check_sgld_step_resolves_the_loss`,
     which logs the value). A checkpoint with `epoch=s` is written before the step of epoch s; the
     step, history entry and log line follow. An interruption at epoch t therefore resumes at
     the last multiple of `save_int` at or before t, repeating the deterministic steps since.

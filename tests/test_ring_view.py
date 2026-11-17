@@ -357,7 +357,7 @@ def test_the_band_share_sweep_is_each_settings_band_share_estimate(tmp_path):
     runs = [_as_trained(r, seed=10 * i) for i, r in enumerate(rv.load_ring_settings(
         _untrained_root(tmp_path), {"spatial.parametrisation": "whitened"}))]  # fmt: skip
     sweep = rv.band_share_sweep(runs, "train.lr")
-    assert sweep.values.tolist() == [0.0006, 0.005] and sweep.xlabel == "train.lr"
+    assert sweep.values.tolist() == [3.75e-05, 0.0003125] and sweep.xlabel == "train.lr"
     for i, run in enumerate(runs):
         values, se, predicted = lr.band_share_estimate(run.law, run.final_latent)
         torch.testing.assert_close(sweep.shares[i], values)
@@ -376,4 +376,4 @@ def test_a_sweep_of_untrained_settings_is_refused(tmp_path):
 def test_settings_tables_list_each_distinct_root_once(tmp_path):
     root = _untrained_root(tmp_path)
     text = rv.settings_tables([root, root / ".", Path(str(root))])
-    assert text.count("| index |") == 1 and "| 3 | whitened | 0.005 | missing |" in text
+    assert text.count("| index |") == 1 and "| 3 | whitened | 0.0003125 | missing |" in text

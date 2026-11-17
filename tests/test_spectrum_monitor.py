@@ -329,6 +329,7 @@ def test_the_spectrum_monitor_leaves_training_unchanged(tmp_path, optimizer):
         log_int=5,
         save_int=5,
         optimizer=optimizer,
+        lr=1e-3 if optimizer == "adam" else 1e-3 / N,  # a step of 1e-3 either way (SGLD: N lr)
     )
     unmonitored_train = {**cfg.train.model_dump(), "monitor_int": 0, "monitor_kind": "mir"}
     plain = cfg.model_copy(update={"train": TrainConfig(**unmonitored_train)})

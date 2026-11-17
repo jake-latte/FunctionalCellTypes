@@ -17,6 +17,7 @@ from fct.exp import (
     exp_text,
     expand,
     load_exp,
+    mark_sgld_step_rule,
     preset,
     run_setting,
     save_exp,
@@ -131,7 +132,8 @@ def test_the_shared_fields_default_to_the_library_defaults():
     ],
 )
 def test_each_shared_field_reaches_the_config(field, value, read):
-    exp = with_axes(preset("tiny").model_copy(update={field: value}), {"net.N": [4]})
+    update = mark_sgld_step_rule({field: value})  # an SGLD experiment states its step rule
+    exp = with_axes(preset("tiny").model_copy(update=update), {"net.N": [4]})
     assert read(_only_setting_config(exp)) == value
 
 
@@ -166,7 +168,7 @@ def test_spatial_n_scan_expands_to_five_spatial_settings(tmp_path):
     assert (c.net.L, c.net.phi, c.net.g, c.dtype) == (1, "tanh", 1.0, "float64")
     t = c.train
     assert (t.weight_lambda, t.rate_lambda, t.optimizer, t.beta) == (60.0, 0.0, "sgld", 1e4)
-    assert (t.lr, t.n_epochs) == (1e-2, 250_000)
+    assert (t.lr, t.n_epochs) == (1.5625e-4, 250_000)  # intensive: steps 0.01 .. 0.16
     assert (t.monitor_int, t.monitor_bins, t.monitor_shuffles) == (5000, 8, 5)
 
 
@@ -374,7 +376,7 @@ def test_spatial_exp_fixed_values():
         assert (c.data.D_in, c.data.latent_min, c.data.latent_max) == (64, -1.0, 1.0)
         t = c.train
         assert (t.rate_lambda, t.weight_lambda, t.optimizer, t.beta) == (0.0, 20.0, "sgld", 1e4)
-        assert (t.lr, t.n_epochs) == (1e-2, 250_000)
+        assert (c.net.N * t.lr, t.n_epochs) == (1e-2, 250_000)  # the SGLD step N lr
         assert (t.monitor_int, t.monitor_bins, t.monitor_shuffles) == (5000, 8, 5)
 
 
@@ -389,6 +391,7 @@ def test_spatial_exp_trains_id_tanh_relu_at_the_smallest_length_scale(tmp_path):
     """The preset shrunk to seconds: finite losses for each activation."""
     shrink = {
         "N": 16,
+        "lr": 1e-2 / 16,  # the preset's step N lr = 1e-2 at N = 16
         "P": 32,
         "n_epochs": 6,
         "log_int": 2,

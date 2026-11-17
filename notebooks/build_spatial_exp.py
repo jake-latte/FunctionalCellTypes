@@ -66,7 +66,8 @@ PARAMETERS = """ROOT = None  # the experiment ROOT (holds exp.json); None reads 
 SETTING = {"net.N": 8}  # axis values of the setting to show: a subset of the experiment's axes that picks one
 DEVICE = "cpu"  # "cpu", "cuda" or "auto": where the net and the test activities are computed"""
 
-SETTINGS_IMPORTS = """from fct.report import exp_root_from_env
+SETTINGS_IMPORTS = """from fct.config import lr_text
+from fct.report import exp_root_from_env
 from fct.spatial_exp import load_exp_run, select_setting, settings_table
 from fct.train import prior_coefficient
 
@@ -105,7 +106,7 @@ if TRAINED:
     last = {key: RUN.history[key][-1] for key in ("epoch", "loss", "mse", "weight_l2", "rate_l2")}
     display(
         Markdown(
-            f"**Setting {CHOSEN.setting.index}** ({where}), trained with {sampler}, lr = {tc.lr:g}, "
+            f"**Setting {CHOSEN.setting.index}** ({where}), trained with {sampler}, {lr_text(tc, CFG.net.N)}, "
             f"{tc.n_epochs} epochs; run in `{RUN.cache_dir.name}`. At the last logged epoch "
             f"({last['epoch']}): loss {last['loss']:.4g}, mse {last['mse']:.4g}, weight penalty "
             f"{last['weight_l2']:.4g}, rate penalty {last['rate_l2']:.4g}. Test set: "
