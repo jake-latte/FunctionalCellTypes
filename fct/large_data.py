@@ -192,17 +192,24 @@ def observables(
 # --- Phi across settings --------------------------------------------------------------------
 
 
+# Statistics of `phi_summary` that are positive by construction, so a log-log slope against N
+# is meaningful; the others change sign and are compared with 0 on a linear scale.
+POSITIVE_STATISTICS = ("diag_mean", "diag_std", "offdiag_std", "fro_over_P", "lambda_max_over_P")
+SIGNED_STATISTICS = ("offdiag_mean",)
+
+
 def phi_summary(phi) -> dict[str, np.ndarray]:
     """Summary statistics of each order parameter Phi (..., P, P), each of shape (...):
 
     - diag_mean, diag_std: mean and standard deviation (ddof 0) of the P diagonal entries;
+      diag_mean = tr(Phi) / P;
     - offdiag_mean, offdiag_std: the same over the P (P - 1) off-diagonal entries;
-    - trace_over_P = tr(Phi) / P (equal to diag_mean);
     - fro_over_P = ||Phi||_F / P (the root-mean-square entry);
     - lambda_max_over_P = lambda_max(Phi) / P.
 
     O(1) entries give O(1) values of all of them except lambda_max / P, which is O(1) only when
-    Phi has an O(1) mean (rank-one) part."""
+    Phi has an O(1) mean (rank-one) part. offdiag_mean can have either sign
+    (`SIGNED_STATISTICS`); the rest are positive for a nonzero Phi (`POSITIVE_STATISTICS`)."""
     arr = as_float64(phi, "phi", tuple(range(2, 8)))
     P = arr.shape[-1]
     if arr.shape[-2] != P:
@@ -216,19 +223,28 @@ def phi_summary(phi) -> dict[str, np.ndarray]:
         "diag_std": diag.std(-1),
         "offdiag_mean": off.mean(-1),
         "offdiag_std": off.std(-1),
-        "trace_over_P": diag.sum(-1) / P,
         "fro_over_P": np.linalg.norm(arr, axis=(-2, -1)) / P,
         "lambda_max_over_P": np.linalg.eigvalsh(arr)[..., -1] / P,
     }
 
 
-def loglog_slope(x, y) -> tuple[float, float]:
-    """The least-squares slope b of log y = a + b log x and its standard error
+def loglog_slope(x, y, y_se=None) -> tuple[float, float]:
+    """The slope b of the straight-line fit log y = a + b log x, and its standard error.
+
+    Unweighted (y_se None), ordinary least squares with
 
         se(b) = sqrt( sum_i r_i^2 / (n - 2) / sum_i (log x_i - mean log x)^2 ),
 
-    r_i the residuals. b about 0 within its SE says y is O(1) in x. Needs n >= 3 positive
-    points."""
+    r_i the residuals: the scatter about the line, with n - 2 degrees of freedom (few, for a
+    handful of widths), measures the error; any sampling error of the y_i enters only through
+    that scatter. Weighted (y_se the standard errors of the y_i), weights
+    w_i = (y_i / y_se_i)^2, the inverse variances of log y_i to first order, and
+
+        se(b) = 1 / sqrt( sum_i w_i (log x_i - xbar_w)^2 ),   xbar_w the weighted mean,
+
+    which takes the given SEs as the whole error: misfit of the power law (finite-size
+    corrections) is not in it. b about 0 within its SE says y is O(1) in x. Needs n >= 3
+    positive points."""
     xs, ys = as_float64(x, "x", (1,)), as_float64(y, "y", (1,))
     if xs.shape != ys.shape:
         raise ValueError(f"x and y must have the same length, got {xs.size} and {ys.size}")
@@ -238,31 +254,63 @@ def loglog_slope(x, y) -> tuple[float, float]:
         if np.any(v <= 0):
             raise ValueError(f"{name} must be positive for a log-log fit, got {v.tolist()}")
     lx, ly = np.log(xs), np.log(ys)
-    dx = lx - lx.mean()
-    slope = float(dx @ (ly - ly.mean()) / (dx @ dx))
-    resid = ly - ly.mean() - slope * dx
-    return slope, float(math.sqrt(resid @ resid / (xs.size - 2) / (dx @ dx)))
+    if y_se is None:
+        dx = lx - lx.mean()
+        slope = float(dx @ (ly - ly.mean()) / (dx @ dx))
+        resid = ly - ly.mean() - slope * dx
+        return slope, float(math.sqrt(resid @ resid / (xs.size - 2) / (dx @ dx)))
+    se = as_float64(y_se, "y_se", (1,))
+    if se.shape != ys.shape or np.any(se <= 0):
+        raise ValueError(f"y_se must be {ys.size} positive standard errors, got {se.tolist()}")
+    w = (ys / se) ** 2
+    dx = lx - np.average(lx, weights=w)
+    slope = float(np.sum(w * dx * ly) / np.sum(w * dx**2))
+    return slope, float(1 / math.sqrt(np.sum(w * dx**2)))
 
 
 @dataclass(frozen=True)
 class PhiScaling:
     N: np.ndarray  # (n_settings,) widths
     values: dict[str, np.ndarray]  # `phi_summary` name -> (n_settings,), mean over samples
-    slopes: dict[str, tuple[float, float]]  # name -> (slope, se) of log|value| against log N
+    ses: dict[str, np.ndarray]  # name -> (n_settings,) SE of that mean; NaN for one sample
+    slopes: dict[str, tuple[float, float]]  # positive statistic -> (slope, se) against log N
 
 
-def phi_across_settings(N: Sequence[float], phis: Sequence) -> PhiScaling:
+def phi_across_settings(N: Sequence[float], phis: Sequence, weighted: bool = False) -> PhiScaling:
     """The `phi_summary` statistics of Phi at several widths N (with nu = P/N and alpha = P/D
-    fixed, so P differs between settings), each averaged over the leading sample axes of its
-    Phi (..., P, P) (ensemble members, samples in time), and the log-log slope (`loglog_slope`)
-    of each |value| against N: a slope of about 0 within its SE means O(1)."""
+    fixed, so P differs between settings), and how they scale with N.
+
+    Each setting's Phi (..., P, P) may carry leading sample axes (ensemble members, samples in
+    time). Each statistic is averaged over them, with the standard error of that mean,
+    std (ddof 1) / sqrt(n_samples), which treats the samples as independent (thin
+    autocorrelated samples first) and is NaN when a setting has a single Phi.
+
+    Only the `POSITIVE_STATISTICS` get a log-log slope (`loglog_slope`); a slope of about 0
+    within its SE means O(1). The `SIGNED_STATISTICS` (offdiag_mean) can cross zero, where a
+    log-log slope fits noise: judge them on a linear scale, by values against ses. `weighted`
+    fits the slopes with the per-setting SEs (ValueError if a setting has a single Phi);
+    unweighted, the slope SE has n - 2 degrees of freedom and ignores those SEs."""
     widths = as_float64(N, "N", (1,))
     if len(phis) != widths.size:
         raise ValueError(f"phis must hold one Phi per width: {len(phis)} for {widths.size} widths")
     summaries = [phi_summary(phi) for phi in phis]
-    values = {name: np.array([s[name].mean() for s in summaries]) for name in summaries[0]}
-    slopes = {name: loglog_slope(widths, np.abs(v)) for name, v in values.items()}
-    return PhiScaling(N=widths, values=values, slopes=slopes)
+    names = list(summaries[0])
+    values = {name: np.array([s[name].mean() for s in summaries]) for name in names}
+    ses = {name: np.array([_se_of_mean(s[name]) for s in summaries]) for name in names}
+    if weighted and any(np.isnan(ses[name]).any() for name in POSITIVE_STATISTICS):
+        raise ValueError("phis: a weighted fit needs >= 2 samples of Phi at every width")
+    slopes = {
+        name: loglog_slope(widths, values[name], ses[name] if weighted else None)
+        for name in POSITIVE_STATISTICS
+    }
+    return PhiScaling(N=widths, values=values, ses=ses, slopes=slopes)
+
+
+def _se_of_mean(samples: np.ndarray) -> float:
+    """std (ddof 1) / sqrt(n) of the entries of samples, NaN for one entry: a single sample has
+    no sampling spread to estimate (a documented NaN, not an error)."""
+    flat = np.ravel(samples)
+    return math.nan if flat.size < 2 else float(flat.std(ddof=1) / math.sqrt(flat.size))
 
 
 # --- data spectra ---------------------------------------------------------------------------
@@ -272,7 +320,7 @@ def phi_across_settings(N: Sequence[float], phis: Sequence) -> PhiScaling:
 class DataSpectra:
     sv_x: np.ndarray  # (min(P, D_x),) singular values of X, descending
     sv_y: np.ndarray  # (min(P, D_y),) singular values of Y, descending
-    commutator_eigs: np.ndarray  # (m,) |eigenvalues| of C on its m-dim support, descending
+    commutator_eigs: np.ndarray  # (m,) |eigenvalues| of C on its support, zeros included
     commutator_size: float  # ||C||_F / (||XX^T||_F ||YY^T||_F)
 
 
@@ -290,8 +338,10 @@ def data_spectra(X, Y) -> DataSpectra:
         C = [XX^T, YY^T] = XX^T YY^T - YY^T XX^T   (P x P),
 
     which vanishes exactly when the two sample-space Gram matrices share an eigenbasis. C is
-    real antisymmetric, so its eigenvalues are +-i omega; `commutator_eigs` are the magnitudes
-    omega (they come in pairs). Its normalised size is ||C||_F / (||XX^T||_F ||YY^T||_F).
+    real antisymmetric, so its eigenvalues are +-i omega; `commutator_eigs` are the m
+    magnitudes omega of the eigenvalues on C's support span(U_x, U_y), descending, zeros
+    included (they come in pairs, and an odd m has at least one zero); the other P - m
+    eigenvalues are structurally zero and left out. Its normalised size is ||C||_F / (||XX^T||_F ||YY^T||_F).
 
     No P x P matrix is formed. With thin SVDs X = U_x S_x V_x^T, Y = U_y S_y V_y^T (only the
     singular values above the rank tolerance, rank K for a K-latent teacher), Q (P, m),

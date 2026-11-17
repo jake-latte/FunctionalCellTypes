@@ -136,7 +136,6 @@ def test_phi_summary_of_a_known_matrix():
     assert s["diag_std"] == pytest.approx(np.std([2.0, 4.0, 6.0]))
     assert s["offdiag_mean"] == pytest.approx(0.5)
     assert s["offdiag_std"] == pytest.approx(np.std([0.5, -0.5, 1.5, 0.5, -0.5, 1.5]))
-    assert s["trace_over_P"] == pytest.approx(4.0)
     assert s["fro_over_P"] == pytest.approx(np.linalg.norm(phi) / 3)
     assert s["lambda_max_over_P"] == pytest.approx(np.linalg.eigvalsh(phi)[-1] / 3)
 
@@ -150,24 +149,68 @@ def test_loglog_slope_recovers_a_power_law():
         ld.loglog_slope(N, -y)
 
 
-def test_phi_entries_are_order_one_for_random_networks_at_growing_n():
-    """Random-weight ReLU nets at fixed nu = P/N and alpha = P/D: the entries of Phi, its
-    trace / P, ||Phi||_F / P and lambda_max / P neither grow nor shrink with N (slope ~ 0).
-    ||Phi||_F^2 / P^2 = (rms off-diagonal entry)^2 + (rms diagonal entry)^2 / P carries a 1/P
-    correction, which is why the widths start at N = 64 (at N = 32 it alone gives a slope of
-    about -0.1)."""
-    nu, alpha, members = 2, 2, 4
-    Ns = [64, 128, 256, 512]
+def _random_phis(Ns, phi: str, members: int = 4, nu: int = 2, alpha: int = 2) -> list:
+    """Phi of `members` random-weight nets at each width N, with P = nu N and D = P / alpha."""
     phis = []
     for N in Ns:
         P = nu * N
-        X = _x(P, P // alpha, seed=N)
-        phis.append(ld.order_parameter(_net(N=N, D=P // alpha, B=members, seed=N, phi="relu"), X))
-    table = ld.phi_across_settings(Ns, phis)
-    for name in ("diag_mean", "offdiag_mean", "trace_over_P", "fro_over_P", "lambda_max_over_P"):
-        assert table.values[name].shape == (4,)
+        net = _net(N=N, D=P // alpha, B=members, seed=N, phi=phi)
+        phis.append(ld.order_parameter(net, _x(P, P // alpha, seed=N)))
+    return phis
+
+
+def test_phi_entries_are_order_one_for_random_networks_at_growing_n():
+    """Random-weight ReLU nets at fixed nu = P/N and alpha = P/D: tr(Phi) / P, ||Phi||_F / P and
+    lambda_max / P neither grow nor shrink with N (slope ~ 0), and the (positive, for ReLU)
+    mean off-diagonal entry stays put on a linear scale. ||Phi||_F^2 / P^2 = (rms off-diagonal
+    entry)^2 + (rms diagonal entry)^2 / P carries a 1/P correction, which is why the widths
+    start at N = 64 (at N = 32 it alone gives a slope of about -0.1)."""
+    Ns = [64, 128, 256, 512]
+    table = ld.phi_across_settings(Ns, _random_phis(Ns, "relu"))
+    assert set(table.slopes) == set(ld.POSITIVE_STATISTICS)
+    for name in ("diag_mean", "fro_over_P", "lambda_max_over_P"):
         slope, se = table.slopes[name]
         assert abs(slope) < 0.1, (name, slope, se)
+    off = table.values["offdiag_mean"]
+    assert off.shape == (4,) and np.all(off > 0) and off.max() / off.min() < 1.2
+
+
+def test_signed_offdiag_mean_is_reported_on_a_linear_scale():
+    """For tanh nets the mean off-diagonal entry is about 0 and can change sign with N: it
+    gets no log-log slope, only its value and its SE over the members."""
+    Ns = [32, 64, 128, 256]
+    table = ld.phi_across_settings(Ns, _random_phis(Ns, "tanh", members=6))
+    assert "offdiag_mean" not in table.slopes
+    off, se = table.values["offdiag_mean"], table.ses["offdiag_mean"]
+    assert off.shape == se.shape == (4,) and np.all(se > 0)
+    assert np.all(np.abs(off) < 0.1)
+
+
+def test_phi_ses_are_the_se_of_the_mean_over_samples():
+    rng = np.random.default_rng(18)
+    A = rng.standard_normal((5, 3, 3))
+    phis = A @ np.swapaxes(A, -1, -2)
+    table = ld.phi_across_settings([8, 16, 32], [phis, phis, phis[:1]])
+    diag = np.array([np.trace(p) / 3 for p in phis])
+    assert table.values["diag_mean"][0] == pytest.approx(diag.mean())
+    assert table.ses["diag_mean"][0] == pytest.approx(diag.std(ddof=1) / math.sqrt(5))
+    assert math.isnan(table.ses["diag_mean"][2])  # one Phi: no spread to estimate
+    with pytest.raises(ValueError, match="weighted"):
+        ld.phi_across_settings([8, 16, 32], [phis, phis, phis[:1]], weighted=True)
+
+
+def test_weighted_loglog_slope_uses_the_given_standard_errors():
+    """y_i with 2% errors: the weighted SE is the propagated one, 0.02 / sqrt(sum dx^2) for
+    equal relative errors, and the slope is within three of it."""
+    N = np.array([32, 64, 128, 256, 512, 1024])
+    rel = 0.02
+    y = 3 * N**-0.5 * (1 + rel * np.random.default_rng(19).standard_normal(6))
+    slope, se = ld.loglog_slope(N, y, y_se=rel * y)
+    dx = np.log(N) - np.log(N).mean()
+    assert se == pytest.approx(rel / math.sqrt(dx @ dx))
+    assert abs(slope + 0.5) < 3 * se
+    with pytest.raises(ValueError, match="y_se"):
+        ld.loglog_slope(N, y, y_se=np.zeros(6))
 
 
 def test_phi_across_settings_validates():
