@@ -223,6 +223,14 @@ def sgld_step(train: TrainConfig, N: int) -> float:
     return N * train.lr
 
 
+def lr_text(train: TrainConfig, N: int) -> str:
+    """`lr = ...` for a run description; under SGLD also the step it takes, `step N lr = ...`
+    (`sgld_step`), so a reader never takes the intensive lr for the step."""
+    if train.optimizer != "sgld":
+        return f"lr = {train.lr:g}"
+    return f"lr = {train.lr:g} (step N lr = {sgld_step(train, N):g})"
+
+
 def hashed_loss_version(train: TrainConfig) -> int:
     """The loss version folded into a hash that holds `train`: `LOSS_VERSION`, or
     `RATE_FREE_LOSS_VERSION` when the config has no rate penalty, whose loss it still defines."""
