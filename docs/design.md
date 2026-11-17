@@ -35,6 +35,8 @@ fct/
   spatial_view.py  # spatial-prior notebook: config, resumable run, ring/lattice layout of neurons and weights, empirical kernels (pure + one I/O function)
   linear_theory.py # the linear one-hidden-layer theory on a ring from a Config and a Dataset: per-mode spectra for an orthonormal teacher, their summaries, the ansatz-free kernel for any teacher (pure)
   linear_ring.py   # the linear-ring experiments: a setting's predicted law, ring-averaged statistics of the member-averaged final-state spectrum with bootstrap SEs, the comparison rules, the relaxation diagnostic, the notebook's measurements (pure, except predicted_law)
+  large_data.py    # large-data SGLD analysis: invariant observables of a sample (batched over members), Phi, its statistics against N (log-log slopes of the positive ones, SEs over samples), data spectra with the [XX^T, YY^T] commutator in low rank (pure)
+  mixing.py        # MCMC mixing diagnostics on arrays of B chains x S samples: tau_int and ESS as in Stan (per chain, dense records, multi-chain), rank-normalised split-R-hat, energy permutation test, cross-chain and initial-state correlation (pure)
   ring_view.py     # linear-ring notebook: load settings and their records (RingRun accessors), the base B of the budget, measure_run, sweeps, panel arguments, and the notebook's markdown tables
   draw.py          # plotting: plot_* take an ax, fig_* assemble figures; never plt.show()
   exp.py         # an experiment, a batch of runs over Config fields (its axes): ExpConfig, expand, run_setting, status, preset readers

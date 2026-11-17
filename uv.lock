@@ -366,6 +366,7 @@ dependencies = [
     { name = "numpy" },
     { name = "pydantic" },
     { name = "scikit-learn" },
+    { name = "scipy" },
     { name = "torch" },
 ]
 
@@ -385,6 +386,7 @@ requires-dist = [
     { name = "numpy" },
     { name = "pydantic", specifier = ">=2" },
     { name = "scikit-learn" },
+    { name = "scipy" },
     { name = "torch", specifier = ">=2.11" },
 ]
 
