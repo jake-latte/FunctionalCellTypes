@@ -40,6 +40,7 @@ fct/
   exp.py         # an experiment, a batch of runs over Config fields (its axes): ExpConfig, expand, run_setting, status, preset readers
   presets/       # one JSON file per preset: a complete base experiment (ExpConfig fields written out, with a description); see "Presets" under exp.py
   exp_migrate.py # `exp migrate`: convert a folder written by older code (sweep.json, grid, grid_hash) to exp.json, axes, exp_hash
+  exp_migrate_lr.py # `exp migrate-lr`: convert an SGLD experiment whose lr was the step to the intensive lr (step N lr), re-stamping its runs
   explanations.py  # MIR_EXPLANATION: the notebook's markdown/LaTeX definition of raw, corrected and chance-baseline MIR
   report.py        # what the results notebook shows: read-only load of an experiment ROOT, final-MIR table, prose from numbers
   exemplar.py      # the exemplar notebook's logic: config from flat settings, cache layout, cached train / solve, live refresh
@@ -102,7 +103,11 @@ version of the forward pass of `MLP`. Version 2 reads the output from the post-a
 (version 1 read it from the pre-activation `h^L`): every train and meanfield cache made under version 1 is rejected with
 `StaleCacheError`, and an experiment ROOT of version-1 runs shows them as `stale`. `train.optimizer` and `train.beta` (SGLD, below) are hashed only when `optimizer == "sgld"`: for Adam both are dropped from the
 hashed train section, so every pre-existing Adam hash and cache is unchanged. Likewise `train.monitor_bins` and `train.monitor_shuffles` configure only the MIR monitor and are dropped from the hash when `monitor_kind == "spectrum"`. The hash of any set of sections that includes `train` folds in `config.LOSS_VERSION`; version 4 scales the weight prior by `1 / (2 beta)` (see "Prior scaling convention" below), so every cache made under version 3 is rejected with `StaleCacheError`. Version 5 scales the rate penalty by `1 / (2 beta)` as well, which changes no number of a run with `rate_lambda = 0`, so the version folded in is `config.hashed_loss_version(train)`: `LOSS_VERSION` when `rate_lambda > 0` and `config.RATE_FREE_LOSS_VERSION` (4, the last version that changed a rate-free loss) when it is 0. Every `rate_lambda = 0` hash and cache is unchanged by version 5; a `rate_lambda > 0` one made under version 4 is rejected with `StaleCacheError` and listed `stale` by `exp status`. A later loss change that reaches rate-free configs must raise both constants. Changing a config value such as the `weight_lambda` default (now 2e-4) needs no version bump: it
-enters the hash by value.
+enters the hash by value. The hash of an SGLD config's train section also folds in `config.SGLD_STEP_VERSION` (key
+`sgld_step_version`), the meaning of `train.lr`: version 1 stepped by `lr` and is hashed as the absence of the key, version 2
+steps by `N * lr` (see "SGLD" below). Every SGLD cache made under version 1 is rejected with `StaleCacheError` (its lr meant
+another step); Adam hashes never carry the key, so every Adam hash and cache is unchanged. `section_hash(...,
+sgld_step_version=1)` gives the version-1 hash, which only the lr migration (`exp migrate-lr`, below) uses.
 
 Fields added after artefacts existed. A field added to a hashed section or to exp.json is left out of it while it holds
 its default, the value every artefact written before the field existed implies, so those hashes and exp.json texts stay
@@ -176,7 +181,7 @@ class NetConfig(BaseModel):
     B: int = 1                          # ensemble size (>= 1): B > 1 trains B non-interacting nets in one run (see "Ensembles" below); hashed only when != 1
     init: Literal["standard", "prior"] = "standard"   # initial law: every parameter N(0, 1), or W from the prior the loss encodes (see "Spatial weight prior in training"); hashed only as "prior"; required by the whitened parametrisation
 class TrainConfig(BaseModel):
-    n_epochs: int = 15_000; lr: float = 1e-3
+    n_epochs: int = 15_000; lr: float = 1e-3   # Adam's step; under SGLD intensive, the step is N * lr (config.sgld_step)
     weight_lambda: float = 2e-4; rate_lambda: float = 1e-3
     log_int: int = 100; save_int: int = 100; seed: int = 0
     monitor_int: int = 0                # epochs between monitor calls (>= 0); 0 disables the monitor
@@ -383,7 +388,8 @@ def compute_loss(net, x, y, coefficients: LossCoefficients, weight_penalty=None)
 WeightPenalty = Callable[[Net], Tensor]   # 0-d for an MLP, (B,) for an ensemble
 def per_member(net, t, reduce=torch.sum) -> Tensor   # reduce over every axis but the member axis (all axes for an MLP)
 def make_weight_penalty(cfg: Config, net: MLP) -> WeightPenalty   # MLP.weight_l2 if cfg.spatial is None or its parametrisation is "whitened" (the plain |xi|^2), else the spatial prior for net's sizes, dtype and device
-    # for SGLD refuses a step the prior's stiffest curvature cannot take, on either path; ValueError if the net's parametrisation is not the config's
+    # for SGLD refuses a step N lr the prior's stiffest curvature cannot take, on every path (the plain and the whitened prior have stiffness 1),
+    #   naming lr, N and the bound on lr; ValueError if the net's parametrisation is not the config's
 def prior_stiffness(factors) -> float   # max over parameters of lambda_max(M_rows) lambda_max(M_cols): the prior's curvature is 2 prior_coefficient times it along its stiffest direction (1 under whitening)
 def make_net_from_config(cfg: Config, D_in, D_out, device, dtype, members=None) -> Net   # members as in make_net; the one place a Config becomes a net: make_net of cfg.net (standard-normal z), under net.init "prior" scaled by weight_lambda ** -0.5 and, under the penalty, correlated by floored_whitening_factors; under whitening with whitening_factors(build_spaces(cfg.spatial, ...)) as the net's factors
 def largest_hessian_eigenvalue(loss_fn, params, max_iter=300, seed=0) -> float   # the most positive Hessian eigenvalue, by Lanczos with full reorthogonalisation on Hessian-vector products (double backward), in float64; converged when the top Ritz pair's residual is below HESSIAN_RTOL (1e-8, or 64 eps of the dtype) of the largest Ritz value, else ValueError ("did not converge"); an ensemble's block-diagonal Hessian gives the largest over members; local generator, parameters and .grad untouched
@@ -397,7 +403,7 @@ def train(cfg: Config, dataset: Dataset, net: MLP, cache_dir: Path, log=print,
     # monitor: required exactly when cfg.train.monitor_int > 0 (ValueError otherwise, before anything runs)
     # ValueError, before anything runs, if the net's parametrisation is not the config's (whitening factors exactly when cfg.is_whitened)
     # a fresh SGLD run under "whitened" first estimates lambda_max of the loss Hessian at the initial net (largest_hessian_eigenvalue),
-    #   raises (naming lr and lambda_max, before any checkpoint) if lr * lambda_max >= 1, and logs "SGLD step check: ..." otherwise
+    #   raises (naming lr, N, lambda_max and the bound on lr, before any checkpoint) if N lr * lambda_max >= 1, and logs "SGLD step check: ..." otherwise
 def train_from_config(cfg: Config, dataset: Dataset, cache_dir: Path, log=print, monitor=None) -> tuple[MLP, History]
     # make_net_from_config(cfg, the dataset's x and y widths, resolve_device(cfg), cfg.dtype), then train(...); shared by `fct train` and the experiment
 def load_trained(cache_dir: Path, cfg: Config, device, dtype) -> tuple[Net, History]   # rebuilds the net with make_net_from_config (the config's net section and, under "whitened", its whitening factors; sizes from the saved U and V) and loads final.pt's state dict into it (history incl. monitor_* keys); raises FileNotFoundError if absent
@@ -504,21 +510,47 @@ faster than B singles on the GPU and at the phase-transition preset's sizes on t
 singles on the CPU when the activations are large (P 2048: about 2x slower; deep tanh nets: on par), because its
 elementwise passes over (B, P, N) tensors leave the cache.
 
-SGLD (`train.optimizer = "sgld"`, `fct/sgld.py`). The `SGLD(params, lr, beta, member_axis=False, noise=torch.randn_like)` optimiser takes the full-batch
+SGLD (`train.optimizer = "sgld"`, `fct/sgld.py`). `train.lr` is intensive: the step is `dt = N * lr` with `N = net.N`
+(`config.sgld_step`, the one place lr becomes a step). In the loss the data term's curvature per weight is `O(1/N)` (the
+readout `V^T phi / N`), so `N lr` keeps the data dynamics N-independent; the prior's curvature per weight,
+`weight_lambda / beta`, does not shrink with N, so at a fixed lr a large N meets the prior step bound (below). N enters
+in `train._make_optimiser`, not in the optimiser: the `SGLD(params, lr, beta, member_axis=False, noise=torch.randn_like)`
+optimiser takes `lr` as the step itself, so its saved state holds the step taken and `param_msd / (2 lr)` with its own
+`lr` stays the effective temperature. It takes the full-batch
 Euler-Maruyama step `theta <- theta - lr * grad L + sqrt(2 * lr / beta) * N(0, I)` with `dt = lr`, where `L` is the
 unchanged `compute_loss`. Its stationary law is `p(theta) ~ exp(-beta L)` as `lr -> 0`; at finite `lr` the stationary
 variance on a quadratic of curvature `c` is `1 / (beta c (1 - lr c / 2))`. The noise is drawn from the global torch
 generator (`noise=torch.randn_like`, injectable for tests), whose state is checkpointed, so a resumed SGLD run equals an uninterrupted one exactly; `member_axis=True` (ensembles) makes `last_msd` per member. `optimizer="adam"`
 (default) is unchanged. SGLD histories carry two extra per-logged-epoch keys: `grad_norm` (L2 norm of the full gradient of
-the step) and `param_msd` (squared displacement of the step, averaged over parameters; `param_msd / (2 lr)` is an
+the step) and `param_msd` (squared displacement of the step, averaged over parameters; `param_msd / (2 N lr)` is an
 effective temperature that tends to `1/beta` when the noise dominates the drift).
+
+Migrating SGLD experiments to the intensive lr (`fct/exp_migrate_lr.py`, `python -m fct exp migrate-lr ROOT`). An exp.json
+written when the step was `lr` keeps every setting's step when its `lr` (and every value of a `train.lr` axis) is divided
+by its N: `intensive_lr(step, N)` is `step / N` when `N * (step / N) == step` in floating point (always for a power-of-two
+N), else the float within a few ulps of it that is, with the shortest decimal text. The command then carries the runs
+over: every `*.pt` in a setting's `train/`, `meanfield/` and `analysis/` stamped with its old hash
+(`section_hash(..., sgld_step_version=1)` of the old config, for each ensemble size up to B, since a final.pt awaiting
+an extension carries its own size's hash) is re-stamped with the new hash, nothing else in it touched; config.json
+takes the new lr, setting.json the new exp hash and axis values, and a setting directory whose name holds an lr value
+is renamed; an artefact with any other hash is stale under both rules and left as it is (reported). It refuses,
+changing nothing: an Adam experiment (nothing to do); a `net.N` axis (one shared lr cannot keep each N's step: such an
+experiment is re-initialised); a `train.optimizer` axis; an extension in progress (a `train/extend_*` staging
+directory); a setting.json of another experiment is left alone and reported. exp.json does not record the rule it was
+written under, so the artefacts decide: an artefact stamped with the new-rule hash of the unconverted exp.json means
+it is converted already (or was trained unconverted by the current code), and a folder with no artefact of either
+rule is refused with the hand edit to make (divide lr by N, or initialise again from the preset). `plan_lr_migration`
+reads and checks everything and writes nothing; `apply_lr_plan` converts each setting (artefacts, config.json,
+setting.json, rename) and writes exp.json last, so an interrupted run is finished by running the command again.
+Notebook caches named by a train hash (`exemplar.exemplar_dirs`, `spatial_view.cache_dir_for`) are not migrated: an
+SGLD notebook run trains again.
 
 Mapping to `Latex/sections/01_setup.tex`. The Latex trains `d(theta) = -grad L_tex dt + sqrt(2/beta) eta` with
 `L_tex = N/(2Pn) sum (f - y)^2 + (1/beta) P_weight + (1/beta) P_rates`, i.e. `p ~ exp(-beta L_tex)`. The repo loss is
 `L = 0.5 N mse + weight_lambda / (2 beta) weight_l2 + rate_lambda / (2 beta) rate_l2` (`weight_l2` is the spatial prior when one is set; `beta = 1` for Adam) and `mse` is the mean over the P*n entries, so the data
 terms agree and `beta L_tex = beta (0.5 N mse) + P_weight + P_rates`. SGLD on `L` at inverse temperature `beta` samples
 `exp(-beta L) = exp(-beta 0.5 N mse - weight_lambda/2 weight_l2 - rate_lambda/2 rate_l2)`. The Latex regulariser
-strengths are therefore `P_weight = weight_lambda/2 weight_l2` and `P_rates = rate_lambda/2 rate_l2`, both independent of `beta`: `rate_lambda` is the notes' `r` (`G = r I`). `beta` sets only the noise; `lr` is the step
+strengths are therefore `P_weight = weight_lambda/2 weight_l2` and `P_rates = rate_lambda/2 rate_l2`, both independent of `beta`: `rate_lambda` is the notes' `r` (`G = r I`). `beta` sets only the noise; `N lr` is the step
 size `dt`.
 
 #### Prior scaling convention
@@ -1178,10 +1210,11 @@ The analysis is `fct/linear_ring.py`.
   base point first, then the sweeps on the whitened path. `linear_ring_tiny` is a pipeline check that crosses
   `spatial.parametrisation` with `train.lr` and runs the diagonal (settings 0 and 3; setting 1 is refused at run
   start, setting 2 runs).
-- Each real run takes a stated fraction of what its own run-start check accepts (penalty: lr weight_lambda
-  stiffness / (2 beta) < 1; whitened: lr lambda_max(loss Hessian) < 1, checked only at the prior start), and the
-  descriptions record the Euler inflation 1/(1 - lr c / 2) that implies for the stiffest modes and, for the whitened
-  path, the measured lr bias of the statistics, which can exceed the regime's accuracy budget.
+- Each real run takes a stated fraction of what its own run-start check accepts (penalty: N lr weight_lambda
+  stiffness / (2 beta) < 1; whitened: N lr lambda_max(loss Hessian) < 1, checked only at the prior start), and the
+  descriptions record the Euler inflation 1/(1 - step c / 2) that implies for the stiffest modes and, for the whitened
+  path, the measured lr bias of the statistics, which can exceed the regime's accuracy budget. The lr values the
+  descriptions quote are SGLD steps, N lr (the presets' lr fields are intensive).
 - Sampling: one sample per member, its final state; B is the sample size and a shared field, not an axis.
   Statistics are read off the member-averaged final-state spectrum with bootstrap errors over members
   (`linear_ring.estimate`); the records feed only the relaxation diagnostic.
@@ -1492,7 +1525,7 @@ default, and what every `config.json` written before the field existed loads as)
   the prior, has a new one.
 - SGLD stability. The prior's stiffest curvature is `(weight_lambda / beta) lambda_max(M^post) lambda_max(M^pre)`, which a wide
   kernel makes large (up to `1 / (min_rel_eig * lambda_max(K))` per factor). An Euler step diverges once
-  `lr * weight_lambda / (2 beta) * lambda_max(M^post) lambda_max(M^pre) >= 1`, so `make_weight_penalty` raises for SGLD before the
+  `N lr * weight_lambda / (2 beta) * lambda_max(M^post) lambda_max(M^pre) >= 1` (the step is N lr), so `make_weight_penalty` raises for SGLD before the
   first step. The check is necessary, not sufficient (the data and rate terms add curvature). Adam rescales its steps and
   is not checked.
 - Initial law (`net.init`). Under `"standard"` (the default, and the only start before the field existed) every
@@ -1532,13 +1565,14 @@ history keys and checkpoint layout; how their dynamics differ is below ("Dynamic
   `train` and `make_weight_penalty` raise if the net's parametrisation is not the config's (a plain net under
   `"whitened"` or a whitened net under `"penalty"`), since the loss would otherwise silently take `xi` for `W`.
 - Run-start checks (SGLD only; Adam rescales its steps). Both paths refuse a step the prior's stiffest curvature cannot
-  take, with the curvature of the parameters actually trained: `lr * weight_lambda / (2 beta) * lambda_max(M_post)
-  lambda_max(M_pre) >= 1` under the penalty, `lr * weight_lambda / (2 beta) >= 1` under whitening. That bound misses
+  take at its step N lr, with the curvature of the parameters actually trained: `N lr * weight_lambda / (2 beta) *
+  lambda_max(M_post) lambda_max(M_pre) >= 1` under the penalty, `N lr * weight_lambda / (2 beta) >= 1` under whitening
+  and without a spatial prior (the plain `|W|^2` has stiffness 1 too). The message names lr, N and the bound on lr. That bound misses
   the data term's curvature, so a whitened run additionally estimates `lambda_max` of the loss Hessian at the initial
   net on the dataset (`largest_hessian_eigenvalue`: Lanczos on Hessian-vector products from a local generator, so the
   training RNG stream is untouched, which raises rather than return an unconverged value; power iteration would find
-  the eigenvalue of largest magnitude, which may be negative, and converges slowly when two are close), refuses `lr * lambda_max >= 1` (half the divergence limit, naming
-  `lr` and `lambda_max`) and logs the value otherwise (`SGLD step check: ...`). It runs on a fresh start only; a
+  the eigenvalue of largest magnitude, which may be negative, and converges slowly when two are close), refuses `N lr * lambda_max >= 1` (half the divergence limit, naming
+  `lr`, N, `lambda_max` and the bound on lr) and logs the value otherwise (`SGLD step check: ...`). It runs on a fresh start only; a
   resumed run passed it when it started.
 - Dynamics. The two paths sample the same law by different dynamics, and nothing here fixes how runs on them are
   compared.

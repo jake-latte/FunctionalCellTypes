@@ -117,7 +117,16 @@ uv run python -m fct exp status ROOT                    # done / partial / missi
 uv run python -m fct exp run ROOT --index 7 --stage solve    # solve one setting's saddle point (resumable)
 uv run python -m fct exp status ROOT --stage solve      # the same states for the solves
 uv run python -m fct exp migrate ROOT                   # convert a folder written by older code (once)
+uv run python -m fct exp migrate-lr ROOT                # an SGLD folder from before lr was intensive (once)
 ```
+
+Under SGLD `train.lr` is intensive: the step is `N * lr` (N = `net.N`), so the data dynamics
+do not change with N; Adam steps by `lr`. The run-start check refuses a step that the weight
+prior cannot take (`N lr weight_lambda / (2 beta) stiffness >= 1`), naming N, lr and the bound
+on lr, so a large N needs a smaller lr. An SGLD experiment written when the step was `lr` is
+converted once by `uv run python -m fct exp migrate-lr ROOT`: it divides `lr` (and any
+`train.lr` axis) by N so every step is kept, and re-stamps the finished runs; it refuses a
+`net.N` axis, whose settings one lr cannot all keep (see docs/design.md).
 
 A folder that holds a legacy `sweep.json` (with a `grid` key and `grid_hash` in
 every `setting.json`) is converted once, in place, by `uv run python -m fct exp migrate ROOT`: it renames those names,
