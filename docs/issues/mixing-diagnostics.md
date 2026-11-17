@@ -61,14 +61,24 @@ Here there are B chains of S samples each, and theta is a scalar observable.
   nonzero for a generic Gaussian teacher.
 
 ## Outcome (for review)
-`fct/large_data.py`, tested in `tests/test_large_data.py` (43 tests, about 9 s).
+`fct/mixing.py` (the generic MCMC diagnostics, tested in `tests/test_mixing.py`) and
+`fct/large_data.py` (observables, Phi, Phi against N, data spectra, tested in
+`tests/test_large_data.py`).
 Decisions the PI should know:
-- The within-chain measures raise for S = 1 (and R-hat for S < 4) rather than returning NaN.
+- tau and the ESS follow Stan / arviz exactly (initial positive and initial monotone
+  sequences, floor tau >= 1/log10(n)), checked against a transcription of arviz's `_ess`.
+  Fewer than 4 draws per chain (8 when split) raise, where Stan returns NaN; R-hat needs
+  S >= 4. The per-chain tau uses Stan's single-chain autocorrelation (gamma_t/gamma_0 - 1/(S-1)).
+- At S = 2000 the estimator overestimates tau by about 2.5-3.6% (measured on AR(1)); the
+  recovery tests allow +5% and compare with the SE of the mean.
 - The commutator vanishes for any orthonormal teacher, because then XX^T = ZZ^T = YY^T; the
   relative rotation W_Y = W_X R plays no part, and with a Gaussian W_X it does not make the
   commutator vanish. A second test uses X = U S_x V_x^T, Y = U S_y V_y^T (shared left singular
   vectors, different spectra), where the Gram matrices differ but commute.
 - The energy test shares one set of random splits between the B chains (the pool is the same
-  for each), so the B p-values are correlated and their KS test is a summary, not exact. It
-  assumes independent samples within a chain.
+  for each), so the B p-values are correlated and their KS test is a summary, not exact; for
+  B = 2 the KS outputs are NaN. It assumes independent samples within a chain and refuses more
+  than 10 000 pooled points (an 800 MB distance matrix).
+- Phi against N: log-log slopes only for the positive statistics; offdiag_mean is reported on
+  a linear scale with its SE over samples. A weighted slope fit is available.
 - scipy (already installed through scikit-learn) is now a declared dependency.
