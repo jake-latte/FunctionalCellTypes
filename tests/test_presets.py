@@ -46,6 +46,8 @@ from tests.report_helpers import QUIET
 PACKAGED = [
     "full",
     "lambda_exp",
+    "large_data",
+    "large_data_tiny",
     "linear_ring",
     "linear_ring_equivalence",
     "linear_ring_tiny",

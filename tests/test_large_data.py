@@ -3,6 +3,10 @@ own N (P = round(nu N), D_in = round(P / alpha)); conflicting fields are refused
 sizes and realised ratios are recorded in setting.json; `large_data_tiny` trains end to end."""
 
 import json
+import os
+import subprocess
+import sys
+from pathlib import Path
 
 import pytest
 from pydantic import ValidationError
@@ -129,3 +133,23 @@ def test_large_data_tiny_trains_through_the_cli_and_records_the_realised_ratios(
         assert block["P_over_N"] == pytest.approx(block["P"] / n)
         assert block["P_over_D"] == pytest.approx(block["P"] / block["D"])
         assert (block["nu"], block["alpha"]) == (exp.large_data.nu, exp.large_data.alpha)
+
+
+# ------------------------------------------------------------------------ the SLURM script
+def test_the_slurm_script_sizes_one_gpu_task_per_setting_and_a_dry_run_submits_nothing(tmp_path):
+    root = tmp_path / "ld"
+    assert main(["exp", "init", str(root), "--preset", "large_data"]) == 0
+    script = Path(__file__).parents[1] / "jobs" / "large_data.sh"
+    env = {**os.environ, "FCT_PYTHON": sys.executable}
+    run = subprocess.run(
+        ["bash", str(script), str(root), "--dry-run"],
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert run.returncode == 0, run.stderr
+    assert "--array=0-4" in run.stdout and "large_data_%A_%a" in run.stdout
+    assert f"{script}  {root}" in run.stdout.replace("\\", "")
+    header = [x for x in script.read_text().splitlines() if x.startswith("#SBATCH")]
+    assert "#SBATCH --gres=gpu:1" in header and "#SBATCH -J large-data" in header

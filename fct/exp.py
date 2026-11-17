@@ -412,7 +412,12 @@ def _base_sizes(exp: ExpConfig) -> tuple[int, int]:
 def data_config(exp: ExpConfig, task: str) -> DataConfig:
     """DataConfig of `task` with `D_in` taken from `task_dims`, so the input size the task
     fixes (2*G*G, 81) is never repeated in the experiment."""
-    fields = {"task": task, "P": _base_sizes(exp)[0], "seed": exp.seeds.data, **_task_fields(exp, task)}
+    fields = {
+        "task": task,
+        "P": _base_sizes(exp)[0],
+        "seed": exp.seeds.data,
+        **_task_fields(exp, task),
+    }
     # Unvalidated copy: object_action and what_where reject the default D_in, which `task_dims`
     # ignores for them. The returned config is fully validated.
     d_in, _ = task_dims(DataConfig.model_construct(**fields))
@@ -724,9 +729,7 @@ def _config_from(exp: ExpConfig, axes: Mapping[str, Any]) -> Config:
             _set_leaf(tree, axis, value)
     if exp.large_data is not None:
         # The sizes follow the setting's own N, whether it is the base N or an axis value.
-        tree["data"]["P"], tree["data"]["D_in"] = large_data_sizes(
-            exp.large_data, tree["net"]["N"]
-        )
+        tree["data"]["P"], tree["data"]["D_in"] = large_data_sizes(exp.large_data, tree["net"]["N"])
     return Config.model_validate(tree)
 
 

@@ -1043,7 +1043,7 @@ experiment `ROOT`:
 ```
 ROOT/exp.json                          # ExpConfig, written by `exp init`
 ROOT/<task>/s{index:04d}_<label>/        # experiments with axes: one normal fct cache dir per setting, e.g. linear_teacher/s0001_L1_phitanh_rate_lambda1e-06_weight_lambda0.001
-ROOT/<task>/s.../setting.json            # {"index": 7, "exp_hash": "...", "axes": {"net.L": 2, ...}}, written by run_setting beside config.json
+ROOT/<task>/s.../setting.json            # {"index": 7, "exp_hash": "...", "axes": {"net.L": 2, ...}}, written by run_setting beside config.json (a large_data experiment adds a "large_data" record)
 ROOT/<task>/L{L}_{phi}_r{rate}/          # exp.json without `axes` (the modularity experiment): the original names, e.g. what_where/L3_relu_r0.001
 ```
 
@@ -1058,7 +1058,7 @@ MODULARITY_EXP_AXES = {"data.task": EXP_TASKS, "net.L": LAYERS, "net.phi": PHIS,
 @dataclass(frozen=True) class Setting: index: int; axes: dict[axis, value] (axis order); task: str; relpath: Path
     # consumers read axes explicitly, e.g. setting.axes["net.L"]
 MODULARITY_AXES = ("net.L", "net.phi", "train.rate_lambda"); EXP_OWNED_AXES: dict[axis, the experiment field to change instead]
-class ExpConfig(StrictModel)   # description: str | None = None (what the experiment is; documentation only: in no hash, directory name, setting.json record or same_experiment check; omitted from exp.json when None), N, P, n_epochs, lr, log_int, save_int, monitor_int (>=1), monitor_bins, monitor_shuffles, monitor_kind = "mir" (TrainConfig.monitor_kind of every setting; omitted from exp.json at "mir"; "spectrum" is rejected at load unless every setting is linear_teacher with latents latent_basis accepts, checked by building each distinct dataset and calling latent_basis),
+class ExpConfig(StrictModel)   # description: str | None = None (what the experiment is; documentation only: in no hash, directory name, setting.json record or same_experiment check; omitted from exp.json when None), N, P (optional only under large_data, see below), n_epochs, lr, log_int, save_int, monitor_int (>=1), monitor_bins, monitor_shuffles, monitor_kind = "mir" (TrainConfig.monitor_kind of every setting; omitted from exp.json at "mir"; "spectrum" is rejected at load unless every setting is linear_teacher with latents latent_basis accepts, checked by building each distinct dataset and calling latent_basis),
                              # linear_teacher: LinearTeacherParams(n_features, n_latents, latent_min, latent_max (each a float or one float per latent), teacher = "gaussian"), object_action: ObjectActionParams(grid_size, max_objects),
                              # what_where: WhatWhereParams(n_motifs), seeds: Seeds(data, net, train) = 0, dtype = "float32", device = "auto",
                              # task = "linear_teacher" (the base task, used unless data.task is an axis), meanfield: MeanFieldConfig = MeanFieldConfig(), axes: dict[str, list] | None = None
@@ -1074,6 +1074,15 @@ class ExpConfig(StrictModel)   # description: str | None = None (what the experi
     # Config.meanfield but never enters a training hash or a directory name, so an exp.json without it (legacy) loads with the defaults and keeps both;
     # its n_points must not exceed P, checked when a setting is solved (ExpError), not at load, so a train-only experiment with a small P still loads;
     # it is read by the solve stage only (a meanfield.* path is also valid as an axis, as any Config field)
+    # large_data: LargeData(nu, alpha) | None = None, the large-data limit P, N, D -> infinity at fixed nu = P/N and alpha = P/D (K fixed). Each
+    # setting derives data.P = round(nu N) and data.D_in = round(P / alpha) from ITS OWN net.N (`large_data_sizes`; the net.N axis value, else the base N),
+    # so N is the axis and nu, alpha, K, the latent bounds, the teacher, weight_lambda, beta, lr, phi, L and B are shared. P and linear_teacher.n_features
+    # are then optional and omitted from exp.json (they are required, and refused as None, without large_data); an explicit value is accepted
+    # only where it equals the derived one at every N the experiment runs. Refused at load, naming the field: a task other than linear_teacher (the base
+    # task or a data.task axis), an axis on data.P or data.D_in, a P or n_features that disagrees. The derived sizes are in each setting's config.json
+    # as plain data.P and data.D_in, and setting.json gains {"large_data": {"nu", "alpha", "P", "D", "P_over_N", "P_over_D"}}: the realised ratios, which
+    # differ from nu and alpha by the rounding, are what to plot against. An exp.json without the block keeps every hash and directory name (the
+    # block is omitted from exp.json at None, and exp_hash covers only the axes).
     # axes: axis = dotted Config path (net.L, net.phi, train.rate_lambda, train.weight_lambda, data.task, ...), values = explicit lists; an axis
     # overrides the base value (net.N over N, train.lr over lr, ...), except the fields the experiment owns, which are rejected: data.P, data.D_in,
     # data.seed, net.seed, train.seed, train.log_int, train.save_int, train.monitor_int, train.monitor_bins, train.monitor_shuffles, train.monitor_kind (change the
@@ -1083,7 +1092,7 @@ class ExpConfig(StrictModel)   # description: str | None = None (what the experi
 # Presets: base experiments stored as data. fct/presets/<name>.json, one complete ExpConfig per file (no inheritance, no comments), is the only
 # definition of a preset; its `description` carries the prose and caveats, so read the file rather than a copy here. The names are tiny, full,
 # modularity (the same as full, two files: both names are in use), lambda_exp (the two lambda axes are 7 log-spaced values, one per decade, np.logspace(-6, 0, 7)),
-# spatial_tiny, spatial_n_scan, spatial_exp, phase_transition, linear_ring, linear_ring_tiny (see "The linear-ring presets" below). To change a preset edit its file; to add one, add `<name>.json` with name matching
+# spatial_tiny, spatial_n_scan, spatial_exp, phase_transition, linear_ring, linear_ring_tiny (see "The linear-ring presets" below), large_data_tiny and large_data (the `large_data` block above; large_data_tiny runs in seconds on a CPU). To change a preset edit its file; to add one, add `<name>.json` with name matching
 # [A-Za-z_][A-Za-z0-9_]*. Files are read at call time, so a new file is seen at once with an editable install; a wheel holds the files it was built with.
 def preset(name, directory=None) -> ExpConfig    # the base experiment <directory or fct/presets>/<name>.json, read through importlib.resources (so also from inside a wheel) and validated; PresetError (an ExpError, so a ValueError) naming the full path if the name is unknown (the message lists the presets and the ignored files) or the file is unreadable or invalid
 def preset_names(directory=None) -> list[str]     # sorted, found at call time: regular files `<stem>.json` with stem matching [A-Za-z_][A-Za-z0-9_]*; folders (even `x.json`), dotfiles, a bare `.json`, README and other files are ignored; `*.json` files whose stem breaks the rule are reported by the unknown-preset error
@@ -1382,6 +1391,13 @@ a run of all settings it is reported like any other failure and the remaining se
 
 `--set` takes dotted keys and JSON-ish values (`--set net.phi=tanh`,
 `--set data.cov=[[1,0],[0,1]]`); unknown keys fail loudly via pydantic.
+
+## jobs/large_data.sh
+
+The array job for the `large_data` preset: a short wrapper like `jobs/fct_solve.sh` that sets `FCT_LOG_NAME=large_data` and `FCT_ENTRY` and execs
+`fct_exp.sh`, so it shares every option (`--submit`, `--dry-run`, `--list`, `--status`, `--index`), with its own `#SBATCH` header sized for the
+preset (one GPU per setting, one setting per array task, whose `exp run --index $SLURM_ARRAY_TASK_ID` is the preset's N = 64 .. 1024 axis). The
+header's time limit is the one the largest N needs; the estimate and its basis are in the script's comments. Written and dry-run only.
 
 ## jobs/fct_exp.sh
 

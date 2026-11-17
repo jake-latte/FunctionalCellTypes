@@ -1191,5 +1191,46 @@
   "relpaths": [
    "linear_teacher/s0000_beta10"
   ]
+ },
+ "large_data": {
+  "exp_hash": "5f9b829c8fdc",
+  "n_settings": 5,
+  "train": [
+   "8c88782d9e5a",
+   "5dc52eaae541",
+   "41755caf77a9",
+   "10609c3ac6bb",
+   "cd51e4bd2236"
+  ],
+  "solve": [
+   "28c0a3fabad2",
+   "2f7d0d531890",
+   "ed057d36beba",
+   "277faca6333e",
+   "6b420cea7a74"
+  ],
+  "relpaths": [
+   "linear_teacher/s0000_N64",
+   "linear_teacher/s0001_N128",
+   "linear_teacher/s0002_N256",
+   "linear_teacher/s0003_N512",
+   "linear_teacher/s0004_N1024"
+  ]
+ },
+ "large_data_tiny": {
+  "exp_hash": "fe923f98dc20",
+  "n_settings": 2,
+  "train": [
+   "9573238b7a33",
+   "3057fa01fc1d"
+  ],
+  "solve": [
+   "9622c486b467",
+   "ff9c0ca882d0"
+  ],
+  "relpaths": [
+   "linear_teacher/s0000_N8",
+   "linear_teacher/s0001_N16"
+  ]
  }
 }

@@ -95,7 +95,8 @@ the presets keep their activations, and a variant with `id` is `--axis 'net.phi=
 
 **Presets.** A preset is a base experiment stored as data: one JSON file per preset in `fct/presets/`, writing out
 every `ExpConfig` field (`tiny`, `full`, `modularity`, `lambda_exp`, `spatial_tiny`, `spatial_n_scan`, `spatial_exp`,
-`phase_transition`). The file's `description` says what the experiment is and keeps its caveats; read the JSON file
+`phase_transition`, `large_data_tiny`, `large_data`: the last two take `large_data: {nu, alpha}` instead of `P` and
+`n_features`, deriving each setting's P and D from its N; `jobs/large_data.sh` is the full preset's array). The file's `description` says what the experiment is and keeps its caveats; read the JSON file
 for it rather than a copy here. `exp init ROOT --preset NAME` copies the file into `ROOT/exp.json`; with any `--set`
 or `--axis` it replaces the description with a derived one that lists the overrides (`Preset 'tiny' with overrides:
 --set N=16`). The description is documentation only: it never enters a hash, a directory name or any check that two
