@@ -14,7 +14,9 @@ file) were later rewritten in place, nothing else touched, when the data section
 `latent_range` became `latent_min` / `latent_max`, and again when LOSS_VERSION 5 scaled the rate
 penalty by 1 / (2 beta): `pinned_config` sets the rate_lambda (2e-3 for adam, 0.1 for sgld at
 beta 50) whose rate coefficient is the 1e-3 the runs were written with, and every other number
-of the files is unchanged. "adam" is a monitored L2 run, "sgld" an
+of the files is unchanged. The sgld file's hashes were rewritten once more, the same way, when
+the SGLD step became N * lr (`fct.config.SGLD_STEP_VERSION` 2): its lr is 1e-3 / 6, whose step
+at N = 6 is the 1e-3 it was written with, and the adam file was not touched. "adam" is a monitored L2 run, "sgld" an
 SGLD run with a dense spatial prior.
 """
 
@@ -51,7 +53,9 @@ def pinned_config(name: str, **net_kw) -> Config:
         train |= {"monitor_int": 3, "rate_lambda": 2e-3}
         spatial = None
     elif name == "sgld":
-        train |= {"optimizer": "sgld", "beta": 50.0, "weight_lambda": 1e-2, "lr": 1e-3}
+        # lr is intensive: the step N lr = 6 * (1e-3 / 6) is the 1e-3 (exactly, in floating
+        # point) the run was written with, when the SGLD step was lr itself.
+        train |= {"optimizer": "sgld", "beta": 50.0, "weight_lambda": 1e-2, "lr": 1e-3 / 6}
         train |= {"rate_lambda": 0.1}
         spatial = _spatial()
     else:

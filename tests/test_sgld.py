@@ -9,7 +9,16 @@ import torch
 from pydantic import ValidationError
 
 from fct.cache import cache_paths, latest_checkpoint
-from fct.config import LOSS_VERSION, Config, DataConfig, NetConfig, TrainConfig, default_config
+from fct.config import (
+    LOSS_VERSION,
+    SGLD_STEP_VERSION,
+    Config,
+    DataConfig,
+    NetConfig,
+    TrainConfig,
+    default_config,
+    sgld_step,
+)
 from fct.data import make_dataset
 from fct.model import make_net
 from fct.sgld import SGLD
@@ -153,6 +162,7 @@ def test_sgld_hash_depends_on_optimiser_and_beta():
 def test_sgld_hash_is_canonical_json_of_the_train_section_with_optimiser_fields():
     cfg = Config(train=TrainConfig(optimizer="sgld", beta=2.0))
     payload = {**cfg.model_dump(include={"train", "dtype"}), "loss_version": LOSS_VERSION}
+    payload["sgld_step_version"] = SGLD_STEP_VERSION
     assert payload["train"]["optimizer"] == "sgld" and payload["train"]["beta"] == 2.0
     del payload["train"]["monitor_kind"]  # the MIR monitor: the monitor kind is not hashed
     expected = hashlib.sha256(json.dumps(payload, sort_keys=True).encode()).hexdigest()[:12]
@@ -178,11 +188,13 @@ def test_config_without_the_new_fields_still_loads():
 
 
 def _cfg(n_epochs=20, optimizer="sgld", beta=50.0, **train_kw) -> Config:
-    train_kw = {"log_int": 5, "save_int": 5, "rate_lambda": 1e-3, **train_kw}
+    # Both optimisers step by 1e-2: Adam by lr, SGLD by N lr (N = 8).
+    lr = 1e-2 if optimizer == "adam" else 1e-2 / 8
+    train_kw = {"log_int": 5, "save_int": 5, "rate_lambda": 1e-3, "lr": lr, **train_kw}
     return Config(
         data=DataConfig(P=16, D_in=4, d=2, embedding="linear", seed=1),
         net=NetConfig(N=8, L=2, g=1.0, phi="tanh", seed=2),
-        train=TrainConfig(n_epochs=n_epochs, lr=1e-2, optimizer=optimizer, beta=beta, **train_kw),
+        train=TrainConfig(n_epochs=n_epochs, optimizer=optimizer, beta=beta, **train_kw),
         dtype="float64",
         device="cpu",
     )
@@ -251,7 +263,7 @@ def test_sgld_is_gradient_descent_as_beta_grows(tmp_path):
         loss.backward()
         with torch.no_grad():
             for p in ref.parameters():
-                p -= cfg.train.lr * p.grad
+                p -= sgld_step(cfg.train, cfg.net.N) * p.grad
     for k, v in trained.state_dict().items():
         assert torch.allclose(v, ref.state_dict()[k], atol=1e-12)
 

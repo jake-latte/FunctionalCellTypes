@@ -63,10 +63,22 @@ NEW_EXP_JSON = {
     "spatial_n_scan": "dc50b8aec339769a35d9f146cda9e858f9354e84105f705d2923f8b67ea9a564",
     "spatial_exp": "3a5126b0509804ecd716a675c1e12d47b564dc3b89aab283213cc1476040c15a",
 }
+# Presets whose lr became intensive (lr / N, so the SGLD step N lr is kept): the text each writes,
+# with the old lr (the step) put back in the line pydantic writes, is the pinned one.
+INTENSIVE_LR_LINES = {"spatial_exp": ('"lr": 0.00001953125,', '"lr": 0.01,')}
 
 
 def _sha(text: str) -> str:
     return hashlib.sha256(text.encode()).hexdigest()
+
+
+def _text_with_the_old_lr(name: str) -> str:
+    text = exp_text(preset(name))
+    if name in INTENSIVE_LR_LINES:
+        new, old = INTENSIVE_LR_LINES[name]
+        assert text.count(new) == 1
+        text = text.replace(new, old)
+    return text
 
 
 def _settings():
@@ -127,8 +139,7 @@ def test_the_ensemble_size_is_a_shared_field_so_exp_extend_can_grow_it():
 
 @pytest.mark.parametrize("name", sorted(NEW_EXP_JSON))
 def test_a_preset_writes_the_exp_json_it_wrote_before_plus_its_description(name):
-    exp = preset(name)
-    text = exp_text(exp)
+    text = _text_with_the_old_lr(name)
     assert _sha(text) == NEW_EXP_JSON[name]
     lines = text.splitlines(keepends=True)
     assert lines[1].startswith('  "description": ')
@@ -137,8 +148,8 @@ def test_a_preset_writes_the_exp_json_it_wrote_before_plus_its_description(name)
 
 @pytest.mark.parametrize("name", sorted(NEW_EXP_JSON))
 def test_an_exp_json_written_before_B_existed_loads_with_the_default_B(name):
+    assert _sha(_text_with_the_old_lr(name)) == NEW_EXP_JSON[name]  # leaves the default B out
     text = exp_text(preset(name))
-    assert _sha(text) == NEW_EXP_JSON[name]  # the pinned text, which leaves the default B out
     assert "B" not in json.loads(text)
     loaded = ExpConfig.model_validate_json(text)
     assert loaded.B == 1
@@ -166,9 +177,9 @@ def test_sgld_is_stable_at_the_preset_lr_for_all_settings():
     exp, settings = _settings()
     for setting in settings:
         cfg = setting_config(exp, setting)
-        # raises ValueError if lr * weight_lambda / (2 beta) * stiffest curvature >= 1
+        # raises ValueError if N lr * weight_lambda / (2 beta) * stiffest curvature >= 1
         stiffness = prior_stiffness(parameter_factors(_spaces(cfg)))
-        _check_sgld_step_resolves_the_prior(stiffness, "spatial prior", cfg.train)
+        _check_sgld_step_resolves_the_prior(stiffness, "spatial prior", cfg.train, cfg.net.N)
 
 
 def _reduced_setting():
@@ -177,6 +188,7 @@ def _reduced_setting():
         update={
             "N": 6, "P": 16, "n_epochs": 4, "log_int": 2, "save_int": 2, "monitor_int": 2,
             "monitor_bins": 4, "monitor_shuffles": 2, "device": "cpu",
+            "lr": 0.01 / 6,  # the preset's step N lr = 0.01 at N = 6
             "linear_teacher": preset("tiny").linear_teacher.model_copy(update={"n_features": 8}),
         }
     )  # fmt: skip

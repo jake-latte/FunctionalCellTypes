@@ -12,8 +12,12 @@ directories are the original ones, except phase_transition's: its ensemble size 
 one-value `net.B` axis to the shared field `B` so that `exp extend` can grow it, which moved its
 experiment hash and dropped `_B8` from its directory names, while every train and solve hash
 stayed. The linear-ring presets, which never had a Python definition, are pinned as their files
-first built them. A renamed or restructured experiment must not move any of them, or finished
-runs would be taken for stale.
+first built them. When the SGLD step became N * lr (`fct.config.SGLD_STEP_VERSION` 2) the train
+and solve hashes of every SGLD preset were recomputed, after checking that the old pins were the
+old-rule hashes (`sgld_step_version=1`) of the preset before its lr was divided by N; that
+division also moved linear_ring_tiny's exp hash and directory names (its train.lr axis), and the
+Adam presets kept every pin. A renamed or restructured experiment must not move any of them, or
+finished runs would be taken for stale.
 """
 
 import hashlib

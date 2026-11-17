@@ -53,7 +53,7 @@ def exemplar() -> Exemplar:
     cfg = exemplar_config(
         P=20, m=6, k=2, N=128, L=1, phi="relu", g=1.0, data_seed=0, net_seed=0,
         weight_lambda=WEIGHT_LAMBDA, rate_lambda=RATE_LAMBDA, optimizer="sgld", beta=BETA,
-        lr=3e-2, n_epochs=10_000, train_seed=0,
+        lr=3e-2 / 128, n_epochs=10_000, train_seed=0,
     )  # fmt: skip
     dataset = make_dataset(cfg.data, torch.device("cpu"), F64)
     X, Y = dataset.x, dataset.y

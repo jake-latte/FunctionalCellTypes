@@ -49,7 +49,9 @@ CPU, F64 = torch.device("cpu"), torch.float64
 # Section hashes of three configs without a spatial prior, from the LOSS_VERSION 5, MODEL_VERSION 2 code with
 # the latent interval as `latent_min` / `latent_max`: the spatial section must not enter them when it is unset.
 # All three have rate_lambda > 0, so they hash version 5; at LOSS_VERSION 4 they were the pins
-# 97e1aa717ba3 / d0626f9af4ff, b1a93046b4f5 / 63cd3997a68f and 2bf60c07341b / 4ed6c35ef5a8.
+# 97e1aa717ba3 / d0626f9af4ff, b1a93046b4f5 / 63cd3997a68f and 2bf60c07341b / 4ed6c35ef5a8. The
+# SGLD pin predates the SGLD step rule in the hash, so it is compared at sgld_step_version 1
+# (the step rule is not part of what this pin guards; Adam hashes never carry it).
 SMALL = Config(
     data=DataConfig(P=16, D_in=4, d=2, embedding="linear", seed=1),
     net=NetConfig(N=8, L=2, g=1.0, phi="tanh", seed=2),
@@ -87,7 +89,7 @@ def _small_net_and_data():
 def test_hashes_without_a_spatial_prior_are_unchanged():
     for cfg, pins in HASH_PINS:
         for sections, want in pins.items():
-            assert cfg.section_hash(*sections) == want, sections
+            assert cfg.section_hash(*sections, sgld_step_version=1) == want, sections
 
 
 def test_default_loss_and_gradient_are_bit_for_bit_unchanged():
@@ -361,8 +363,10 @@ PRIOR = SpatialConfig(hidden=PopulationSpec(kernel=KernelSpec(length_scale=0.15)
 
 
 def _train_cfg(n_epochs=12, optimizer="adam", spatial=PRIOR, **train_kw) -> Config:
+    # a step of 1e-2 under either optimiser: Adam steps by lr, SGLD by N lr (SMALL's N = 8)
+    lr = 1e-2 if optimizer == "adam" else 1e-2 / SMALL.net.N
     train_kw = {"log_int": 1, "save_int": 5, "rate_lambda": 1e-3, "weight_lambda": 1e-3, **train_kw}
-    tc = TrainConfig(n_epochs=n_epochs, lr=1e-2, optimizer=optimizer, beta=50.0, **train_kw)
+    tc = TrainConfig(n_epochs=n_epochs, lr=lr, optimizer=optimizer, beta=50.0, **train_kw)
     return SMALL.model_copy(update={"train": tc, "spatial": spatial})
 
 
@@ -437,7 +441,7 @@ def test_resume_with_the_prior_equals_the_uninterrupted_run(tmp_path, optimizer)
 
 def test_sgld_with_a_step_beyond_the_priors_stability_limit_fails_before_training(tmp_path):
     # The hidden-to-hidden layer of PRIOR on SMALL has lambda_max(M_post) lambda_max(M_pre)
-    # ~ 4e4, so lr * weight_lambda / (2 beta) * lambda_max = 1e-2 * 1 / 100 * 4e4 = 4 (beta = 50)
+    # ~ 4e4, so N lr * weight_lambda / (2 beta) * lambda_max = 1e-2 * 1 / 100 * 4e4 = 4 (beta = 50)
     # is ~4 times the limit.
     cfg = _train_cfg(optimizer="sgld", weight_lambda=1.0)
     ds, net = _setup(cfg)

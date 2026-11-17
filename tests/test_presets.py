@@ -11,6 +11,7 @@ import torch
 
 import fct.exp
 from fct.cli import main
+from fct.config import sgld_step
 from fct.data import make_dataset
 from fct.exp import (
     ExpConfig,
@@ -160,8 +161,8 @@ def test_the_pipeline_preset_pairs_lr_with_the_parametrisation():
     assert settings[3].axes == {PARAMETRISATION: "whitened", "train.lr": exp.axes["train.lr"][1]}
 
 
-# Each path's run-start check value as a fraction of the value it refuses (1): penalty lr *
-# weight_lambda / (2 beta) * stiffness, whitened lr * lambda_max(loss Hessian) at the prior
+# Each path's run-start check value as a fraction of the value it refuses (1): penalty N lr *
+# weight_lambda / (2 beta) * stiffness, whitened N lr * lambda_max(loss Hessian) at the prior
 # initial state (the only state it is checked at; at stationarity linear_ring's is 1.14, the
 # description says so). The real runs take 0.9 of each bound; the pipeline preset keeps both
 # far inside. Keys: (preset, setting index).
@@ -170,7 +171,7 @@ WHITENED_CHECK = {("linear_ring", 0): (0.85, 0.9), ("linear_ring_tiny", 3): (0.0
 
 
 def _whitened_check_value(exp: ExpConfig, index: int) -> float:
-    """lr * lambda_max(loss Hessian) of a setting at its initial net, the quantity `fct.train`
+    """N lr * lambda_max(loss Hessian) of a setting at its initial net, the quantity `fct.train`
     checks when the run starts (the ensemble's largest member value)."""
     cfg = setting_config(exp, expand(exp)[index])
     dataset = make_dataset(cfg.data, torch.device("cpu"), torch.float64)
@@ -181,7 +182,7 @@ def _whitened_check_value(exp: ExpConfig, index: int) -> float:
     lam = largest_hessian_eigenvalue(
         lambda: compute_loss(net, x, y, coefficients, penalty)[0], net.parameters()
     )
-    return cfg.train.lr * lam
+    return sgld_step(cfg.train, cfg.net.N) * lam
 
 
 @pytest.mark.parametrize(("name", "index"), sorted(PENALTY_CHECK))
@@ -191,7 +192,9 @@ def test_the_penalty_path_runs_at_its_stated_fraction_of_its_check(name, index):
     factors = parameter_factors(
         build_spaces(cfg.spatial, m=cfg.data.D_in, N=cfg.net.N, L=1, n_out=cfg.data.D_in)
     )
-    value = cfg.train.lr * prior_coefficient(cfg.train) * prior_stiffness(factors)
+    value = (
+        sgld_step(cfg.train, cfg.net.N) * prior_coefficient(cfg.train) * prior_stiffness(factors)
+    )
     low, high = PENALTY_CHECK[(name, index)]
     assert low <= value <= high
 

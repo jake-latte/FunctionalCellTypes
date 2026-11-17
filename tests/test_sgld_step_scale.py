@@ -146,7 +146,10 @@ def test_without_a_spatial_prior_a_step_beyond_the_prior_bound_is_refused(N):
 def test_the_same_lr_passes_at_small_N_and_is_refused_at_large_N(tmp_path):
     lr = 0.1  # check value N lr = 0.4 at N = 4, 1.6 at N = 16
     small = _bound_cfg(4, lr)
-    _trained(small.model_copy(update={"train": small.train.model_copy(update={"n_epochs": 1})}), tmp_path / "s")
+    _trained(
+        small.model_copy(update={"train": small.train.model_copy(update={"n_epochs": 1})}),
+        tmp_path / "s",
+    )
     with pytest.raises(ValueError, match="N=16"):
         _trained(_bound_cfg(16, lr), tmp_path / "l")
     assert not any((tmp_path / "l").rglob("*.pt"))

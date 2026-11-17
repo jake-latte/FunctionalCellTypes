@@ -48,9 +48,10 @@ from fct.train import (
 
 PROJECT = Path(__file__).resolve().parents[1]
 QUIET = {"log": lambda s: None}
-# SGLD runs here take beta = 1e3, where the noise dominates the drift: at tiny's lr = 0.01 a
-# step's noise has variance 2 lr / beta = 2e-5 per parameter, while its drift lr * grad has a
-# squared norm of ~2e-6 summed over all parameters (measured).
+# SGLD runs here take beta = 1e3, where the noise dominates the drift: at a step N lr = 0.01
+# (tiny's lr 0.01 is Adam's step; SGLD takes lr = 0.01 / N, N = 8) a step's noise has variance
+# 2 step / beta = 2e-5 per parameter, while its drift step * grad has a squared norm of ~2e-6
+# summed over all parameters (measured).
 SGLD_BETA = 1e3
 
 
@@ -81,6 +82,7 @@ def _exp(B: int, optimizer: str = "adam", **fields) -> ExpConfig:
     tree = {**preset("tiny").model_dump(), "B": B, "optimizer": optimizer, **fields}
     if optimizer == "sgld":
         tree["beta"] = SGLD_BETA
+        tree["lr"] = fields.get("lr", tree["lr"] / tree["N"])
     return ExpConfig.model_validate({**tree, "axes": {"net.L": [1, 2]}, "description": None})
 
 
@@ -337,7 +339,7 @@ def test_under_sgld_the_new_members_are_another_noise_realisation(sgld):
 
 
 def test_under_sgld_the_new_members_step_with_the_noise_of_the_same_law(sgld):
-    """param_msd ~ 2 lr / beta when the noise dominates the drift (SGLD_BETA). The mean over
+    """param_msd ~ 2 N lr / beta when the noise dominates the drift (SGLD_BETA). The mean over
     the 3 new members and 3 logged steps spreads by ~10% between seeds (measured), so 25%
     catches only gross errors: another lr or beta, or no noise at all."""
     new = torch.tensor(sgld["new"]["history"]["param_msd"])[:, 2:].mean()
@@ -664,6 +666,7 @@ def _phase_exp(B: int) -> ExpConfig:
     fields = {
         "N": 6, "P": 16, "n_epochs": 4, "log_int": 2, "save_int": 2, "monitor_int": 2,
         "monitor_bins": 4, "monitor_shuffles": 2, "device": "cpu", "B": B,
+        "lr": 0.01 / 6,  # the preset's step N lr = 0.01 at N = 6
         "linear_teacher": preset("tiny").linear_teacher.model_dump() | {"n_features": 8},
     }  # fmt: skip
     exp = ExpConfig.model_validate({**base.model_dump(), **fields})
