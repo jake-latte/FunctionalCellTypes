@@ -40,6 +40,15 @@ RATE_FREE_LOSS_VERSION = 4
 # V^T h^L / N; 2 reads it from the post-activation, V^T phi(h^L) / N.
 MODEL_VERSION = 2
 
+# Version of the SGLD step rule (`sgld_step`), folded into every hash that holds the train
+# section of an SGLD config: a run made under another rule took another step for the same
+# `train.lr`, so its artefacts are refused as stale instead of read with the new meaning of lr.
+# Adam hashes never carry it, so they keep theirs. History: 1 stepped by lr (and is hashed as
+# the absence of the key, so `section_hash(..., sgld_step_version=1)` gives the hashes written
+# then); 2 steps by N * lr, which makes lr intensive.
+SGLD_STEP_VERSION = 2
+SGLD_STEP_VERSIONS = (1, 2)
+
 
 def reject_latent_range(data: Any) -> None:
     """ValueError naming the replacement fields if `data` (a raw mapping) carries the removed
@@ -160,6 +169,9 @@ class NetConfig(StrictModel):
 
 class TrainConfig(StrictModel):
     n_epochs: NonNegInt = 15_000
+    # Adam's step size; under SGLD the intensive learning rate, whose step is N * lr with
+    # N = net.N (`sgld_step`): the data term's curvature per weight is O(1 / N), so a fixed lr
+    # gives the data dynamics the same time scale at every N.
     lr: PosFloat = 1e-3
     # The loss carries the weight prior as weight_lambda / (2 beta) * quadratic form and the rate
     # penalty as rate_lambda / (2 beta) * sum phi^2, with beta = `beta` for SGLD and 1 for Adam
@@ -180,7 +192,8 @@ class TrainConfig(StrictModel):
     # tuning-map spectra and angle statistics. Hashed only as "spectrum", so every cache made
     # with the MIR monitor keeps its hash.
     monitor_kind: MonitorKind = "mir"
-    # "sgld" adds Gaussian noise of variance 2 * lr / beta to every step (see fct.sgld). `beta`
+    # "sgld" adds Gaussian noise of variance 2 * step / beta to every step of size
+    # step = N * lr (see fct.sgld, `sgld_step`). `beta`
     # is read only by SGLD; both fields enter the hash only for SGLD (`section_hash`), so
     # adam runs keep the hashes they had before these fields existed.
     optimizer: Optimizer = "adam"
@@ -205,6 +218,16 @@ def law_beta(optimizer: Optimizer, beta: float) -> float:
     if optimizer not in get_args(Optimizer):
         raise ValueError(f"unknown optimizer {optimizer!r}; expected one of {get_args(Optimizer)}")
     return beta if optimizer == "sgld" else 1.0
+
+
+def sgld_step(train: TrainConfig, N: int) -> float:
+    """The SGLD step size (the Euler-Maruyama dt) of `train` on a net of width `N`: N * lr, so
+    `train.lr` is intensive. The one place that turns lr into an SGLD step: the optimiser
+    (`fct.train._make_optimiser`), the run-start step checks and the migration of old
+    experiments all read it here. ValueError for Adam, whose step is lr itself."""
+    if train.optimizer != "sgld":
+        raise ValueError(f"train.optimizer is {train.optimizer!r}: only SGLD steps by N * lr")
+    return N * train.lr
 
 
 def hashed_loss_version(train: TrainConfig) -> int:
@@ -518,13 +541,15 @@ class Config(StrictModel):
         """Whether this config trains the whitened parametrisation of the spatial prior."""
         return self.spatial is not None and self.spatial.parametrisation == "whitened"
 
-    def section_hash(self, *sections: str) -> str:
+    def section_hash(self, *sections: str, sgld_step_version: int = SGLD_STEP_VERSION) -> str:
         """Hash of the named sections, so an artefact can tell which config it came from.
 
         The top-level `dtype` is always folded in: it changes every artefact's numbers but
         belongs to no section. So is `MODEL_VERSION` when "net" is among the sections, and the
         loss version when "train" is (`hashed_loss_version`: `RATE_FREE_LOSS_VERSION` without a
-        rate penalty). `train.optimizer` / `train.beta` are left out of the hash for the adam
+        rate penalty), and for SGLD `sgld_step_version` (`SGLD_STEP_VERSION`; pass 1 for the hash
+        a run of the old rule was stamped with, which lacks the key). `train.optimizer` /
+        `train.beta` are left out of the hash for the adam
         optimiser, `train.monitor_bins` / `train.monitor_shuffles` for the spectrum monitor (they
         configure the MIR monitor only), and every field of `HASH_OMITTED_AT_DEFAULT` while it holds
         its default (`fct.schema.exclude_at_default`), so a config that does not set such a
@@ -535,6 +560,10 @@ class Config(StrictModel):
         """
         if not sections:
             raise ValueError("section_hash needs at least one section name")
+        if sgld_step_version not in SGLD_STEP_VERSIONS:
+            raise ValueError(
+                f"unknown sgld_step_version {sgld_step_version!r}; valid: {SGLD_STEP_VERSIONS}"
+            )
         unknown = set(sections) - set(type(self).model_fields)
         if unknown:
             raise ValueError(f"unknown config sections {sorted(unknown)}")
@@ -548,6 +577,8 @@ class Config(StrictModel):
             hashed["loss_version"] = hashed_loss_version(self.train)
             if self.train.optimizer == "adam":  # SGLD-only fields must not move adam hashes
                 del hashed["train"]["optimizer"], hashed["train"]["beta"]
+            elif sgld_step_version > 1:  # the meaning of lr: step lr (1) or N * lr (2)
+                hashed["sgld_step_version"] = sgld_step_version
             if self.train.monitor_kind == "spectrum":  # MIR-only fields: no effect on spectra
                 del hashed["train"]["monitor_bins"], hashed["train"]["monitor_shuffles"]
             if self.spatial is not None:  # the weight prior is part of the training loss

@@ -4,7 +4,9 @@ One full-batch Euler-Maruyama step of d(theta) = -grad L dt + sqrt(2 / beta) dW 
 
     theta <- theta - lr * grad L + sqrt(2 * lr / beta) * N(0, I)
 
-whose stationary distribution is p(theta) ~ exp(-beta L) as lr -> 0. By default the noise is
+whose stationary distribution is p(theta) ~ exp(-beta L) as lr -> 0. Here `lr` is the step
+itself: `fct.train` passes N * train.lr (`fct.config.sgld_step`), so the config's lr is
+intensive while this optimiser, its saved state and `last_msd` all see the step. By default the noise is
 drawn from the global torch generator (CPU or the parameter's CUDA generator), so the RNG state
 that `fct.train` checkpoints already makes a resumed run reproduce an uninterrupted one.
 """
