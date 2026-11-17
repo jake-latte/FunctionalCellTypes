@@ -26,7 +26,6 @@ from typing import NamedTuple
 
 import numpy as np
 from scipy import stats
-from torch import Tensor
 
 # --- array validation -----------------------------------------------------------------------
 
@@ -34,7 +33,8 @@ from torch import Tensor
 def as_float64(a, name: str, ndims: tuple[int, ...]) -> np.ndarray:
     """`a` (numpy or torch) as a float64 numpy array, ValueError naming `name` unless its number
     of dimensions is one of `ndims` and every entry is finite."""
-    if isinstance(a, Tensor):
+    # Duck-typed so this module needs neither torch nor its import time.
+    if type(a).__module__.startswith("torch"):
         a = a.detach().cpu().numpy()
     arr = np.asarray(a, dtype=np.float64)
     if arr.ndim not in ndims:
