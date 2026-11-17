@@ -350,3 +350,30 @@ def test_initial_correlation_works_for_one_sample_and_validates():
     ).r.shape == (1,)
     with pytest.raises(ValueError, match="theta0"):
         mx.initial_state_correlation(np.zeros((10, 3)), np.zeros(9))
+
+
+def test_folded_rhat_takes_the_median_over_all_draws():
+    """For odd S splitting drops each chain's middle draw; the folding median still uses it."""
+    theta = np.random.default_rng(30).standard_normal((3, 7))
+    theta[:, 3] = 50.0  # the dropped middle draws: they move the full median, not the halves'
+    halves = mx.split_chains(np.abs(theta - np.median(theta)))
+    z = mx.normal_scores(halves)
+    W = z.var(axis=1, ddof=1).mean()
+    S = z.shape[1]
+    var_plus = (S - 1) / S * W + z.mean(axis=1).var(ddof=1)
+    assert mx.rhat(theta).folded == pytest.approx(math.sqrt(var_plus / W))
+
+
+def test_energy_test_with_two_chains_has_no_ks_test():
+    """Each chain is the other's pool: one statistic and one p-value, twice."""
+    rng = np.random.default_rng(31)
+    result = mx.energy_test(rng.standard_normal((2, 15, 2)), rng, n_permutations=99)
+    assert result.statistics[0] == pytest.approx(result.statistics[1])
+    assert result.pvalues[0] == result.pvalues[1]
+    assert math.isnan(result.ks_statistic) and math.isnan(result.ks_pvalue)
+
+
+def test_energy_test_refuses_too_many_points():
+    rng = np.random.default_rng(32)
+    with pytest.raises(ValueError, match="max_points"):
+        mx.energy_test(rng.standard_normal((4, 30)), rng, max_points=100)

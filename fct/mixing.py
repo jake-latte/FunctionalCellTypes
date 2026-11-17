@@ -265,7 +265,8 @@ def rhat(theta) -> RHat:
         folded = sqrt(var_plus(z_f) / W(z_f)),    z_f = normal_scores(|theta_split - median|),
         rhat   = max(bulk, folded),
 
-    theta_split the 2B half-chains (`split_chains`), the median over all their draws, and
+    theta_split the 2B half-chains (`split_chains`), the median over all B S draws of theta
+    (the middle draw that splitting drops for odd S included), and
     W, var_plus as in `_variances`.
 
     The bulk statistic detects chains that disagree in location (or drift, by the split), the
@@ -275,7 +276,7 @@ def rhat(theta) -> RHat:
     _require_samples(arr.shape[1], 4, "R-hat")
     _require_chains(arr.shape[0], 2, "R-hat")
     halves = split_chains(arr)
-    folded = np.abs(halves - np.median(halves))
+    folded = split_chains(np.abs(arr - np.median(arr)))
     bulk_r = _rhat_of_split(normal_scores(halves))
     folded_r = _rhat_of_split(normal_scores(folded))
     return RHat(bulk=bulk_r, folded=folded_r, rhat=max(bulk_r, folded_r))
@@ -296,8 +297,8 @@ def _rhat_of_split(halves: np.ndarray) -> float:
 class EnergyTest:
     statistics: np.ndarray  # (B,) energy distance of each chain to the pool of the others
     pvalues: np.ndarray  # (B,) permutation p-values
-    ks_statistic: float  # KS distance of the B p-values from Uniform(0, 1)
-    ks_pvalue: float
+    ks_statistic: float  # KS distance of the B p-values from Uniform(0, 1); NaN for B = 2
+    ks_pvalue: float  # NaN for B = 2 (see `energy_test`)
     qq_uniform: np.ndarray  # (B,) uniform quantiles (i + 1/2) / B, i = 0..B-1
     qq_observed: np.ndarray  # (B,) the sorted p-values, to plot against qq_uniform
 
@@ -338,7 +339,17 @@ def _energy_statistics(D: np.ndarray, indicators: np.ndarray, n_a: int) -> np.nd
     return 2 * s_ab / (n_a * n_b) - s_aa / n_a**2 - s_bb / n_b**2
 
 
-def energy_test(samples, rng: np.random.Generator, n_permutations: int = 999) -> EnergyTest:
+# Most pooled points the energy test accepts: its distance matrix is (B S)^2 float64, 800 MB
+# at 10_000 points (3.2 GB at 20_000), and each split costs O((B S)^2).
+MAX_ENERGY_POINTS = 10_000
+
+
+def energy_test(
+    samples,
+    rng: np.random.Generator,
+    n_permutations: int = 999,
+    max_points: int = MAX_ENERGY_POINTS,
+) -> EnergyTest:
     """A permutation test of each chain against the pool of the others, on samples (B, S, d) of
     a vector of observables (or (B, S) of a scalar one).
 
@@ -354,7 +365,13 @@ def energy_test(samples, rng: np.random.Generator, n_permutations: int = 999) ->
     Autocorrelated samples within a chain break exchangeability and make the test reject too
     often: thin to samples spaced by >> tau_int first. The B p-values share their pool, so they
     are not independent and the KS test of their uniformity (`scipy.stats.kstest`) is a
-    summary, not an exact test. `rng` (a seeded numpy Generator) draws the splits."""
+    summary, not an exact test. For B = 2 the two chains are each other's pool, so E_0 = E_1
+    and the two p-values are equal: the KS test is meaningless and its outputs are NaN.
+    `rng` (a seeded numpy Generator) draws the splits.
+
+    Cost: the (B S) x (B S) distance matrix takes 8 (B S)^2 bytes and the splits
+    O(n_permutations (B S)^2) operations. ValueError above `max_points` pooled points: thin
+    the chains (or use fewer of them) first."""
     if not isinstance(rng, np.random.Generator):
         raise TypeError(f"rng must be a numpy Generator (np.random.default_rng(seed)), got {rng!r}")
     if n_permutations < 1:
@@ -363,6 +380,12 @@ def energy_test(samples, rng: np.random.Generator, n_permutations: int = 999) ->
     arr = arr[..., None] if arr.ndim == 2 else arr
     B, S, d = arr.shape
     _require_chains(B, 2, "the energy test")
+    if B * S > max_points:
+        raise ValueError(
+            f"samples: B S = {B * S} pooled points exceed max_points = {max_points}; the "
+            f"distance matrix alone would take {8 * (B * S) ** 2 / 1e9:.1f} GB. Thin the chains "
+            "or raise max_points"
+        )
     points = arr.reshape(B * S, d)
     scale = points.std(axis=0)
     if np.any(scale == 0):
@@ -372,12 +395,13 @@ def energy_test(samples, rng: np.random.Generator, n_permutations: int = 999) ->
     observed = _energy_statistics(D, chains, S)
     null = _energy_statistics(D, _random_subsets(rng, n_permutations, B * S, S), S)
     pvalues = (1 + np.sum(null[None, :] >= observed[:, None], axis=1)) / (1 + n_permutations)
-    ks = stats.kstest(pvalues, "uniform")
+    # B = 2: the two p-values are one number twice (docstring), so no KS test.
+    ks_stat, ks_p = (math.nan, math.nan) if B == 2 else stats.kstest(pvalues, "uniform")
     return EnergyTest(
         statistics=observed,
         pvalues=pvalues,
-        ks_statistic=float(ks.statistic),
-        ks_pvalue=float(ks.pvalue),
+        ks_statistic=float(ks_stat),
+        ks_pvalue=float(ks_p),
         qq_uniform=(np.arange(B) + 0.5) / B,
         qq_observed=np.sort(pvalues),
     )
@@ -413,7 +437,9 @@ def cross_chain_correlation(theta) -> CrossChainCorrelation:
     uncorrelated with one another (pairs that share a chain included), so rbar is about 0
     within its SE; the empirical spread of r_bc already includes the inflation from
     autocorrelation within the chains. A shared component (common noise, a common initial
-    state not yet forgotten) makes rbar > 0. ValueError for S < 3 or B < 3."""
+    state not yet forgotten) makes rbar > 0. The SE is valid under the null only: with a
+    shared component the pairs that share a chain are correlated with one another, and
+    std / sqrt(n_pairs) understates the uncertainty of rbar. ValueError for S < 3 or B < 3."""
     arr = _chains(theta)
     _require_samples(arr.shape[1], 3, "the cross-chain correlation")
     _require_chains(arr.shape[0], 3, "the cross-chain correlation")
@@ -444,8 +470,11 @@ def initial_state_correlation(theta, theta0) -> InitialCorrelation:
     the Pearson correlation over the B chains of theta (B, S) with the observable at each
     chain's initial state theta0 (B,), with the large-B standard error (1 - r_s^2)/sqrt(B - 1)
     of a bivariate-normal correlation. r_s decays to 0 when the chains forget where they
-    started; a chain that never moves keeps r_s = 1. Works for S = 1. ValueError for B < 3 or
-    for a constant theta0 or column of theta."""
+    started; a chain that never moves keeps r_s = 1. The r_s at different s come from the
+    same chains, so they are correlated (as strongly as the samples of a chain are): read the
+    curve's decay, not its individual wiggles, and do not treat its points as independent
+    tests. Works for S = 1. ValueError for B < 3 or for a constant theta0 or column of
+    theta."""
     arr = _chains(theta)
     init = as_float64(theta0, "theta0", (1,))
     B = arr.shape[0]
