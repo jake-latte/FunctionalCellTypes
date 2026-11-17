@@ -1,7 +1,7 @@
 ---
 type: infrastructure
 complexity: simple
-status: in review
+status: done
 ---
 
 <!-- status: todo | in progress | in review | done | blocked |
@@ -46,3 +46,10 @@ large-data experiment.
   fields, so they apply their own rule to per-latent data; tested for the monitor.
 - `fct/linear_theory.py::uniform_latent_s2(P, K, a)`: takes an explicit scalar `a`, reads no
   config; unchanged.
+
+## Review
+A fresh correctness and style review found no correctness bug, verified hash stability
+against the base and bit-identical scalar draws, and raised 4 low findings (duplicate axis
+values, design.md gaps, a loose allclose test, schema docstring and wrapper), all fixed.
+Noted for later: notebook prose and the spectrum-monitor thresholds assume one shared latent
+interval.
