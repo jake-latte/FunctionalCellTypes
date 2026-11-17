@@ -280,6 +280,11 @@ def _refuses_unchanged(root: Path, message: str) -> None:
     assert _snapshot(root) == before
 
 
+def test_the_cli_reports_a_missing_experiment(tmp_path, capsys):
+    assert main(["exp", "migrate-lr", str(tmp_path)]) != 0
+    assert "exp init" in capsys.readouterr().err
+
+
 def test_a_migrated_folder_refuses_a_second_migration(fresh_L_axis, tmp_path):
     old = _old_copy(fresh_L_axis, tmp_path)
     migrate_lr(old)

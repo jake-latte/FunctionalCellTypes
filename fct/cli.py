@@ -523,6 +523,7 @@ def cmd_exp_migrate(args: argparse.Namespace) -> int:
 
 
 def cmd_exp_migrate_lr(args: argparse.Namespace) -> int:
+    _load_exp(args.root)  # a missing, legacy or invalid exp.json fails with the usual message
     try:
         lines = migrate_lr(args.root)
     except MigrationError as err:  # refused before anything was written
