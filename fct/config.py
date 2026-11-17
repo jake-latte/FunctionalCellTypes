@@ -8,16 +8,24 @@ Fields are range-constrained too, so impossible values fail at load time naming 
 
 import hashlib
 import json
-import math
 import os
 from pathlib import Path
 from typing import Annotated, Any, Literal, Self, get_args
 
 import torch
-from pydantic import Field, FiniteFloat, model_validator
+from pydantic import Field, model_validator
 
 # The constrained types and StrictModel are re-exported: other modules import them from here.
-from fct.schema import NonNegFloat, NonNegInt, PosFloat, PosInt, StrictModel, exclude_at_default
+from fct.schema import (
+    LatentBound,
+    NonNegFloat,
+    NonNegInt,
+    PosFloat,
+    PosInt,
+    StrictModel,
+    exclude_at_default,
+    per_latent_bounds,
+)
 from fct.spatial import SpatialConfig
 from fct.tasks import TASK_SPECS
 
@@ -52,22 +60,6 @@ def reject_latent_range(data: Any) -> None:
         )
 
 
-def check_latent_interval(latent_min: float, latent_max: float) -> None:
-    """ValueError unless latent_min < latent_max, so the latents' interval is not empty, and
-    unless its width is finite: the latents are latent_min + width * rand, so an overflowing
-    width (finite bounds near +-1e308) would make them non-finite without any other error."""
-    if not latent_min < latent_max:
-        raise ValueError(
-            f"latent_min must be below latent_max; got latent_min={latent_min}, "
-            f"latent_max={latent_max}"
-        )
-    if not math.isfinite(latent_max - latent_min):
-        raise ValueError(
-            f"latent_max - latent_min must be finite; got latent_min={latent_min}, "
-            f"latent_max={latent_max}, whose difference overflows"
-        )
-
-
 Teacher = Literal["gaussian", "orthonormal"]
 
 
@@ -94,9 +86,10 @@ class DataConfig(StrictModel):
     embedding: Literal["linear", "fourier"] = "fourier"
     # linear_teacher
     n_latents: PosInt = 3
-    # The latents are iid uniform on [latent_min, latent_max].
-    latent_min: FiniteFloat = -1.0
-    latent_max: FiniteFloat = 1.0
+    # The latents are independent and uniform on [latent_min, latent_max]; each bound is one float
+    # for every latent, or a list of n_latents floats (latent i on [latent_min[i], latent_max[i]]).
+    latent_min: LatentBound = -1.0
+    latent_max: LatentBound = 1.0
     # W_X, W_Y: iid N(0, 1/k) entries, or the orthonormal-column Q factor of those draws.
     teacher: Teacher = "gaussian"
     # object_action
@@ -114,7 +107,7 @@ class DataConfig(StrictModel):
 
     @model_validator(mode="after")
     def _latent_interval_is_nonempty(self) -> Self:
-        check_latent_interval(self.latent_min, self.latent_max)
+        per_latent_bounds(self.latent_min, self.latent_max, self.n_latents)
         return self
 
     @model_validator(mode="after")
