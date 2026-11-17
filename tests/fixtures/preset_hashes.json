@@ -955,12 +955,12 @@
   "exp_hash": "81680a4cfcf3",
   "n_settings": 2,
   "train": [
-   "7b002e811683",
-   "4a30d85a9a44"
+   "4b9b8236602c",
+   "e1c358665490"
   ],
   "solve": [
-   "2d6c55e65637",
-   "cf381aae1c4c"
+   "76be8c751363",
+   "48d8effb7f30"
   ],
   "relpaths": [
    "linear_teacher/s0000_N4",
@@ -971,18 +971,18 @@
   "exp_hash": "5f9b829c8fdc",
   "n_settings": 5,
   "train": [
-   "a3984e4824c9",
-   "27ca0a4615f8",
-   "ba3dc859e0d3",
-   "d11bab6c1f9e",
-   "16d700459c1e"
+   "5d06fede92b2",
+   "aa29f9b56457",
+   "956c0b9ad892",
+   "7ad47dafe40d",
+   "734fad77c647"
   ],
   "solve": [
-   "f95ecae15aeb",
-   "1185fe5ba2e1",
-   "303bc774eb25",
-   "8832529ad2ee",
-   "69e42695f4b7"
+   "1295e55a78f6",
+   "6c4c1897ad15",
+   "03e6a18c1be1",
+   "e29f0eb4a594",
+   "daab088a0c05"
   ],
   "relpaths": [
    "linear_teacher/s0000_N64",

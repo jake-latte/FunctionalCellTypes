@@ -17,6 +17,7 @@ from fct.exp import (
     exp_text,
     expand,
     load_exp,
+    mark_sgld_step_rule,
     preset,
     run_setting,
     save_exp,
@@ -131,7 +132,8 @@ def test_the_shared_fields_default_to_the_library_defaults():
     ],
 )
 def test_each_shared_field_reaches_the_config(field, value, read):
-    exp = with_axes(preset("tiny").model_copy(update={field: value}), {"net.N": [4]})
+    update = mark_sgld_step_rule({field: value})  # an SGLD experiment states its step rule
+    exp = with_axes(preset("tiny").model_copy(update=update), {"net.N": [4]})
     assert read(_only_setting_config(exp)) == value
 
 
@@ -166,7 +168,7 @@ def test_spatial_n_scan_expands_to_five_spatial_settings(tmp_path):
     assert (c.net.L, c.net.phi, c.net.g, c.dtype) == (1, "tanh", 1.0, "float64")
     t = c.train
     assert (t.weight_lambda, t.rate_lambda, t.optimizer, t.beta) == (60.0, 0.0, "sgld", 1e4)
-    assert (t.lr, t.n_epochs) == (1e-2, 250_000)
+    assert (t.lr, t.n_epochs) == (1.5625e-4, 250_000)  # intensive: steps 0.01 .. 0.16
     assert (t.monitor_int, t.monitor_bins, t.monitor_shuffles) == (5000, 8, 5)
 
 

@@ -10,26 +10,40 @@ import json
 
 import pytest
 import torch
+from pydantic import ValidationError
 
+from fct.cli import main
 from fct.config import (
     SGLD_STEP_VERSION,
     Config,
     DataConfig,
     NetConfig,
     TrainConfig,
+    lr_text,
     sgld_step,
 )
-from fct.data import make_dataset
-from fct.exp import expand, preset, setting_config
+from fct.data import make_dataset, task_dims
+from fct.exp import (
+    ExpConfig,
+    exp_hash,
+    exp_text,
+    expand,
+    load_exp,
+    preset,
+    preset_names,
+    setting_config,
+)
 from fct.model import make_net
 from fct.sgld import SGLD
-from fct.spatial import SpatialConfig
+from fct.spatial import SpatialConfig, build_spaces, parameter_factors
 from fct.train import (
     _check_sgld_step_resolves_the_prior,
     compute_loss,
     loss_coefficients,
     make_net_from_config,
     make_weight_penalty,
+    prior_coefficient,
+    prior_stiffness,
     train,
 )
 from tests.report_helpers import QUIET
@@ -122,6 +136,55 @@ def test_adam_steps_by_lr_whatever_N(tmp_path):
     assert _same(_trained(cfg, tmp_path), ref)
 
 
+def test_a_run_description_gives_the_lr_and_under_sgld_the_step():
+    assert lr_text(TrainConfig(optimizer="sgld", lr=1e-3), 16) == "lr = 0.001 (step N lr = 0.016)"
+    assert lr_text(TrainConfig(optimizer="adam", lr=1e-3), 16) == "lr = 0.001"
+
+
+# ---------------------------------------------------------------- the experiment's marker
+
+
+def _sgld_tree() -> dict:
+    return {**preset("tiny").model_dump(), "optimizer": "sgld"}
+
+
+def test_an_sgld_experiment_without_the_step_rule_is_refused_naming_the_migration():
+    with pytest.raises(ValidationError, match="migrate-lr"):
+        ExpConfig.model_validate(_sgld_tree())
+    axes = {"train.optimizer": ["adam", "sgld"]}
+    with pytest.raises(ValidationError, match="migrate-lr"):
+        ExpConfig.model_validate({**preset("tiny").model_dump(), "axes": axes})
+
+
+def test_an_unknown_step_rule_in_exp_json_is_refused():
+    with pytest.raises(ValidationError, match="sgld_step_version"):
+        ExpConfig.model_validate({**_sgld_tree(), "sgld_step_version": 1})
+
+
+def test_an_adam_experiment_needs_no_step_rule_and_its_text_has_none():
+    exp = preset("tiny")
+    assert exp.sgld_step_version is None
+    assert "sgld_step_version" not in json.loads(exp_text(exp))
+
+
+@pytest.mark.parametrize("name", preset_names())
+def test_every_sgld_preset_states_the_rule_and_it_moves_no_hash_or_directory(name):
+    exp = preset(name)
+    if exp.optimizer == "adam":
+        return
+    assert exp.sgld_step_version == SGLD_STEP_VERSION
+    assert json.loads(exp_text(exp))["sgld_step_version"] == SGLD_STEP_VERSION
+    unmarked = exp.model_copy(update={"sgld_step_version": None})  # not validated: the old file
+    assert exp_hash(unmarked) == exp_hash(exp)
+    assert [s.relpath for s in expand(unmarked)] == [s.relpath for s in expand(exp)]
+
+
+def test_exp_init_marks_an_experiment_it_turns_to_sgld(tmp_path):
+    assert main(["exp", "init", str(tmp_path), "--preset", "tiny", "--set", "optimizer=sgld"]) == 0
+    assert json.loads((tmp_path / "exp.json").read_text())["sgld_step_version"] == 2
+    assert load_exp(tmp_path).sgld_step_version == SGLD_STEP_VERSION
+
+
 # ---------------------------------------------------------------- the step checks
 
 
@@ -192,6 +255,8 @@ def test_under_a_spatial_prior_the_check_uses_N_lr(parametrisation):
 def test_an_sgld_hash_records_the_step_rule():
     cfg = _cfg(6)
     payload = cfg.model_dump(include={"data", "net", "train", "dtype"})
+    # The versions folded into this hash today: MODEL_VERSION 2 and, with rate_lambda > 0,
+    # LOSS_VERSION 5. Pinned as literals so that a version bump is a visible edit here.
     payload |= {"model_version": 2, "loss_version": 5}
     del payload["net"]["B"], payload["net"]["init"], payload["data"]["teacher"]
     del payload["train"]["monitor_kind"]
@@ -215,7 +280,7 @@ def test_the_step_rule_enters_only_hashes_with_the_train_section():
         assert cfg.section_hash(*sections) == cfg.section_hash(*sections, sgld_step_version=1)
 
 
-def test_an_unknown_step_rule_is_refused():
+def test_an_unknown_step_rule_in_the_hash_is_refused():
     with pytest.raises(ValueError, match="sgld_step_version"):
         _cfg(6).section_hash("train", sgld_step_version=3)
 
@@ -224,7 +289,7 @@ def test_an_unknown_step_rule_is_refused():
 
 # Every SGLD preset with one N per setting, and the step it ran at before lr became intensive
 # (per value of a train.lr axis). spatial_tiny and spatial_n_scan vary net.N, so one shared lr
-# cannot keep their per-setting steps; they are left at their old lr (see the issue).
+# cannot keep their per-setting steps; they took a new intensive lr instead (see the issue).
 OLD_STEPS = {
     "linear_ring": {None: 0.96},
     "linear_ring_equivalence": {None: 9e-05},
@@ -232,6 +297,29 @@ OLD_STEPS = {
     "phase_transition": {None: 0.01},
     "spatial_exp": {None: 0.01},
 }
+
+
+# The N-axis presets' intensive lr and the steps it gives, smallest N first (their descriptions).
+N_AXIS_STEPS = {
+    "spatial_tiny": (0.0025, [0.01, 0.02]),
+    "spatial_n_scan": (1.5625e-4, [0.01, 0.02, 0.04, 0.08, 0.16]),
+}
+
+
+@pytest.mark.parametrize("name", sorted(N_AXIS_STEPS))
+def test_an_N_axis_preset_steps_by_N_lr_and_passes_the_prior_check_comfortably(name):
+    exp = preset(name)
+    lr, steps = N_AXIS_STEPS[name]
+    configs = [setting_config(exp, s) for s in expand(exp)]
+    assert exp.lr == lr
+    assert [sgld_step(c.train, c.net.N) for c in configs] == steps
+    for cfg in configs:
+        m, n_out = task_dims(cfg.data)
+        spaces = build_spaces(cfg.spatial, m=m, N=cfg.net.N, L=cfg.net.L, n_out=n_out)
+        stiffness = prior_stiffness(parameter_factors(spaces))
+        value = sgld_step(cfg.train, cfg.net.N) * prior_coefficient(cfg.train) * stiffness
+        assert value < 1e-2, cfg.net.N  # far below the refused 1, at every N
+        _check_sgld_step_resolves_the_prior(stiffness, "spatial prior", cfg.train, cfg.net.N)
 
 
 def _old_step(name: str, cfg: Config, exp) -> float:

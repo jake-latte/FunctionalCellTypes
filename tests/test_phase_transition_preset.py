@@ -59,13 +59,21 @@ NEW_EXP_JSON = {
     "full": "ae24961b09720fb9439e140d34041a108c7f067982ad9d8442da42d798db810f",
     "modularity": "46f5fdbc004ffad557dcc63c9549963aeac2c3b556f19ed30194962fa451d51c",
     "lambda_exp": "841dcdc2317868d445b4ddec6a9dfd403438498d7733fece7c5aab827be3f52d",
-    "spatial_tiny": "6afc7b586b1eaef6b72090785c10d24d6a6f08e1dcf32bcc8a4333174cfe71b7",
-    "spatial_n_scan": "dc50b8aec339769a35d9f146cda9e858f9354e84105f705d2923f8b67ea9a564",
+    "spatial_tiny": "5c9c7602c4c7b01ad0a94f20e480662222666fafb7933437cbfb0124cd65379d",
+    "spatial_n_scan": "2a10dd572ab6b56a553fb74ef33820e14d0e21fcef70b18f5eaf0874ac1f613f",
     "spatial_exp": "3a5126b0509804ecd716a675c1e12d47b564dc3b89aab283213cc1476040c15a",
 }
-# Presets whose lr became intensive (lr / N, so the SGLD step N lr is kept): the text each writes,
-# with the old lr (the step) put back in the line pydantic writes, is the pinned one.
-INTENSIVE_LR_LINES = {"spatial_exp": ('"lr": 0.00001953125,', '"lr": 0.01,')}
+# The SGLD presets whose lr became intensive: spatial_exp's is lr / N (its step N lr kept), the
+# N-axis presets' a new lr (the PI's choice, their step grows with N). The text each writes, with
+# the old lr (the step) put back in the line pydantic writes and the step-rule marker
+# (`ExpConfig.sgld_step_version`) taken out, is the pinned one; the N-axis presets' descriptions
+# record their new lr, which moved their full-text pins in NEW_EXP_JSON (not the old-text ones).
+INTENSIVE_LR_LINES = {
+    "spatial_exp": ('"lr": 0.00001953125,', '"lr": 0.01,'),
+    "spatial_tiny": ('"lr": 0.0025,', '"lr": 0.01,'),
+    "spatial_n_scan": ('"lr": 0.00015625,', '"lr": 0.01,'),
+}
+STEP_RULE_LINE = '  "sgld_step_version": 2,\n'
 
 
 def _sha(text: str) -> str:
@@ -76,8 +84,8 @@ def _text_with_the_old_lr(name: str) -> str:
     text = exp_text(preset(name))
     if name in INTENSIVE_LR_LINES:
         new, old = INTENSIVE_LR_LINES[name]
-        assert text.count(new) == 1
-        text = text.replace(new, old)
+        assert text.count(new) == 1 and text.count(STEP_RULE_LINE) == 1
+        text = text.replace(new, old).replace(STEP_RULE_LINE, "")
     return text
 
 

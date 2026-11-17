@@ -17,13 +17,14 @@ import torch
 
 from fct.cache import read_config_hash, save_artefact
 from fct.cli import main
-from fct.config import load_config, save_config
+from fct.config import SGLD_STEP_VERSION, load_config, save_config
 from fct.exp import (
     ExpConfig,
     exp_hash,
     exp_text,
     expand,
     load_exp,
+    mark_sgld_step_rule,
     preset,
     run_setting,
     save_exp,
@@ -45,7 +46,21 @@ def _sgld(axes: dict) -> ExpConfig:
     base = preset("tiny").model_copy(
         update={"optimizer": "sgld", "beta": 1e3, "lr": LRS[0], "n_epochs": 4}
     )
-    return with_axes(ExpConfig.model_validate(base.model_dump()), axes)
+    return with_axes(ExpConfig.model_validate(mark_sgld_step_rule(base.model_dump())), axes)
+
+
+def _old_exp(root: Path) -> ExpConfig:
+    """The experiment of an old-rule exp.json, which `load_exp` refuses, read as it stands."""
+    return ExpConfig.model_validate(
+        mark_sgld_step_rule(json.loads((root / "exp.json").read_text()))
+    )
+
+
+def _old_text(exp: ExpConfig) -> str:
+    """exp.json of `exp` as the old code wrote it: without the step-rule marker."""
+    tree = json.loads(exp_text(exp))
+    del tree["sgld_step_version"]
+    return json.dumps(tree, indent=2) + "\n"
 
 
 def _snapshot(root: Path) -> dict[str, bytes]:
@@ -96,7 +111,7 @@ def _make_old(root: Path, step: float | None = None) -> None:
         (new_dir / "setting.json").write_text(json.dumps(record, indent=2) + "\n")
         if old_dir != new_dir:
             new_dir.rename(old_dir)
-    (root / "exp.json").write_text(exp_text(old_exp))
+    (root / "exp.json").write_text(_old_text(old_exp))
 
 
 def _fresh(root: Path, axes: dict, indices=(0, 1)) -> Path:
@@ -237,7 +252,7 @@ def test_the_conversion_refuses_what_one_lr_cannot_keep(tree, message):
 def test_a_migrated_folder_equals_one_written_fresh(fixture, tmp_path, request, capsys):
     fresh = request.getfixturevalue(fixture)
     old = _old_copy(fresh, tmp_path)
-    assert all(s == "stale" for *_, s in setting_statuses(old, load_exp(old))[:2])
+    assert all(s == "stale" for *_, s in setting_statuses(old, _old_exp(old))[:2])
     lines = migrate_lr(old)
     assert any("re-stamped" in line for line in lines)
     _is_fresh(old, fresh)
@@ -282,28 +297,48 @@ def _refuses_unchanged(root: Path, message: str) -> None:
 
 def test_the_cli_reports_a_missing_experiment(tmp_path, capsys):
     assert main(["exp", "migrate-lr", str(tmp_path)]) != 0
-    assert "exp init" in capsys.readouterr().err
+    assert "not found" in capsys.readouterr().err
 
 
 def test_a_migrated_folder_refuses_a_second_migration(fresh_L_axis, tmp_path):
     old = _old_copy(fresh_L_axis, tmp_path)
     migrate_lr(old)
-    _refuses_unchanged(old, "converted already")
+    _refuses_unchanged(old, "states sgld_step_version")
 
 
 def test_a_folder_written_fresh_refuses(fresh_lr_axis, tmp_path):
     root = tmp_path / "fresh"
     shutil.copytree(fresh_lr_axis, root)
-    _refuses_unchanged(root, "converted already")
+    _refuses_unchanged(root, "states sgld_step_version")
 
 
-def test_a_folder_without_runs_refuses_and_says_what_to_do(tmp_path):
-    save_exp(_sgld({"net.L": [1, 2]}), tmp_path)
-    _refuses_unchanged(tmp_path, "by hand")
+def test_the_old_exp_json_is_refused_until_migrated(fresh_L_axis, tmp_path, capsys):
+    """An SGLD exp.json without the marker is old: the code reading it would take N times the
+    step, so every command refuses it and names `exp migrate-lr`."""
+    old = _old_copy(fresh_L_axis, tmp_path)
+    with pytest.raises(ValueError, match="migrate-lr"):
+        load_exp(old)
+    capsys.readouterr()
+    assert main(["exp", "status", str(old)]) != 0
+    assert "migrate-lr" in capsys.readouterr().err
+    migrate_lr(old)
+    assert load_exp(old).sgld_step_version == SGLD_STEP_VERSION
+
+
+def test_a_folder_without_runs_is_converted_and_marked(tmp_path):
+    """exp.json is the authority on the rule, so an unstarted folder needs no artefact."""
+    new = _sgld({"train.lr": LRS})
+    (tmp_path / "exp.json").write_text(
+        _old_text(ExpConfig.model_validate(_old_tree(json.loads(exp_text(new)))))
+    )
+    lines = migrate_lr(tmp_path)
+    assert not any("resuming" in line for line in lines)
+    assert load_exp(tmp_path) == new
+    assert (tmp_path / "exp.json").read_text() == exp_text(new)
 
 
 def test_an_N_axis_folder_refuses(tmp_path):
-    save_exp(_sgld({"net.N": [4, 8]}), tmp_path)
+    (tmp_path / "exp.json").write_text(_old_text(_sgld({"net.N": [4, 8]})))
     _refuses_unchanged(tmp_path, "net.N")
 
 
@@ -314,7 +349,7 @@ def test_an_adam_folder_refuses(tmp_path):
 
 def test_an_extension_in_progress_refuses(fresh_L_axis, tmp_path):
     old = _old_copy(fresh_L_axis, tmp_path)
-    staging = old / expand(load_exp(old))[0].relpath / "train" / "extend_1-2"
+    staging = old / expand(_old_exp(old))[0].relpath / "train" / "extend_1-2"
     staging.mkdir()
     _refuses_unchanged(old, "extension in progress")
 
@@ -346,7 +381,7 @@ def test_a_setting_whose_step_cannot_be_kept_is_converted_but_left_stale(tmp_pat
 
 def test_a_stale_artefact_is_left_as_it_is(fresh_L_axis, tmp_path):
     old = _old_copy(fresh_L_axis, tmp_path)
-    final = old / expand(load_exp(old))[1].relpath / "train" / "final.pt"
+    final = old / expand(_old_exp(old))[1].relpath / "train" / "final.pt"
     _restamp(final, "000000000000")
     lines = migrate_lr(old)
     assert read_config_hash(final) == "000000000000"

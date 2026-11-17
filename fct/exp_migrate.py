@@ -207,7 +207,7 @@ def plan_migration(root: Path) -> MigrationPlan:
 
 
 # ---------------------------------------------------------------------------- write
-def _write_atomically(path: Path, text: str) -> None:
+def write_atomically(path: Path, text: str) -> None:
     """Write `<name>.tmp` beside the target and rename it over, so a crash leaves each file
     either old or new, never half-written."""
     tmp = path.with_name(path.name + ".tmp")
@@ -222,7 +222,7 @@ def apply_plan(root: Path, plan: MigrationPlan) -> list[str]:
     root = Path(root)
     lines = [f"resuming an interrupted migration of {root}"] if plan.resumed else []
     for path, text in plan.setting_texts.items():
-        _write_atomically(path, text)
+        write_atomically(path, text)
     lines.extend(plan.notes)
     lines.append(
         f"rewrote {len(plan.setting_texts)} {SETTING_FILE} file(s) ({LEGACY_HASH_KEY} -> exp_hash)"

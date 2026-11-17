@@ -55,6 +55,7 @@ from fct.exp import (
     extend_experiment,
     init_root,
     load_exp,
+    mark_sgld_step_rule,
     preset,
     preset_names,
     refuse_legacy,
@@ -404,7 +405,8 @@ def cmd_exp_init(args: argparse.Namespace) -> int:
         # `--set description=...` (even null) is the user's own and stays.
         if (args.set or args.axis) and not _sets_description(args.set):
             tree["description"] = derived_description(args.preset, list(args.set), list(args.axis))
-        exp = ExpConfig.model_validate(tree)
+        # an experiment made here means its lr under the current SGLD step rule
+        exp = ExpConfig.model_validate(mark_sgld_step_rule(tree))
     except ValidationError as err:
         raise CliError(str(err)) from err
     try:
@@ -523,7 +525,6 @@ def cmd_exp_migrate(args: argparse.Namespace) -> int:
 
 
 def cmd_exp_migrate_lr(args: argparse.Namespace) -> int:
-    _load_exp(args.root)  # a missing, legacy or invalid exp.json fails with the usual message
     try:
         lines = migrate_lr(args.root)
     except MigrationError as err:  # refused before anything was written

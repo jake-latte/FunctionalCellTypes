@@ -48,6 +48,7 @@ from fct.cache import (
     read_field,
 )
 from fct.config import (
+    SGLD_STEP_VERSION,
     Config,
     DataConfig,
     InitLaw,
@@ -272,11 +273,41 @@ class ExpConfig(StrictModel):
     rate_lambda: NonNegFloat = TrainConfig().rate_lambda
     optimizer: Optimizer = TrainConfig().optimizer
     beta: PosFloat = TrainConfig().beta
+    # The SGLD step rule the experiment's lr is written for (`fct.config.SGLD_STEP_VERSION`: 2,
+    # step = N * lr). An exp.json that trains any setting with SGLD must carry it: one without
+    # it was written when the step was lr, and reading it under the new rule would silently
+    # take N times the step, so it is refused, pointing to `fct exp migrate-lr`
+    # (`_an_sgld_experiment_states_its_step_rule`). `exp init` writes it for an SGLD
+    # experiment (`mark_sgld_step_rule`); an Adam experiment neither needs nor reads it, and
+    # exp.json omits it there, so Adam exp.json texts are unchanged. Not in any hash.
+    sgld_step_version: int | None = None
     # The spatial weight prior of every setting (`Config.spatial`); None trains under the iid
     # prior (the plain weight L2). Its fields may be axes (`spatial.hidden.kernel.length_scale`).
     spatial: SpatialConfig | None = None
     meanfield: MeanFieldConfig = MeanFieldConfig()
     axes: dict[str, list[Any]] | None = None
+
+    @model_validator(mode="before")
+    @classmethod
+    def _an_sgld_experiment_states_its_step_rule(cls, data: Any) -> Any:
+        if not isinstance(data, dict):
+            return data
+        version = data.get("sgld_step_version")
+        if version is not None and version != SGLD_STEP_VERSION:
+            raise ValueError(
+                f"sgld_step_version is {version!r}; this code reads only {SGLD_STEP_VERSION} "
+                "(the SGLD step is N * lr)"
+            )
+        if trains_sgld(data) and version is None:
+            raise ValueError(
+                "the experiment trains with SGLD but does not state sgld_step_version, so it "
+                "was written when the SGLD step was lr; the step is now N * lr (lr is intensive). "
+                "Run `python -m fct exp migrate-lr ROOT` once on its folder, which divides lr by "
+                f"N, keeps every run's step and adds sgld_step_version = {SGLD_STEP_VERSION}; or, "
+                "by hand, divide lr (and any train.lr axis values) by N and add "
+                f'"sgld_step_version": {SGLD_STEP_VERSION}'
+            )
+        return data
 
     @model_validator(mode="after")
     def _task_parameters_are_consistent(self) -> Self:
@@ -314,6 +345,25 @@ class ExpConfig(StrictModel):
     def _spectrum_monitor_has_a_latent_frame(self) -> Self:
         _validate_spectrum_frames(self)
         return self
+
+
+def trains_sgld(tree: Mapping[str, Any]) -> bool:
+    """Whether an experiment, as a raw exp.json dict, trains any setting with SGLD: its
+    `optimizer`, or a value of a `train.optimizer` axis."""
+    axes = tree.get("axes") or {}
+    return tree.get("optimizer", TrainConfig().optimizer) == "sgld" or "sgld" in axes.get(
+        "train.optimizer", []
+    )
+
+
+def mark_sgld_step_rule(tree: dict[str, Any]) -> dict[str, Any]:
+    """The raw experiment dict with `sgld_step_version` set to the current rule if it trains
+    with SGLD and does not state one: for an experiment made by this code (`exp init`), whose
+    lr is meant under the current rule. Never for a file read from disk (`load_exp` refuses one
+    without the marker instead)."""
+    if trains_sgld(tree) and tree.get("sgld_step_version") is None:
+        return {**tree, "sgld_step_version": SGLD_STEP_VERSION}
+    return tree
 
 
 def _task_fields(exp: ExpConfig, task: str) -> dict:
@@ -482,6 +532,7 @@ EXP_JSON_OMITTED_AT_DEFAULT: dict[str, Any] = {
     "linear_teacher.teacher": LinearTeacherParams.model_fields["teacher"].default,
     "spatial.parametrisation": SpatialConfig().parametrisation,
     "monitor_kind": TrainConfig().monitor_kind,
+    "sgld_step_version": None,
 }
 
 

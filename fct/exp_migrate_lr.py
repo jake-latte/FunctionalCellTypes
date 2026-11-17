@@ -13,13 +13,14 @@ touched. config.json takes the new lr; setting.json the new experiment hash and 
 setting directory whose name holds an lr value is renamed. An artefact with any other hash is
 stale under both rules and left as it is.
 
-It refuses, changing nothing, an experiment whose settings cannot all keep their step with one
-lr: a `net.N` axis (each N needs its own lr) or a `train.optimizer` axis (Adam's lr is not
-divided). An Adam experiment has nothing to convert. exp.json does not record which rule it
-was written under, so the artefacts decide: the folder must hold at least one artefact stamped
-under the old rule (or, for a resumed run, the new one), and one stamped under the new rule for
-the unconverted exp.json means it is converted already. A folder with no run to carry over is
-refused with what to do by hand.
+exp.json is the authority on the rule: every SGLD exp.json written under the step N * lr
+states `sgld_step_version` (`fct.exp.ExpConfig`), so one without it is old and is converted,
+and the converted file gains it. A folder with no runs is converted the same way (only its
+exp.json, config.json and setting.json files change). It refuses, changing nothing: an exp.json
+that already states the rule; an experiment whose settings cannot all keep their step with one
+lr, a `net.N` axis (each N needs its own lr) or a `train.optimizer` axis (Adam's lr is not
+divided); an Adam experiment (nothing to convert); and, as a consistency check, a folder with an
+artefact stamped under the new rule for the unconverted lr.
 
 `plan_lr_migration` reads and checks everything and writes nothing; `apply_lr_plan` writes, per
 setting: artefacts, config.json, setting.json, then the rename, and exp.json last. An
@@ -34,6 +35,7 @@ from pathlib import Path
 from typing import Any
 
 import torch
+from pydantic import ValidationError
 
 from fct.cache import load_artefact, read_config_hash, save_artefact
 from fct.config import Config, load_config, save_config, sgld_step
@@ -45,11 +47,11 @@ from fct.exp import (
     exp_hash,
     exp_text,
     expand,
-    load_exp,
+    mark_sgld_step_rule,
     setting_config,
     write_exp_text,
 )
-from fct.exp_migrate import MigrationError, _write_atomically
+from fct.exp_migrate import MigrationError, write_atomically
 from fct.train import STAGING_PREFIX, with_ensemble_size
 
 N_AXIS, LR_AXIS, OPTIMIZER_AXIS = "net.N", "train.lr", "train.optimizer"
@@ -59,9 +61,11 @@ HASHED_DIRS: dict[str, tuple[str, ...]] = {
     "meanfield": ("data", "net", "train", "meanfield"),
     "analysis": ("data", "net", "train", "analysis"),
 }
-# How far from step / N, in units in the last place, `intensive_lr` looks for the float whose
-# product with N is the step: the product moves by at most two of the step's ulps per ulp of lr,
-# so a float within one ulp of step / N gives the step if any does.
+# How far from the rounded quotient step / N, in units in the last place of lr, `intensive_lr`
+# looks for the float whose product with N is the step. An exact lr lies within one ulp of the
+# exact quotient (the product moves by at most two of the step's ulps per ulp of lr), and the
+# rounded quotient is within half an ulp of that, so two ulps cover it (checked against twenty
+# in tests/test_exp_migrate_lr.py).
 MAX_ULPS = 2
 
 
@@ -212,7 +216,10 @@ def _artefact_restamps(
 def _converted_config(path: Path, old: Config, new: Config) -> Config | None:
     """config.json with the new lr, None if it has it already; MigrationError if its lr is
     neither the old nor the new one (it belongs to another experiment)."""
-    existing = load_config(path)
+    try:
+        existing = load_config(path)
+    except (ValidationError, OSError, UnicodeDecodeError) as err:
+        raise MigrationError(f"{path} cannot be read as a config: {err}") from err
     if existing.train.lr == new.train.lr and old.train.lr != new.train.lr:
         return None
     if existing.train.lr != old.train.lr:
@@ -292,9 +299,18 @@ def plan_lr_migration(root: Path) -> LrMigrationPlan:
     """Everything `apply_lr_plan` will write; MigrationError, with nothing written, if the
     folder cannot be converted (see the module docstring)."""
     root = Path(root)
-    old_exp = load_exp(root)
-    tree = convert_lr_tree(_read_json(root / EXP_FILE))
-    new_exp = ExpConfig.model_validate(tree)
+    path = root / EXP_FILE
+    if not path.exists():
+        raise MigrationError(f"{path} not found: nothing to migrate")
+    raw = _read_json(path)
+    if raw.get("sgld_step_version") is not None:
+        raise MigrationError(
+            f"{path} states sgld_step_version = {raw['sgld_step_version']!r}: it is written "
+            "under the rule step = N * lr already; nothing changed"
+        )
+    tree = convert_lr_tree(raw)
+    old_exp = _validated(mark_sgld_step_rule(raw), path, "as it stands")
+    new_exp = _validated(mark_sgld_step_rule(tree), path, "once converted")
     pairs = list(zip(expand(old_exp), expand(new_exp), strict=True))
     evidence, notes = _Evidence(), []
     plans = [_plan_setting(root, pair, (old_exp, new_exp), evidence, notes) for pair in pairs]
@@ -305,13 +321,6 @@ def plan_lr_migration(root: Path) -> LrMigrationPlan:
             "converted already, or the current code has trained it unconverted (at N times "
             "the old step); nothing changed"
         )
-    if evidence.old + evidence.new == 0:
-        raise MigrationError(
-            f"no artefact in {root} tells which rule {EXP_FILE} was written under, and there "
-            "is no run to carry over: if its lr is a step (written before the rule step = N * "
-            f"lr), divide lr (and any {LR_AXIS} axis values) by N by hand, or initialise the "
-            "experiment again from its preset; nothing changed"
-        )
     return LrMigrationPlan(
         exp_text=exp_text(new_exp),
         settings=tuple(p for p in plans if p is not None),
@@ -320,10 +329,20 @@ def plan_lr_migration(root: Path) -> LrMigrationPlan:
     )
 
 
+def _validated(tree: dict[str, Any], path: Path, what: str) -> ExpConfig:
+    try:
+        return ExpConfig.model_validate(tree)
+    except ValidationError as err:
+        raise MigrationError(f"{path} is not a valid experiment {what}: {err}") from err
+
+
 # ---------------------------------------------------------------------------- write
 def _restamp(path: Path, old_hash: str, new_hash: str) -> None:
     """Rewrite the artefact at `path` with `new_hash`, every other entry as it was; the write
-    goes through a `.tmp` sibling (`save_artefact`), so a crash leaves the old file or the new."""
+    goes through a `.tmp` sibling (`save_artefact`), so a crash leaves the old file or the new.
+    The tensors are read onto the CPU, so a file written on a GPU comes back with CPU tensors:
+    every reader maps an artefact onto its own device (`fct.cache.load_artefact`), so that
+    changes nothing it reads, and it lets the migration run on a host without a GPU."""
     payload = load_artefact(path, old_hash, torch.device("cpu"))
     del payload["config_hash"]
     save_artefact(path, payload, new_hash)
@@ -335,7 +354,7 @@ def _apply_setting(plan: SettingPlan) -> list[str]:
     if plan.config is not None:
         save_config(plan.config, plan.directory / "config.json")
     if plan.setting_text is not None:
-        _write_atomically(plan.directory / SETTING_FILE, plan.setting_text)
+        write_atomically(plan.directory / SETTING_FILE, plan.setting_text)
     lines = [f"{plan.directory}: re-stamped {len(plan.restamps)} artefact(s)"]
     if plan.rename_to is not None:
         plan.directory.rename(plan.rename_to)

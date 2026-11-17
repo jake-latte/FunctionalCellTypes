@@ -16,7 +16,9 @@ first built them. When the SGLD step became N * lr (`fct.config.SGLD_STEP_VERSIO
 and solve hashes of every SGLD preset were recomputed, after checking that the old pins were the
 old-rule hashes (`sgld_step_version=1`) of the preset before its lr was divided by N; that
 division also moved linear_ring_tiny's exp hash and directory names (its train.lr axis), and the
-Adam presets kept every pin. A renamed or restructured experiment must not move any of them, or
+Adam presets kept every pin. spatial_tiny and spatial_n_scan, which vary net.N, took a new
+intensive lr (the PI's decision), which moved their train and solve hashes once more; the
+step-rule marker every SGLD exp.json states (`ExpConfig.sgld_step_version`) moved no pin. A renamed or restructured experiment must not move any of them, or
 finished runs would be taken for stale.
 """
 

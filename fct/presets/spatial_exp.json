@@ -38,6 +38,7 @@
   "rate_lambda": 0.0,
   "optimizer": "sgld",
   "beta": 10000.0,
+  "sgld_step_version": 2,
   "spatial": {
     "d": 1,
     "box": 1.0,

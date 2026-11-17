@@ -1,9 +1,9 @@
 {
-  "description": "Seconds per setting on a CPU, for checking the spatial pipeline (not for results): a linear teacher, one hidden layer of N in {4, 8} units under the spatial prior, SGLD. weight_lambda 0.2 is under the lambda_w / (2 beta) convention: 2 beta x 1e-4 at beta 1e3. meanfield.n_points is 16, at most P, so a solve reaches the solver.",
+  "description": "Seconds per setting on a CPU, for checking the spatial pipeline (not for results): a linear teacher, one hidden layer of N in {4, 8} units under the spatial prior, SGLD. weight_lambda 0.2 is under the lambda_w / (2 beta) convention: 2 beta x 1e-4 at beta 1e3. meanfield.n_points is 16, at most P, so a solve reaches the solver. SGLD lr 2.5e-3 is intensive (PI decision 2026-11-17: the step N lr grows with N): steps 0.01 at N = 4 (the step every setting took when the step was lr = 0.01) and 0.02 at N = 8; the run-start prior check N lr weight_lambda / (2 beta) stiffness is 2.4e-5 at N = 4 (stiffness 23.7) and 8.0e-4 at N = 8 (stiffness 401), far below 1.",
   "N": 8,
   "P": 16,
   "n_epochs": 6,
-  "lr": 0.01,
+  "lr": 0.0025,
   "log_int": 2,
   "save_int": 2,
   "monitor_int": 2,
@@ -38,6 +38,7 @@
   "rate_lambda": 0.001,
   "optimizer": "sgld",
   "beta": 1000.0,
+  "sgld_step_version": 2,
   "spatial": {
     "d": 1,
     "box": 1.0,

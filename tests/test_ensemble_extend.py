@@ -23,6 +23,7 @@ from fct.exp import (
     expand,
     extend_experiment,
     load_exp,
+    mark_sgld_step_rule,
     preset,
     run_setting,
     save_exp,
@@ -79,7 +80,9 @@ def interrupted_after_checkpoint(monkeypatch, epoch: int) -> Iterator[None]:
 
 def _exp(B: int, optimizer: str = "adam", **fields) -> ExpConfig:
     """Two tiny settings (net.L in {1, 2}) of ensembles of B members."""
-    tree = {**preset("tiny").model_dump(), "B": B, "optimizer": optimizer, **fields}
+    tree = mark_sgld_step_rule(
+        {**preset("tiny").model_dump(), "B": B, "optimizer": optimizer, **fields}
+    )
     if optimizer == "sgld":
         tree["beta"] = SGLD_BETA
         tree["lr"] = fields.get("lr", tree["lr"] / tree["N"])
