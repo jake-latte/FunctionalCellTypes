@@ -1,7 +1,7 @@
 ---
 type: data-science
 complexity: complex
-status: in review
+status: done
 ---
 
 <!-- status: todo | in progress | in review | done | blocked |
@@ -60,17 +60,24 @@ Here there are B chains of S samples each, and theta is a scalar observable.
 - The commutator is 0 for an orthonormal teacher with mutually diagonalisable X and Y, and
   nonzero for a generic Gaussian teacher.
 
-## Outcome (for review)
-`fct/mixing.py` (the generic MCMC diagnostics, tested in `tests/test_mixing.py`) and
-`fct/large_data.py` (observables, Phi, Phi against N, data spectra, tested in
-`tests/test_large_data.py`).
+## Outcome
+`fct/mixing.py` (the generic MCMC diagnostics, numpy and scipy only, tested in
+`tests/test_mixing.py`) and `fct/large_data.py` (observables, Phi, Phi against N, data
+spectra, tested in `tests/test_large_data.py`).
 Decisions the PI should know:
 - tau and the ESS follow Stan / arviz exactly (initial positive and initial monotone
   sequences, floor tau >= 1/log10(n)), checked against a transcription of arviz's `_ess`.
-  Fewer than 4 draws per chain (8 when split) raise, where Stan returns NaN; R-hat needs
-  S >= 4. The per-chain tau uses Stan's single-chain autocorrelation (gamma_t/gamma_0 - 1/(S-1)).
-- At S = 2000 the estimator overestimates tau by about 2.5-3.6% (measured on AR(1)); the
-  recovery tests allow +5% and compare with the SE of the mean.
+  Fewer than 5 draws per chain (10 when split) raise: up to 4 draws Geyer's pair scan never
+  runs and the floor alone sets tau (Stan and arviz return a number from 4 draws on, but it
+  is not estimated from the data). R-hat needs S >= 4. The per-chain tau uses Stan's
+  single-chain autocorrelation (gamma_t/gamma_0 - 1/(S-1)).
+- For short chains the floor decides most estimates (about 99.6% of white-noise chains at
+  S = 5, 86% at 8, 54% at 16, 22% at 32).
+- The estimator's bias depends on S / tau: about +2.5% to +3.6% in tau at S = 2000 with
+  S / tau >= 100 (the recovery tests allow +5% and compare with the SE of the mean), but
+  strongly negative once S / tau is about 10 or less (-24% at S = 200, rho = 0.9), so the
+  ESS is then overestimated. The ESS functions emit a `ShortChainWarning` when S / tau < 20
+  or when the floor decided an estimate.
 - The commutator vanishes for any orthonormal teacher, because then XX^T = ZZ^T = YY^T; the
   relative rotation W_Y = W_X R plays no part, and with a Gaussian W_X it does not make the
   commutator vanish. A second test uses X = U S_x V_x^T, Y = U S_y V_y^T (shared left singular
@@ -82,3 +89,13 @@ Decisions the PI should know:
 - Phi against N: log-log slopes only for the positive statistics; offdiag_mean is reported on
   a linear scale with its SE over samples. A weighted slope fit is available.
 - scipy (already installed through scikit-learn) is now a declared dependency.
+
+## Review
+- A fresh correctness and style review checked R-hat and the multi-chain ESS against
+  independent hand-written references.
+- First pass: 3 silent failures (negative or infinite tau, ESS = -B S for one chain,
+  log-log slopes of signed statistics), recovery tests about 14x too loose, an estimator
+  that was not quite Stan's, and 6 lower-priority items; all fixed.
+- Confirmation pass: the Stan-style estimator verified to 1e-15; it found the 4-draw
+  degeneracy and the wrong sign in the bias wording, both fixed; the coupling of
+  `fct/mixing.py` to torch was removed.
