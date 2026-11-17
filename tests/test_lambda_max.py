@@ -182,7 +182,7 @@ def test_a_tiny_sgld_net_trains_under_lambda_max(tmp_path):
         data=DataConfig(P=16, D_in=4, d=2, embedding="linear", seed=1),
         net=NetConfig(N=6, L=1, g=1.0, phi="tanh", seed=2),
         train=TrainConfig(
-            n_epochs=10, lr=1e-2, optimizer="sgld", beta=1e3, weight_lambda=1.0, log_int=5
+            n_epochs=10, lr=1e-2 / 6, optimizer="sgld", beta=1e3, weight_lambda=1.0, log_int=5
         ),
         spatial=spatial,
         dtype="float64",

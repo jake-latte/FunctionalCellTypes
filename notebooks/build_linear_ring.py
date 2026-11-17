@@ -104,9 +104,9 @@ numbers; the notebook quotes it below rather than restating them.
 """
 
 PARAMETERS = """ROOT = None  # the experiment ROOT (holds exp.json); None reads $FCT_EXP_ROOT
-SETTING = {"spatial.parametrisation": "penalty", "train.lr": 0.0006}  # axis values of the setting to show
+SETTING = {"spatial.parametrisation": "penalty", "train.lr": 3.75e-05}  # axis values of the setting to show
 TWIN_ROOT = None  # the ROOT of the setting shown beside it; None: ROOT
-TWIN_SETTING = {"spatial.parametrisation": "whitened", "train.lr": 0.005}  # its axis values; None: SETTING alone
+TWIN_SETTING = {"spatial.parametrisation": "whitened", "train.lr": 0.0003125}  # its axis values; None: SETTING alone
 BURN_IN = None  # epoch from which the relaxation fit tests the end of each run; None: the second half
 BASE_B = None  # {"setting": B0, "twin": B0}, the B before any exp extend, for the budget; None: as each ROOT recorded it
 SWEEP_AXIS = None  # a numeric axis to draw the band share against (train.beta, say); None: the setting index

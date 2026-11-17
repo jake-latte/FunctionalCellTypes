@@ -132,6 +132,7 @@ from fct.phase_view import (
     random_test_set,
     unit_order,
 )
+from fct.config import lr_text
 from fct.report import exp_root_from_env
 from fct.spatial import latent_kernel
 from fct.spatial_exp import settings_table
@@ -196,7 +197,7 @@ if TRAINED:
     display(
         Markdown(
             f"**Setting {CHOSEN.setting.index}** ({where}), an ensemble of {N_MEMBERS} nets trained "
-            f"with {sampler}, lr = {tc.lr:g}, {RUN.epoch} epochs. Single-network figures show "
+            f"with {sampler}, {lr_text(tc, CFG.net.N)}, {RUN.epoch} epochs. Single-network figures show "
             f"member {MEMBER}. Mean over members at the last logged epoch "
             f"({STATS.epoch[-1]}): loss {last['loss']:.4g}, mse {last['mse']:.4g}, weight penalty "
             f"{last['weight_l2']:.4g}, rate penalty {last['rate_l2']:.4g}." + provisional

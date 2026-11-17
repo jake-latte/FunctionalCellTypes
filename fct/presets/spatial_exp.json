@@ -3,7 +3,7 @@
   "N": 512,
   "P": 128,
   "n_epochs": 250000,
-  "lr": 0.01,
+  "lr": 1.953125e-05,
   "log_int": 1000,
   "save_int": 5000,
   "monitor_int": 5000,
@@ -38,6 +38,7 @@
   "rate_lambda": 0.0,
   "optimizer": "sgld",
   "beta": 10000.0,
+  "sgld_step_version": 2,
   "spatial": {
     "d": 1,
     "box": 1.0,

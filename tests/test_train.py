@@ -29,11 +29,13 @@ class Interrupt(Exception):
 
 
 def _cfg(n_epochs=20, L=2, **train_kw) -> Config:
-    train_kw = {"log_int": 5, "save_int": 5, "rate_lambda": 1e-3, **train_kw}
+    # a step of 1e-2 under either optimiser: Adam steps by lr, SGLD by N lr (N = 8)
+    lr = 1e-2 / 8 if train_kw.get("optimizer") == "sgld" else 1e-2
+    train_kw = {"log_int": 5, "save_int": 5, "rate_lambda": 1e-3, "lr": lr, **train_kw}
     return Config(
         data=DataConfig(P=16, D_in=4, d=2, embedding="linear", seed=1),
         net=NetConfig(N=8, L=L, g=1.0, phi="tanh", seed=2),
-        train=TrainConfig(n_epochs=n_epochs, lr=1e-2, **train_kw),
+        train=TrainConfig(n_epochs=n_epochs, **train_kw),
         dtype="float64",
         device="cpu",
     )

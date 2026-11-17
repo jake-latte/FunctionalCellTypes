@@ -5,7 +5,7 @@ import pytest
 import torch
 
 from fct.cache import cache_paths
-from fct.config import Config, DataConfig, NetConfig, TrainConfig
+from fct.config import Config, DataConfig, NetConfig, TrainConfig, sgld_step
 from fct.data import make_dataset
 from fct.model import MLP, EnsembleMLP, make_net, member_seed
 from fct.monitor import MIR_MONITOR_KEYS, make_mir_monitor
@@ -234,7 +234,7 @@ def test_grad_norm_of_an_ensemble_is_each_members_with_the_spatial_prior():
 def _train_cfg(B: int, optimizer: str = "adam", n_epochs: int = 6, **train_kw) -> Config:
     train_kw = {"log_int": 2, "save_int": 3, "lr": 1e-2, "seed": 4, **train_kw}
     if optimizer == "sgld":
-        train_kw |= {"optimizer": "sgld", "beta": 50.0, "lr": 1e-3}
+        train_kw |= {"optimizer": "sgld", "beta": 50.0, "lr": 1e-3 / 6}  # step N lr = 1e-3
     return Config(
         data=DataConfig(P=12, D_in=D_IN, d=2, embedding="linear", seed=1),
         net=_net_cfg(B),
@@ -311,13 +311,14 @@ def test_sgld_training_steps_with_the_spatial_prior_equal_separate_members():
     singles = [ens.member(b) for b in range(3)]
     tc = cfg.train
     gens = [torch.Generator().manual_seed(100 + b) for b in range(3)]
-    optim = SGLD(ens.parameters(), tc.lr, tc.beta, member_axis=True, noise=_member_noise(gens))
+    step = sgld_step(tc, cfg.net.N)
+    optim = SGLD(ens.parameters(), step, tc.beta, member_axis=True, noise=_member_noise(gens))
     penalty = make_weight_penalty(cfg, ens)
     parts = [_step(ens, optim, ds, tc, penalty) for _ in range(5)]
     single_cfg = _with_B(cfg, 1)
     for b, single in enumerate(singles):
         gen = torch.Generator().manual_seed(100 + b)
-        single_optim = SGLD(single.parameters(), tc.lr, tc.beta, noise=_single_noise(gen))
+        single_optim = SGLD(single.parameters(), step, tc.beta, noise=_single_noise(gen))
         single_penalty = make_weight_penalty(single_cfg, single)
         single_parts = [_step(single, single_optim, ds, tc, single_penalty) for _ in range(5)]
         for name, p in ens.named_parameters():

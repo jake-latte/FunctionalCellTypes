@@ -1,9 +1,9 @@
 {
-  "description": "Width scan of a spatially embedded linear-teacher net: N in {64, 128, 256, 512, 1024}, one hidden layer, SGLD, float64, with the MIR monitor; spatial prior with grid embeddings of length scale 0.15 in d = 1, min_rel_eig 1e-2. weight_lambda 60 is under the lambda_w / (2 beta) convention: 2 beta x 3e-3 at beta 1e4, the same effective prior as lambda_w = 3e-3 when the loss is lambda_w times the prior form.",
+  "description": "Width scan of a spatially embedded linear-teacher net: N in {64, 128, 256, 512, 1024}, one hidden layer, SGLD, float64, with the MIR monitor; spatial prior with grid embeddings of length scale 0.15 in d = 1, min_rel_eig 1e-2. weight_lambda 60 is under the lambda_w / (2 beta) convention: 2 beta x 3e-3 at beta 1e4, the same effective prior as lambda_w = 3e-3 when the loss is lambda_w times the prior form. SGLD lr 1.5625e-4 is intensive (PI decision 2026-11-17: the step N lr grows with N): steps 0.01, 0.02, 0.04, 0.08 and 0.16 at N = 64 ... 1024 (0.01 at N = 64 is the step every setting took when the step was lr = 0.01); the stiffness of the floored prior falls as 1/N (17.3 at N = 64, 1.08 at N = 1024), so the run-start prior check N lr weight_lambda / (2 beta) stiffness is 5.2e-4 at every N, far below 1. The data term is not checked on the penalty path; its curvature per weight is O(1/N), so the data dynamics are those of the N = 64 setting at every N.",
   "N": 64,
   "P": 164,
   "n_epochs": 250000,
-  "lr": 0.01,
+  "lr": 0.00015625,
   "log_int": 1000,
   "save_int": 5000,
   "monitor_int": 5000,
@@ -38,6 +38,7 @@
   "rate_lambda": 0.0,
   "optimizer": "sgld",
   "beta": 10000.0,
+  "sgld_step_version": 2,
   "spatial": {
     "d": 1,
     "box": 1.0,

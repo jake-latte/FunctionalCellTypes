@@ -1,8 +1,8 @@
 {
-  "description": "Pipeline check of the large-data experiment (`large_data`), run in seconds on a CPU by tests/test_large_data.py; it is not for results. N in {8, 16} with nu = P / N = 2 and alpha = P / D = 2, so (P, D) = (16, 8) and (32, 16): each setting derives its own P and n_features from its N, so neither is written here. One hidden layer (L = 1) under the iid prior (no spatial section), phi id, SGLD with beta 10, weight_lambda 1 and no rate penalty (rate_lambda 0), float64, B = 4 members, 300 epochs with a record every 100 (the spectrum monitor). linear_teacher with the Gaussian teacher and K = 2 latents uniform on [0, a_k] with per-latent widths a = (1, 0.5), which the spectrum monitor needs (z0..z{K-1} on [0, a]) and which break the symmetry between the latents. lr 0.01 is the SGLD step as the code reads it until train.lr becomes intensive; at the intensive meaning the step is N lr, so the same step at N = 16 would be lr 6e-4.",
+  "description": "Pipeline check of the large-data experiment (`large_data`), run in seconds on a CPU by tests/test_large_data.py; it is not for results. N in {8, 16} with nu = P / N = 2 and alpha = P / D = 2, so (P, D) = (16, 8) and (32, 16): each setting derives its own P and n_features from its N, so neither is written here. One hidden layer (L = 1) under the iid prior (no spatial section), phi id, SGLD with beta 10, weight_lambda 1 and no rate penalty (rate_lambda 0), float64, B = 4 members, 300 epochs with a record every 100 (the spectrum monitor). linear_teacher with the Gaussian teacher and K = 2 latents uniform on [0, a_k] with per-latent widths a = (1, 0.5), which the spectrum monitor needs (z0..z{K-1} on [0, a]) and which break the symmetry between the latents. lr = 6.25e-4 is intensive (step N lr = 0.005 at N = 8 and 0.01 at N = 16, the step the pipeline check was first run at for N = 16); the run-start prior check N lr weight_lambda / (2 beta) is 2.5e-4 at N = 8 and 5.0e-4 at N = 16, far below 1.",
   "N": 16,
   "n_epochs": 300,
-  "lr": 0.01,
+  "lr": 0.000625,
   "log_int": 100,
   "save_int": 300,
   "monitor_int": 100,
@@ -31,6 +31,7 @@
   "rate_lambda": 0.0,
   "optimizer": "sgld",
   "beta": 10.0,
+  "sgld_step_version": 2,
   "large_data": {
     "nu": 2.0,
     "alpha": 2.0

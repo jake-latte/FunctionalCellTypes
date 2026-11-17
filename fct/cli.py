@@ -55,6 +55,7 @@ from fct.exp import (
     extend_experiment,
     init_root,
     load_exp,
+    mark_sgld_step_rule,
     preset,
     preset_names,
     refuse_legacy,
@@ -65,6 +66,7 @@ from fct.exp import (
     setting_statuses,
 )
 from fct.exp_migrate import MigrationError, migrate_exp
+from fct.exp_migrate_lr import migrate_lr
 from fct.meanfield import (
     InadequateSamplerError,
     SpatialPriorUnsupportedError,
@@ -403,7 +405,8 @@ def cmd_exp_init(args: argparse.Namespace) -> int:
         # `--set description=...` (even null) is the user's own and stays.
         if (args.set or args.axis) and not _sets_description(args.set):
             tree["description"] = derived_description(args.preset, list(args.set), list(args.axis))
-        exp = ExpConfig.model_validate(tree)
+        # an experiment made here means its lr under the current SGLD step rule
+        exp = ExpConfig.model_validate(mark_sgld_step_rule(tree))
     except ValidationError as err:
         raise CliError(str(err)) from err
     try:
@@ -521,6 +524,19 @@ def cmd_exp_migrate(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_exp_migrate_lr(args: argparse.Namespace) -> int:
+    try:
+        lines = migrate_lr(args.root)
+    except MigrationError as err:  # refused before anything was written
+        raise CliError(str(err)) from err
+    except OSError as err:  # a write failed part-way; exp.json is written last
+        raise CliError(
+            f"{err}; run `python -m fct exp migrate-lr {args.root}` again to finish"
+        ) from err
+    print("\n".join(lines))
+    return 0
+
+
 class _PresetChoices:
     """The presets, read from the presets folder only when the parser needs them (`exp init
     --help` or its error message), so a broken folder cannot affect the other subcommands.
@@ -567,6 +583,12 @@ def _add_exp_parser(sub) -> None:
         help="overwrite an existing exp.json, and write one beside existing setting directories",
     )  # fmt: skip
     add("migrate", cmd_exp_migrate, "convert a folder written by older code to the exp.json layout")
+    add(
+        "migrate-lr",
+        cmd_exp_migrate_lr,
+        "convert an SGLD experiment whose lr was the step to the rule step = N * lr, keeping "
+        "its runs",
+    )
     add("list", cmd_exp_list, "print `index directory` for every setting")
     add("count", cmd_exp_count, "print the number of settings")
     p_status = add(

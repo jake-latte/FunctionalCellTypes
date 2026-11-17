@@ -92,9 +92,9 @@ PRIOR_COEFF = 1e-2  # loss coefficient of the sum of squared weights: weight_lam
 # Its value has not been re-tuned for that 1 / (2 beta) scaling of the loss's rate term.
 RATE_LAMBDA = 1e-3"""
 
-TRAINING = """OPTIMIZER = "sgld"  # "sgld" (Langevin noise of variance 2 * LR / BETA per step) or "adam"
+TRAINING = """OPTIMIZER = "sgld"  # "sgld" (Langevin steps of size N * LR, noise variance 2 N LR / BETA) or "adam"
 BETA = 10.0  # inverse temperature: read by SGLD, and the beta of the mean-field theory
-LR = 3e-2
+LR = 0.000234375  # intensive under SGLD: the step N * LR is 3e-2 at N = 128; Adam steps by LR itself
 N_EPOCHS = 10_000  # until the loss and the parameter step level off
 TRAIN_SEED = 0"""
 

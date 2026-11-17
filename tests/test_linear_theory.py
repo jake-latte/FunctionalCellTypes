@@ -604,7 +604,8 @@ def test_theory_rate_is_the_rate_part_of_the_training_loss():
     """beta times the rate part of the loss the run minimises equals (r/2) sum phi^2 with
     r = theory_rate(cfg): taken from `fct.train._step`, the call the trainer makes, so a change
     to how the loss scales the rate penalty fails here."""
-    cfg = with_field(ring_config(**SMOKE, beta=0.25, r=0.5), "train.lr", 1e-6)  # step check
+    lr = 1e-6 / SMOKE["N"]  # a step N lr = 1e-6 passes the SGLD step check
+    cfg = with_field(ring_config(**SMOKE, beta=0.25, r=0.5), "train.lr", lr)
     ds = make_dataset(cfg.data, torch.device("cpu"), torch.float64)
     parts, net = trainer_loss(cfg, ds)
     without, _ = trainer_loss(cfg, ds, rate_lambda=0.0)
@@ -624,7 +625,7 @@ def test_prior_and_data_parts_of_the_training_loss_match_the_theory(beta):
     the module's lam (so the floor, k0 and k1 are the trainer's), and beta times its data part is
     N ||y - f||^2 / (2 delta k1), which is what fixes delta = P n / (beta k1)."""
     cfg = ring_config(**SMOKE, beta=beta, k0=2.0, k1=0.5, weight_lambda=4.0)
-    cfg = with_field(cfg, "train.lr", 1e-10)  # passes the SGLD step check
+    cfg = with_field(cfg, "train.lr", 1e-10 / SMOKE["N"])  # step N lr passes the step check
     ds = make_dataset(cfg.data, torch.device("cpu"), torch.float64)
     net_params = lt.network_parameters(cfg, ds)
     assert (net_params.k0, net_params.k1) == pytest.approx((0.5, 0.125))

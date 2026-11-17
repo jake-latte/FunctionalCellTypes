@@ -12,7 +12,7 @@ from tests.test_draw_live import synthetic_history
 
 SETTINGS = {
     "P": 8, "m": 4, "k": 2, "N": 16, "L": 1, "phi": "tanh", "g": 1.0, "data_seed": 1, "net_seed": 2,
-    "weight_lambda": 1e-2, "rate_lambda": 1e-3, "optimizer": "sgld", "beta": 5.0, "lr": 1e-2,
+    "weight_lambda": 1e-2, "rate_lambda": 1e-3, "optimizer": "sgld", "beta": 5.0, "lr": 1e-2 / 16,
     "n_epochs": 20, "train_seed": 3,
 }  # fmt: skip
 QUIET = {"log": lambda message: None}
@@ -95,7 +95,8 @@ def test_explicit_meanfield_constants_win_over_the_network_ones(tmp_path, monkey
     assert prob.lp == pytest.approx(0.005)  # unset constants still follow the network
 
 
-# (beta, weight_lambda) with lr * weight_lambda / beta = 0.04, so the weights equilibrate in
+# (beta, weight_lambda) with a step N lr = 0.05 and step * weight_lambda / beta = 0.04, so the
+# weights equilibrate in
 # about a hundred steps per relaxation time and the 6000 epochs are many relaxation times.
 @pytest.mark.parametrize("beta, weight_lambda", [(0.5, 0.4), (5.0, 4.0), (50.0, 40.0)])
 def test_sgld_weights_in_data_free_directions_have_the_variance_prior_scale(
@@ -106,7 +107,7 @@ def test_sgld_weights_in_data_free_directions_have_the_variance_prior_scale(
     entries are N(0, 1 / weight_lambda) = N(0, prior_scale) for every beta. 64 units x 2 directions
     give about 12% sampling error; the tolerance is 30%."""
     cfg = config(
-        N=64, P=12, m=4, k=2, beta=beta, weight_lambda=weight_lambda, lr=0.05, n_epochs=6000
+        N=64, P=12, m=4, k=2, beta=beta, weight_lambda=weight_lambda, lr=0.05 / 64, n_epochs=6000
     )
     run = exemplar.train_exemplar(cfg, tmp_path, **QUIET)
     _, _, directions = torch.linalg.svd(run.dataset.x.double())

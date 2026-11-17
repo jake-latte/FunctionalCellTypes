@@ -118,7 +118,12 @@ uv run python -m fct exp status ROOT                    # done / partial / missi
 uv run python -m fct exp run ROOT --index 7 --stage solve    # solve one setting's saddle point (resumable)
 uv run python -m fct exp status ROOT --stage solve      # the same states for the solves
 uv run python -m fct exp migrate ROOT                   # convert a folder written by older code (once)
+uv run python -m fct exp migrate-lr ROOT                # an SGLD folder from before lr was intensive (once)
 ```
+
+Under SGLD `train.lr` is intensive: the step is `N * lr` (N = `net.N`); Adam steps by `lr`.
+An SGLD exp.json written before this (one without `sgld_step_version`) is refused until
+`exp migrate-lr` converts it, keeping every step (see docs/design.md).
 
 A folder that holds a legacy `sweep.json` (with a `grid` key and `grid_hash` in
 every `setting.json`) is converted once, in place, by `uv run python -m fct exp migrate ROOT`: it renames those names,

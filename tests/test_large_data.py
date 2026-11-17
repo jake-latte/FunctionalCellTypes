@@ -1,155 +1,297 @@
-"""The large-data experiment: `large_data: {nu, alpha}` derives each setting's P and D_in from its
-own N (P = round(nu N), D_in = round(P / alpha)); conflicting fields are refused; the derived
-sizes and realised ratios are recorded in setting.json; `large_data_tiny` trains end to end."""
+"""fct.large_data on synthetic data with a known answer: networks of known weights for Phi and
+the observables, random networks for the scaling of Phi with N, and teachers whose Gram matrices
+commute (or not) for the data spectra. Every random draw is seeded."""
 
-import json
-import os
-import subprocess
-import sys
-from pathlib import Path
+import math
 
+import numpy as np
 import pytest
-from pydantic import ValidationError
+import torch
 
-from fct.cli import main
-from fct.exp import ExpConfig, exp_text, expand, preset, setting_config, with_axes
+from fct import large_data as ld
+from fct.config import NetConfig
+from fct.model import MLP, EnsembleMLP, make_net
+from fct.train import LossCoefficients, compute_loss
 
-NU, ALPHA = 2.5, 3.0
-N_VALUES = [8, 12, 16, 21]
-
-
-def _exp(**overrides) -> ExpConfig:
-    """large_data_tiny with N over `N_VALUES`, nu and alpha chosen so that rounding matters."""
-    dump = preset("large_data_tiny").model_dump()
-    dump["large_data"] = {"nu": NU, "alpha": ALPHA}
-    dump["axes"] = {"net.N": N_VALUES}
-    dump.update(overrides)
-    return ExpConfig.model_validate(dump)
+CPU, F64 = torch.device("cpu"), torch.float64
 
 
-def test_every_setting_gets_the_rounded_P_and_D_in_of_its_own_N():
-    exp = _exp()
-    for setting in expand(exp):
-        cfg = setting_config(exp, setting)
-        n = setting.axes["net.N"]
-        assert cfg.net.N == n
-        assert cfg.data.P == round(NU * n)
-        assert cfg.data.D_in == round(round(NU * n) / ALPHA)
+# --- order parameter and observables --------------------------------------------------------
 
 
-def test_the_derived_sizes_follow_the_axis_not_the_base_N():
-    exp = _exp(N=64)
-    sizes = [setting_config(exp, s).data.P for s in expand(exp)]
-    assert sizes == [round(NU * n) for n in N_VALUES]
+def _x(P: int, D: int, seed: int = 0) -> torch.Tensor:
+    return torch.randn(P, D, dtype=F64, generator=torch.Generator().manual_seed(seed))
 
 
-def test_a_P_that_disagrees_is_refused_naming_P():
-    with pytest.raises(ValidationError, match=r"\bP\b.*large_data"):
-        _exp(P=1000)
+def _net(N=6, D=4, D_out=2, B=1, seed=0, phi="tanh") -> MLP | EnsembleMLP:
+    return make_net(NetConfig(N=N, L=1, phi=phi, B=B, seed=seed), D, D_out, CPU, F64)
 
 
-def test_n_features_that_disagrees_is_refused_naming_n_features():
-    teacher = {**preset("large_data_tiny").linear_teacher.model_dump(), "n_features": 999}
-    with pytest.raises(ValidationError, match="n_features"):
-        _exp(linear_teacher=teacher)
+def test_order_parameter_equals_the_explicit_sum():
+    gen = torch.Generator().manual_seed(1)
+    N, D, P = 5, 3, 4
+    U, V = torch.randn(N, D, dtype=F64, generator=gen), torch.randn(N, 2, dtype=F64, generator=gen)
+    net = MLP.from_weights(U, [], V, g=1.0, phi=torch.tanh)
+    X = _x(P, D)
+    u, x = U.tolist(), X.tolist()  # plain floats: the reference shares no code with the library
 
+    def phi_i(i: int, mu: int) -> float:
+        return math.tanh(sum(u[i][d] * x[mu][d] for d in range(D)) / math.sqrt(D))
 
-@pytest.mark.parametrize("axis", ["data.P", "data.D_in"])
-def test_an_axis_on_the_data_sizes_is_refused_naming_it(axis):
-    with pytest.raises(ValidationError, match=axis):
-        _exp(axes={"net.N": N_VALUES, axis: [4, 8]})
-
-
-def test_a_task_other_than_linear_teacher_is_refused():
-    with pytest.raises(ValidationError, match="linear_teacher"):
-        _exp(task="object_action")
-
-
-def test_a_task_axis_is_refused():
-    with pytest.raises(ValidationError, match="data.task"):
-        _exp(axes={"net.N": N_VALUES, "data.task": ["linear_teacher", "what_where"]})
-
-
-def test_P_and_n_features_that_agree_with_every_setting_are_accepted():
-    exp = _exp(axes={"net.N": [8]}, N=8)
-    cfg = setting_config(exp, expand(exp)[0])
-    explicit = _exp(
-        axes={"net.N": [8]},
-        N=8,
-        P=cfg.data.P,
-        linear_teacher={**exp.linear_teacher.model_dump(), "n_features": cfg.data.D_in},
+    explicit = torch.tensor(
+        [
+            [sum(phi_i(i, mu) * phi_i(i, nu) for i in range(N)) / N for nu in range(P)]
+            for mu in range(P)
+        ],
+        dtype=F64,
     )
-    assert setting_config(explicit, expand(explicit)[0]) == cfg
+    torch.testing.assert_close(ld.order_parameter(net, X), explicit)
+    torch.testing.assert_close(ld.order_parameter({"U": U}, X, phi=torch.tanh), explicit)
 
 
-def test_without_large_data_P_and_n_features_are_required():
-    dump = preset("tiny").model_dump()
-    dump["P"] = None
-    with pytest.raises(ValidationError, match="P"):
-        ExpConfig.model_validate(dump)
-    dump = preset("tiny").model_dump()
-    dump["linear_teacher"]["n_features"] = None
-    with pytest.raises(ValidationError, match="n_features"):
-        ExpConfig.model_validate(dump)
+def test_order_parameter_batches_over_ensemble_members():
+    ens, X = _net(B=3), _x(7, 4)
+    phi = ld.order_parameter(ens, X)
+    assert phi.shape == (3, 7, 7)
+    for b in range(3):
+        torch.testing.assert_close(phi[b], ld.order_parameter(ens.member(b), X))
 
 
-def test_exp_json_of_a_large_data_experiment_omits_the_fields_it_derives():
-    text = json.loads(exp_text(_exp()))
-    assert "P" not in text and "n_features" not in text["linear_teacher"]
-    assert text["large_data"] == {"nu": NU, "alpha": ALPHA}
+def test_order_parameter_validates():
+    with pytest.raises(ValueError, match="X"):
+        ld.order_parameter(_net(), _x(5, 3))
+    with pytest.raises(ValueError, match="L = 1"):
+        ld.order_parameter(make_net(NetConfig(N=4, L=2), 4, 2, CPU, F64), _x(5, 4))
+    with pytest.raises(ValueError, match="phi"):
+        ld.order_parameter({"U": torch.zeros(3, 4, dtype=F64)}, _x(5, 4))
 
 
-def test_exp_json_without_the_block_is_what_it_was():
-    text = json.loads(exp_text(preset("tiny")))
-    assert "large_data" not in text and "P" in text and "n_features" in text["linear_teacher"]
-
-
-def test_with_axes_keeps_the_large_data_block():
-    exp = with_axes(_exp(), {"net.N": [8, 16]})
-    assert exp.large_data is not None
-    assert [setting_config(exp, s).data.P for s in expand(exp)] == [20, 40]
-
-
-# ------------------------------------------------------------------------ end to end
-@pytest.mark.slow
-def test_large_data_tiny_trains_through_the_cli_and_records_the_realised_ratios(tmp_path, capsys):
-    exp = preset("large_data_tiny")
-    root = tmp_path / "ld"
-    assert main(["exp", "init", str(root), "--preset", "large_data_tiny"]) == 0
-    n_settings = len(expand(exp))
-    for index in range(n_settings):
-        assert main(["exp", "run", str(root), "--index", str(index)]) == 0
-    capsys.readouterr()
-    assert main(["exp", "status", str(root)]) == 0
-    assert capsys.readouterr().out.count("done") >= n_settings
-    for setting in expand(exp):
-        directory = root / setting.relpath
-        record = json.loads((directory / "setting.json").read_text())
-        data = json.loads((directory / "config.json").read_text())["data"]
-        n = setting.axes["net.N"]
-        block = record["large_data"]
-        assert (block["P"], block["D"]) == (data["P"], data["D_in"])
-        assert block["P"] == round(exp.large_data.nu * n)
-        assert block["P_over_N"] == pytest.approx(block["P"] / n)
-        assert block["P_over_D"] == pytest.approx(block["P"] / block["D"])
-        assert (block["nu"], block["alpha"]) == (exp.large_data.nu, exp.large_data.alpha)
-
-
-# ------------------------------------------------------------------------ the SLURM script
-def test_the_slurm_script_sizes_one_gpu_task_per_setting_and_a_dry_run_submits_nothing(tmp_path):
-    root = tmp_path / "ld"
-    assert main(["exp", "init", str(root), "--preset", "large_data"]) == 0
-    script = Path(__file__).parents[1] / "jobs" / "large_data.sh"
-    env = {**os.environ, "FCT_PYTHON": sys.executable}
-    run = subprocess.run(
-        ["bash", str(script), str(root), "--dry-run"],
-        env=env,
-        capture_output=True,
-        text=True,
-        check=False,
+def _inputs(P=9, D=4, D_out=2, n_test=5, k=3) -> ld.ObservableInputs:
+    x, y = _x(P, D, seed=2), _x(P, D_out, seed=3)
+    return ld.observable_inputs(
+        x, y, _x(n_test, D, seed=4), LossCoefficients(prior=0.1, rate=0.01), n_dirs=k, n_eigs=k
     )
-    assert run.returncode == 0, run.stderr
-    assert "--array=0-4" in run.stdout and "large_data_%A_%a" in run.stdout
-    assert f"{script}  {root}" in run.stdout.replace("\\", "")
-    header = [x for x in script.read_text().splitlines() if x.startswith("#SBATCH")]
-    assert "#SBATCH --gres=gpu:1" in header and "#SBATCH -J large-data" in header
+
+
+def test_observables_match_their_definitions():
+    net, inputs = _net(D=4), _inputs()
+    obs = ld.observables(net, inputs)
+    _, parts = compute_loss(net, inputs.x, inputs.y, inputs.coefficients)
+    torch.testing.assert_close(obs["mse"], parts["mse"])
+    torch.testing.assert_close(obs["loss"], parts["loss"])
+    torch.testing.assert_close(obs["f_test"], net(inputs.x_test)[1].flatten())
+    phi = ld.order_parameter(net, inputs.x)
+    P = inputs.x.shape[0]
+    torch.testing.assert_close(obs["phi_trace"], phi.trace() / P)
+    torch.testing.assert_close(obs["phi_top_eigs"], torch.linalg.eigvalsh(phi).flip(0)[:3])
+    u = inputs.u
+    torch.testing.assert_close(obs["phi_proj"], torch.einsum("pk, pq, qk -> k", u, phi, u))
+
+
+def test_observable_directions_are_the_top_left_singular_vectors_of_x():
+    inputs = _inputs()
+    u = torch.linalg.svd(inputs.x, full_matrices=False)[0][:, :3]
+    torch.testing.assert_close(inputs.u.abs(), u.abs())
+
+
+def test_observables_batch_over_members():
+    ens, inputs = _net(B=3, D=4), _inputs()
+    obs = ld.observables(ens, inputs)
+    for b in range(3):
+        single = ld.observables(ens.member(b), inputs)
+        assert set(single) == set(obs)
+        for name, value in single.items():
+            torch.testing.assert_close(obs[name][b], value, msg=name)
+
+
+def test_observables_of_a_state_dict_use_the_template():
+    net, other, inputs = _net(D=4, seed=0), _net(D=4, seed=5), _inputs()
+    from_state = ld.observables(other.state_dict(), inputs, template=net)
+    for name, value in ld.observables(other, inputs).items():
+        torch.testing.assert_close(from_state[name], value)
+    torch.testing.assert_close(net.U, _net(D=4, seed=0).U)  # the template is untouched
+    with pytest.raises(ValueError, match="template"):
+        ld.observables(other.state_dict(), inputs)
+
+
+def test_observable_inputs_validate_their_shapes():
+    coef = LossCoefficients(prior=0.1, rate=0.0)
+    with pytest.raises(ValueError, match="y"):
+        ld.observable_inputs(_x(9, 4), _x(8, 2), _x(3, 4), coef)
+    with pytest.raises(ValueError, match="x_test"):
+        ld.observable_inputs(_x(9, 4), _x(9, 2), _x(3, 5), coef)
+    with pytest.raises(ValueError, match="n_dirs"):
+        ld.observable_inputs(_x(9, 4), _x(9, 2), _x(3, 4), coef, n_dirs=5)
+    with pytest.raises(ValueError, match="x has D_in"):
+        ld.observables(_net(D=3), _inputs())
+
+
+# --- Phi across settings --------------------------------------------------------------------
+
+
+def test_phi_summary_of_a_known_matrix():
+    phi = np.array([[2.0, 0.5, -0.5], [0.5, 4.0, 1.5], [-0.5, 1.5, 6.0]])
+    s = ld.phi_summary(phi)
+    assert s["diag_mean"] == pytest.approx(4.0)
+    assert s["diag_std"] == pytest.approx(np.std([2.0, 4.0, 6.0]))
+    assert s["offdiag_mean"] == pytest.approx(0.5)
+    assert s["offdiag_std"] == pytest.approx(np.std([0.5, -0.5, 1.5, 0.5, -0.5, 1.5]))
+    assert s["fro_over_P"] == pytest.approx(np.linalg.norm(phi) / 3)
+    assert s["lambda_max_over_P"] == pytest.approx(np.linalg.eigvalsh(phi)[-1] / 3)
+
+
+def test_loglog_slope_recovers_a_power_law():
+    N = np.array([32, 64, 128, 256, 512, 1024])
+    y = 3 * N**-0.5 * np.exp(0.02 * np.random.default_rng(17).standard_normal(6))
+    slope, se = ld.loglog_slope(N, y)
+    assert abs(slope + 0.5) < 3 * se and se < 0.05
+    with pytest.raises(ValueError, match="y"):
+        ld.loglog_slope(N, -y)
+
+
+def _random_phis(Ns, phi: str, members: int = 4, nu: int = 2, alpha: int = 2) -> list:
+    """Phi of `members` random-weight nets at each width N, with P = nu N and D = P / alpha."""
+    phis = []
+    for N in Ns:
+        P = nu * N
+        net = _net(N=N, D=P // alpha, B=members, seed=N, phi=phi)
+        phis.append(ld.order_parameter(net, _x(P, P // alpha, seed=N)))
+    return phis
+
+
+def test_phi_entries_are_order_one_for_random_networks_at_growing_n():
+    """Random-weight ReLU nets at fixed nu = P/N and alpha = P/D: tr(Phi) / P, ||Phi||_F / P and
+    lambda_max / P neither grow nor shrink with N (slope ~ 0), and the (positive, for ReLU)
+    mean off-diagonal entry stays put on a linear scale. ||Phi||_F^2 / P^2 = (rms off-diagonal
+    entry)^2 + (rms diagonal entry)^2 / P carries a 1/P correction, which is why the widths
+    start at N = 64 (at N = 32 it alone gives a slope of about -0.1)."""
+    Ns = [64, 128, 256, 512]
+    table = ld.phi_across_settings(Ns, _random_phis(Ns, "relu"))
+    assert set(table.slopes) == set(ld.POSITIVE_STATISTICS)
+    for name in ("diag_mean", "fro_over_P", "lambda_max_over_P"):
+        slope, se = table.slopes[name]
+        assert abs(slope) < 0.1, (name, slope, se)
+    off = table.values["offdiag_mean"]
+    assert off.shape == (4,) and np.all(off > 0) and off.max() / off.min() < 1.2
+
+
+def test_signed_offdiag_mean_is_reported_on_a_linear_scale():
+    """For tanh nets the mean off-diagonal entry is about 0 and can change sign with N: it
+    gets no log-log slope, only its value and its SE over the members."""
+    Ns = [32, 64, 128, 256]
+    table = ld.phi_across_settings(Ns, _random_phis(Ns, "tanh", members=6))
+    assert "offdiag_mean" not in table.slopes
+    off, se = table.values["offdiag_mean"], table.ses["offdiag_mean"]
+    assert off.shape == se.shape == (4,) and np.all(se > 0)
+    assert np.all(np.abs(off) < 0.1)
+
+
+def test_phi_ses_are_the_se_of_the_mean_over_samples():
+    rng = np.random.default_rng(18)
+    A = rng.standard_normal((5, 3, 3))
+    phis = A @ np.swapaxes(A, -1, -2)
+    table = ld.phi_across_settings([8, 16, 32], [phis, phis, phis[:1]])
+    diag = np.array([np.trace(p) / 3 for p in phis])
+    assert table.values["diag_mean"][0] == pytest.approx(diag.mean())
+    assert table.ses["diag_mean"][0] == pytest.approx(diag.std(ddof=1) / math.sqrt(5))
+    assert math.isnan(table.ses["diag_mean"][2])  # one Phi: no spread to estimate
+    with pytest.raises(ValueError, match="weighted"):
+        ld.phi_across_settings([8, 16, 32], [phis, phis, phis[:1]], weighted=True)
+
+
+def test_weighted_loglog_slope_uses_the_given_standard_errors():
+    """y_i with 2% errors: the weighted SE is the propagated one, 0.02 / sqrt(sum dx^2) for
+    equal relative errors, and the slope is within three of it."""
+    N = np.array([32, 64, 128, 256, 512, 1024])
+    rel = 0.02
+    y = 3 * N**-0.5 * (1 + rel * np.random.default_rng(19).standard_normal(6))
+    slope, se = ld.loglog_slope(N, y, y_se=rel * y)
+    dx = np.log(N) - np.log(N).mean()
+    assert se == pytest.approx(rel / math.sqrt(dx @ dx))
+    assert abs(slope + 0.5) < 3 * se
+    with pytest.raises(ValueError, match="y_se"):
+        ld.loglog_slope(N, y, y_se=np.zeros(6))
+
+
+def test_phi_across_settings_validates():
+    with pytest.raises(ValueError, match="phis"):
+        ld.phi_across_settings([8, 16], [np.eye(3)])
+    with pytest.raises(ValueError, match="square"):
+        ld.phi_across_settings([8, 16], [np.eye(3), np.zeros((3, 4))])
+
+
+# --- data spectra ---------------------------------------------------------------------------
+
+
+def _dense_commutator(X, Y):
+    A, B = X @ X.T, Y @ Y.T
+    C = A @ B - B @ A
+    return C, np.linalg.norm(C) / (np.linalg.norm(A) * np.linalg.norm(B))
+
+
+def _gaussian_teacher(P=40, D=10, K=3, seed=0):
+    rng = np.random.default_rng(seed)
+    Z = rng.uniform(-1, 1, (P, K))
+    return Z @ rng.standard_normal((D, K)).T / math.sqrt(K), Z @ rng.standard_normal(
+        (D, K)
+    ).T / math.sqrt(K)
+
+
+def test_low_rank_spectra_match_the_dense_computation():
+    X, Y = _gaussian_teacher()
+    spec = ld.data_spectra(X, Y)
+    np.testing.assert_allclose(spec.sv_x, np.linalg.svd(X, compute_uv=False), atol=1e-12)
+    np.testing.assert_allclose(spec.sv_y, np.linalg.svd(Y, compute_uv=False), atol=1e-12)
+    C, size = _dense_commutator(X, Y)
+    np.testing.assert_allclose(C, -C.T, atol=1e-12)
+    dense = np.sort(np.abs(np.linalg.eigvals(C)))[::-1]
+    m = spec.commutator_eigs.size
+    assert m <= 2 * 3  # the column spaces of X and Y have dimension K = 3 each
+    np.testing.assert_allclose(spec.commutator_eigs, dense[:m], rtol=1e-8, atol=1e-10)
+    assert np.abs(dense[m:]).max() < 1e-9 * dense[0]
+    assert spec.commutator_size == pytest.approx(size, rel=1e-10)
+    assert spec.commutator_size > 1e-2  # a generic Gaussian teacher does not commute
+
+
+def test_commutator_vanishes_for_an_orthonormal_teacher():
+    """With orthonormal teacher maps (W_X^T W_X = W_Y^T W_Y = I_K), XX^T = Z W_X^T W_X Z^T = Z Z^T
+    = YY^T, and a matrix commutes with itself. The relative map W_Y = W_X R (R orthogonal K x K)
+    does not matter here, and it is not what makes the commutator vanish: with a Gaussian W_X,
+    W_Y^T W_Y = R^T (W_X^T W_X) R differs from W_X^T W_X and the commutator is generically
+    nonzero."""
+    rng = np.random.default_rng(1)
+    P, D, K = 50, 12, 3
+    Z = rng.uniform(-1, 1, (P, K))
+    W_X = np.linalg.qr(rng.standard_normal((D, K)))[0]
+    W_Y = np.linalg.qr(rng.standard_normal((D, K)))[0]
+    assert ld.data_spectra(Z @ W_X.T, Z @ W_Y.T).commutator_size < 1e-12
+    W_gauss = rng.standard_normal((D, K))
+    R = np.linalg.qr(rng.standard_normal((K, K)))[0]
+    assert ld.data_spectra(Z @ W_gauss.T, Z @ (W_gauss @ R).T).commutator_size > 1e-3
+
+
+def test_commutator_vanishes_for_shared_left_singular_vectors_with_different_spectra():
+    """X = U S_x V_x^T and Y = U S_y V_y^T: XX^T = U S_x^2 U^T and YY^T = U S_y^2 U^T are
+    diagonal in the same basis U, so they commute although they differ."""
+    rng = np.random.default_rng(2)
+    P, D, K = 60, 10, 4
+    U = np.linalg.qr(rng.standard_normal((P, K)))[0]
+    V_x, V_y = (np.linalg.qr(rng.standard_normal((D, K)))[0] for _ in range(2))
+    X, Y = U @ np.diag([4.0, 3.0, 2.0, 1.0]) @ V_x.T, U @ np.diag([1.0, 5.0, 0.5, 2.0]) @ V_y.T
+    spec = ld.data_spectra(X, Y)
+    assert spec.commutator_size < 1e-12
+    np.testing.assert_allclose(spec.sv_x[:K], [4.0, 3.0, 2.0, 1.0])
+
+
+def test_data_spectra_at_large_p():
+    """P = 20000 would need two 3.2 GB P x P Gram matrices; the low-rank path never forms them."""
+    X, Y = _gaussian_teacher(P=20000, D=30, K=4, seed=3)
+    spec = ld.data_spectra(X, Y)
+    assert spec.commutator_eigs.size <= 8 and spec.commutator_size > 0
+
+
+def test_data_spectra_validate():
+    with pytest.raises(ValueError, match="Y"):
+        ld.data_spectra(np.zeros((5, 3)), np.zeros((4, 3)))
+    with pytest.raises(ValueError, match="X"):
+        ld.data_spectra(np.zeros(5), np.zeros((5, 3)))

@@ -7,7 +7,7 @@ approximates."""
 import pytest
 import torch
 
-from fct.config import Config, NetConfig, TrainConfig
+from fct.config import Config, NetConfig, TrainConfig, sgld_step
 from fct.data import make_dataset
 from fct.model import MLP, EnsembleMLP, effective_weights, make_net
 from fct.sgld import SGLD
@@ -570,14 +570,15 @@ def test_the_parametrisation_of_the_net_must_match_the_config(tmp_path):
     assert not any(tmp_path.rglob("*.pt"))
 
 
-def test_the_prior_only_step_bound_under_whitening_is_lr_times_weight_lambda_over_two_beta():
+def test_the_prior_only_step_bound_under_whitening_is_N_lr_weight_lambda_over_two_beta():
     """The prior |xi|^2 weight_lambda / (2 beta) has curvature weight_lambda / beta in every
-    direction, so lr * weight_lambda / (2 beta) >= 1 is refused, whatever the kernel."""
-    too_big = _cfg(lr=1.0, weight_lambda=4.0, beta=1.0)  # 1 * 4 / 2 = 2
+    direction, so a step N lr with N lr weight_lambda / (2 beta) >= 1 is refused, whatever the
+    kernel (N = 6)."""
+    too_big = _cfg(lr=1.0 / 6, weight_lambda=4.0, beta=1.0)  # 1 * 4 / 2 = 2
     _, net = _setup(too_big)
     with pytest.raises(ValueError, match="diverges on the whitened spatial prior"):
         make_weight_penalty(too_big, net)
-    fine = _cfg(lr=0.4, weight_lambda=4.0, beta=1.0)  # 0.4 * 4 / 2 = 0.8
+    fine = _cfg(lr=0.4 / 6, weight_lambda=4.0, beta=1.0)  # 0.4 * 4 / 2 = 0.8
     _, net = _setup(fine)
     assert make_weight_penalty(fine, net) is type(net).weight_l2
     adam = _cfg("adam", lr=1.0, weight_lambda=4.0, beta=1.0)  # Adam rescales its steps
@@ -586,13 +587,14 @@ def test_the_prior_only_step_bound_under_whitening_is_lr_times_weight_lambda_ove
 
 
 def test_one_prior_step_bound_serves_both_paths():
-    """lr * weight_lambda / (2 beta) * stiffness >= 1 is refused, the message naming the prior,
-    lr and the stiffness; the penalty's stiffness is lambda_max(M_rows) lambda_max(M_cols) of
+    """N lr * weight_lambda / (2 beta) * stiffness >= 1 is refused, the message naming the
+    prior, lr and the stiffness; the penalty's stiffness is lambda_max(M_rows) lambda_max(M_cols) of
     its stiffest parameter, the whitened prior's is 1."""
     tc = TrainConfig(optimizer="sgld", lr=0.5, weight_lambda=2.0, beta=1.0)  # coefficient 1
-    with pytest.raises(ValueError, match=r"lr=0\.5 diverges on the some prior alone.*= 2\b"):
-        _check_sgld_step_resolves_the_prior(4.0, "some prior", tc)  # 0.5 * 1 * 4 = 2
-    _check_sgld_step_resolves_the_prior(1.9, "some prior", tc)  # 0.95
+    match = r"lr=0\.5 at N=1 .*diverges on the some prior alone.*= 2\b"
+    with pytest.raises(ValueError, match=match):
+        _check_sgld_step_resolves_the_prior(4.0, "some prior", tc, N=1)  # 0.5 * 1 * 4 = 2
+    _check_sgld_step_resolves_the_prior(1.9, "some prior", tc, N=1)  # 0.95
     eye, twice = torch.eye(3, dtype=F64), 2 * torch.eye(2, dtype=F64)
     factors = {"U": (eye, twice), "V": (3 * eye, 5 * twice)}
     assert prior_stiffness(factors) == pytest.approx(30.0)
@@ -693,7 +695,8 @@ def test_largest_hessian_eigenvalue_leaves_the_global_rng_alone():
 
 def test_sgld_under_whitening_refuses_a_step_the_loss_curvature_cannot_take(tmp_path):
     """The prior-only bound misses the data term's curvature; the run-start check estimates
-    lambda_max of the loss Hessian at the initial net and refuses lr * lambda_max >= 1."""
+    lambda_max of the loss Hessian at the initial net and refuses N lr * lambda_max >= 1
+    (N = 6)."""
     cfg = _cfg()
     ds, net = _setup(cfg)
     tc = cfg.train
@@ -704,13 +707,14 @@ def test_sgld_under_whitening_refuses_a_step_the_loss_curvature_cannot_take(tmp_
 
     lam = largest_hessian_eigenvalue(loss, net.parameters())
     assert lam > 0
-    too_big = _cfg(lr=2.0 / lam)
-    assert too_big.train.lr * too_big.train.weight_lambda / (2 * too_big.train.beta) < 1
+    too_big = _cfg(lr=2.0 / (6 * lam))
+    step = sgld_step(too_big.train, too_big.net.N)
+    assert step * too_big.train.weight_lambda / (2 * too_big.train.beta) < 1
     _, net = _setup(too_big)
     with pytest.raises(ValueError, match=rf"lr={too_big.train.lr:g}.*lambda_max"):
         train(too_big, ds, net, tmp_path / "big", **QUIET)
     assert not any((tmp_path / "big").rglob("*.pt"))
-    fine = _cfg(lr=0.5 / lam, n_epochs=1)
+    fine = _cfg(lr=0.5 / (6 * lam), n_epochs=1)
     lines = []
     _, net = _setup(fine)
     train(fine, ds, net, tmp_path / "fine", log=lines.append)
@@ -749,18 +753,19 @@ def _ring_at_k_100(lr: float) -> Config:
 
 
 def test_the_curvature_check_refuses_the_prior_only_step_on_a_ring_at_k_100(tmp_path):
-    """At k = 100 the prior alone admits lr = 0.2 (lr * weight_lambda / (2 beta) = 1e-4), but
-    the data term's curvature (lambda_max ~ 40-100 at the prior draw) makes lr * lambda_max
-    ~ 10: the run-start check must refuse it before any checkpoint is written, and accept
-    lr = 0.0005 (lr * lambda_max ~ 0.05, within the 0.1 that keeps the stiffest mode's
-    variance inflation under 5%)."""
-    too_big = _ring_at_k_100(0.2)
+    """At k = 100 the prior alone admits a step N lr = 0.2 (step * weight_lambda / (2 beta) =
+    1e-4), but the data term's curvature (lambda_max ~ 40-100 at the prior draw) makes step *
+    lambda_max ~ 10: the run-start check must refuse it before any checkpoint is written, and
+    accept a step 0.0005 (step * lambda_max ~ 0.05, within the 0.1 that keeps the stiffest
+    mode's variance inflation under 5%). N = 16."""
+    too_big = _ring_at_k_100(0.2 / 16)
     ds, net = _setup(too_big)
-    assert too_big.train.lr * prior_coefficient(too_big.train) < 1  # the prior check passes
-    with pytest.raises(ValueError, match=r"lr=0\.2 .*lambda_max"):
+    step = sgld_step(too_big.train, too_big.net.N)
+    assert step * prior_coefficient(too_big.train) < 1  # the prior check passes
+    with pytest.raises(ValueError, match=r"lr=0\.0125 at N=16 .*lambda_max"):
         train(too_big, ds, net, tmp_path / "big", **QUIET)
     assert not any((tmp_path / "big").rglob("*.pt"))
-    fine = _ring_at_k_100(0.0005)
+    fine = _ring_at_k_100(0.0005 / 16)
     _, net = _setup(fine)
     lines = []
     train(fine, ds, net, tmp_path / "fine", log=lines.append)
@@ -842,11 +847,12 @@ def test_whitened_sgld_steps_of_an_ensemble_equal_separate_members():
     singles = [ens.member(b) for b in range(3)]
     tc = cfg.train
     gens = [torch.Generator().manual_seed(100 + b) for b in range(3)]
-    optim = SGLD(ens.parameters(), tc.lr, tc.beta, member_axis=True, noise=_member_noise(gens))
+    step = sgld_step(tc, cfg.net.N)
+    optim = SGLD(ens.parameters(), step, tc.beta, member_axis=True, noise=_member_noise(gens))
     parts = [_step(ens, optim, ds, tc, make_weight_penalty(cfg, ens)) for _ in range(5)]
     for b, single in enumerate(singles):
         gen = torch.Generator().manual_seed(100 + b)
-        single_optim = SGLD(single.parameters(), tc.lr, tc.beta, noise=_single_noise(gen))
+        single_optim = SGLD(single.parameters(), step, tc.beta, noise=_single_noise(gen))
         penalty = make_weight_penalty(_with_B(cfg, 1), single)
         single_parts = [_step(single, single_optim, ds, tc, penalty) for _ in range(5)]
         for name, p in ens.named_parameters():
