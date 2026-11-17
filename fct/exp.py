@@ -169,7 +169,9 @@ class Setting:
 
 # ---------------------------------------------------------------------------- config
 class LinearTeacherParams(StrictModel):
-    n_features: PosInt  # m: dimension of both x and y
+    # m: dimension of both x and y. Required unless the experiment sets `large_data`, which
+    # derives it per setting (`ExpConfig._sizes_are_set_or_derived` checks which of the two).
+    n_features: PosInt | None = None
     n_latents: PosInt
     latent_min: LatentBound  # a float, or one float per latent
     latent_max: LatentBound
@@ -194,6 +196,28 @@ class ObjectActionParams(StrictModel):
 
 class WhatWhereParams(StrictModel):
     n_motifs: PosInt
+
+
+class LargeData(StrictModel):
+    """The large-data limit: P, N, D -> infinity at fixed `nu` = P / N and `alpha` = P / D.
+    Each setting derives its sizes from its own N (`large_data_sizes`)."""
+
+    nu: PosFloat
+    alpha: PosFloat
+
+
+def large_data_sizes(large_data: LargeData, N: int) -> tuple[int, int]:
+    """`(P, D)` of a net of N hidden units: P = round(nu N), D = round(P / alpha), the nearest
+    integers (the realised ratios differ from nu and alpha by the rounding and are recorded in
+    setting.json). ValueError if either rounds to 0."""
+    P = round(large_data.nu * N)
+    D = round(P / large_data.alpha)
+    if P < 1 or D < 1:
+        raise ValueError(
+            f"large_data nu={large_data.nu:g}, alpha={large_data.alpha:g} give P={P}, D={D} at "
+            f"N={N}; both must be at least 1"
+        )
+    return P, D
 
 
 class Seeds(StrictModel):
@@ -232,7 +256,9 @@ class ExpConfig(StrictModel):
 
     description: str | None = None
     N: PosInt
-    P: PosInt
+    # The number of examples. Required unless `large_data` is set, when it is derived from each
+    # setting's N and an explicit value is accepted only where it agrees.
+    P: PosInt | None = None
     n_epochs: NonNegInt
     lr: PosFloat
     log_int: PosInt
@@ -276,7 +302,22 @@ class ExpConfig(StrictModel):
     # prior (the plain weight L2). Its fields may be axes (`spatial.hidden.kernel.length_scale`).
     spatial: SpatialConfig | None = None
     meanfield: MeanFieldConfig = MeanFieldConfig()
+    # The large-data limit (`LargeData`): each setting's data.P and data.D_in follow from its own
+    # net.N. Then `P` and `linear_teacher.n_features` are optional (omitted from exp.json), the
+    # task is linear_teacher, and data.P, data.D_in and data.task are not axes.
+    large_data: LargeData | None = None
     axes: dict[str, list[Any]] | None = None
+
+    @model_validator(mode="after")
+    def _sizes_are_set_or_derived(self) -> Self:
+        if self.large_data is None:
+            if self.P is None:
+                raise ValueError("P is required unless large_data is set")
+            if self.linear_teacher.n_features is None:
+                raise ValueError("linear_teacher.n_features is required unless large_data is set")
+        else:
+            _validate_large_data(self, self.large_data)
+        return self
 
     @model_validator(mode="after")
     def _task_parameters_are_consistent(self) -> Self:
@@ -316,12 +357,41 @@ class ExpConfig(StrictModel):
         return self
 
 
+def _validate_large_data(exp: ExpConfig, large_data: LargeData) -> None:
+    """Refuse what contradicts `large_data`, naming the field: a task other than linear_teacher,
+    an axis on a size it derives (or on the task), an explicit P or n_features that disagrees with
+    the derived value at any N the experiment runs."""
+    axes = exp.axes or {}
+    if exp.task != "linear_teacher" or TASK_AXIS in axes:
+        raise ValueError(
+            f"large_data needs the linear_teacher task alone, but task is {exp.task!r}"
+            + (f" and {TASK_AXIS!r} is an axis" if TASK_AXIS in axes else "")
+        )
+    for owned in ("data.P", "data.D_in"):
+        if owned in axes:
+            raise ValueError(f"axis {owned!r} is derived from net.N by large_data; do not vary it")
+    n_values = axes.get("net.N", [exp.N])
+    for N in (n for n in n_values if isinstance(n, int) and n >= 1):
+        P, D = large_data_sizes(large_data, N)
+        if exp.P is not None and exp.P != P:
+            raise ValueError(
+                f"P = {exp.P} disagrees with large_data (nu={large_data.nu:g}), which gives "
+                f"P = {P} at N = {N}; omit P"
+            )
+        if exp.linear_teacher.n_features not in (None, D):
+            raise ValueError(
+                f"linear_teacher.n_features = {exp.linear_teacher.n_features} disagrees with "
+                f"large_data (alpha={large_data.alpha:g}), which gives D = {D} at N = {N}; "
+                "omit n_features"
+            )
+
+
 def _task_fields(exp: ExpConfig, task: str) -> dict:
     """The DataConfig fields set by the task's parameters (D_in only where the task has it)."""
     params = getattr(exp, task)
     if task == "linear_teacher":
         return {
-            "D_in": params.n_features,
+            "D_in": _base_sizes(exp)[1],
             "n_latents": params.n_latents,
             "latent_min": params.latent_min,
             "latent_max": params.latent_max,
@@ -330,10 +400,19 @@ def _task_fields(exp: ExpConfig, task: str) -> dict:
     return params.model_dump()
 
 
+def _base_sizes(exp: ExpConfig) -> tuple[int, int]:
+    """`(P, D)` the experiment's own fields give: `large_data` at the base N, else the explicit
+    P and n_features. A setting whose net.N is an axis value gets its own (`_config_from`)."""
+    if exp.large_data is not None:
+        return large_data_sizes(exp.large_data, exp.N)
+    assert exp.P is not None and exp.linear_teacher.n_features is not None  # validated at load
+    return exp.P, exp.linear_teacher.n_features
+
+
 def data_config(exp: ExpConfig, task: str) -> DataConfig:
     """DataConfig of `task` with `D_in` taken from `task_dims`, so the input size the task
     fixes (2*G*G, 81) is never repeated in the experiment."""
-    fields = {"task": task, "P": exp.P, "seed": exp.seeds.data, **_task_fields(exp, task)}
+    fields = {"task": task, "P": _base_sizes(exp)[0], "seed": exp.seeds.data, **_task_fields(exp, task)}
     # Unvalidated copy: object_action and what_where reject the default D_in, which `task_dims`
     # ignores for them. The returned config is fully validated.
     d_in, _ = task_dims(DataConfig.model_construct(**fields))
@@ -482,6 +561,10 @@ EXP_JSON_OMITTED_AT_DEFAULT: dict[str, Any] = {
     "linear_teacher.teacher": LinearTeacherParams.model_fields["teacher"].default,
     "spatial.parametrisation": SpatialConfig().parametrisation,
     "monitor_kind": TrainConfig().monitor_kind,
+    # Set only by a large_data experiment, which derives them per setting.
+    "large_data": None,
+    "P": None,
+    "linear_teacher.n_features": None,
 }
 
 
@@ -639,6 +722,11 @@ def _config_from(exp: ExpConfig, axes: Mapping[str, Any]) -> Config:
     for axis, value in axes.items():
         if axis != TASK_AXIS:  # already chosen above, together with the task's own D_in
             _set_leaf(tree, axis, value)
+    if exp.large_data is not None:
+        # The sizes follow the setting's own N, whether it is the base N or an axis value.
+        tree["data"]["P"], tree["data"]["D_in"] = large_data_sizes(
+            exp.large_data, tree["net"]["N"]
+        )
     return Config.model_validate(tree)
 
 
@@ -964,8 +1052,27 @@ def _net_B_refusal(paths: CachePaths, old_B: int, B: int) -> str | None:
     return None
 
 
+def _large_data_record(exp: ExpConfig, setting: Setting) -> dict:
+    """What a large_data setting realised: the nominal nu and alpha, the derived P and D, and the
+    realised ratios P/N and P/D (they differ from nu and alpha by rounding)."""
+    assert exp.large_data is not None
+    cfg = setting_config(exp, setting)
+    P, D, N = cfg.data.P, cfg.data.D_in, cfg.net.N
+    return {
+        "nu": exp.large_data.nu,
+        "alpha": exp.large_data.alpha,
+        "P": P,
+        "D": D,
+        "P_over_N": P / N,
+        "P_over_D": P / D,
+    }
+
+
 def _setting_record(exp: ExpConfig, setting: Setting) -> dict:
-    return {"index": setting.index, "exp_hash": exp_hash(exp), "axes": setting.axes}
+    record = {"index": setting.index, "exp_hash": exp_hash(exp), "axes": setting.axes}
+    if exp.large_data is not None:
+        record["large_data"] = _large_data_record(exp, setting)
+    return record
 
 
 def _write_setting_once(exp: ExpConfig, setting: Setting, directory: Path) -> None:

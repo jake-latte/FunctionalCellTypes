@@ -1,0 +1,43 @@
+{
+  "description": "Pipeline check of the large-data experiment (`large_data`), run in seconds on a CPU by tests/test_large_data.py; it is not for results. N in {8, 16} with nu = P / N = 2 and alpha = P / D = 2, so (P, D) = (16, 8) and (32, 16): each setting derives its own P and n_features from its N, so neither is written here. One hidden layer (L = 1) under the iid prior (no spatial section), phi id, SGLD with beta 10 and weight_lambda 1, float64, B = 4 members, 300 epochs with a record every 100 (the spectrum monitor). linear_teacher with the Gaussian teacher and K = 2 latents uniform on [0, a_k] with per-latent widths a = (1, 0.5), which the spectrum monitor needs (z0..z{K-1} on [0, a]) and which break the symmetry between the latents. lr 0.01 is the SGLD step as the code reads it until train.lr becomes intensive; at the intensive meaning the step is N lr, so the same step at N = 16 would be lr 6e-4.",
+  "N": 16,
+  "n_epochs": 300,
+  "lr": 0.01,
+  "log_int": 100,
+  "save_int": 300,
+  "monitor_int": 100,
+  "monitor_bins": 2,
+  "monitor_shuffles": 1,
+  "monitor_kind": "spectrum",
+  "linear_teacher": {
+    "n_latents": 2,
+    "latent_min": [0.0, 0.0],
+    "latent_max": [1.0, 0.5]
+  },
+  "object_action": {
+    "grid_size": 3,
+    "max_objects": 2
+  },
+  "what_where": {
+    "n_motifs": 4
+  },
+  "dtype": "float64",
+  "device": "cpu",
+  "task": "linear_teacher",
+  "L": 1,
+  "B": 4,
+  "phi": "id",
+  "weight_lambda": 1.0,
+  "optimizer": "sgld",
+  "beta": 10.0,
+  "large_data": {
+    "nu": 2.0,
+    "alpha": 2.0
+  },
+  "axes": {
+    "net.N": [
+      8,
+      16
+    ]
+  }
+}
