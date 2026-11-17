@@ -49,6 +49,8 @@ OLD_EXP_JSON = {
 # field `B` (so that `exp extend` can grow it), which changes its text, exp hash and directory
 # names but not a single training config.
 NOT_PYTHON_ERA_TEXT = {
+    "large_data",
+    "large_data_tiny",
     "linear_ring",
     "linear_ring_equivalence",
     "linear_ring_tiny",
