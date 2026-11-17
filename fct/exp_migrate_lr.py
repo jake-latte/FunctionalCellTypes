@@ -130,6 +130,10 @@ class SettingPlan:
 
 @dataclass(frozen=True)
 class LrMigrationPlan:
+    """The converted exp.json text, one plan per setting directory that exists, the notes to
+    report (artefacts left as they were, records of other experiments), and whether an earlier
+    run already converted part of the folder."""
+
     exp_text: str
     settings: tuple[SettingPlan, ...]
     notes: tuple[str, ...]
