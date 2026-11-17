@@ -47,3 +47,36 @@ the bound. A run that breaks it is refused, with N, lr and the bound in the mess
 - The step check refuses N lr weight_lambda / beta beyond the bound, with and without a
   spatial prior.
 - Adam is untouched (its hashes and trajectories are unchanged). The full suite is green.
+
+## Decisions
+- Where N enters: `fct.config.sgld_step` (N * lr) is the one place lr becomes a step; it is
+  applied in `fct.train._make_optimiser`, so the `SGLD` optimiser's own lr is the step and its
+  temperature diagnostic `last_msd / (2 lr)` stays correct.
+- Hash: SGLD train hashes fold in `SGLD_STEP_VERSION` 2 (key `sgld_step_version`); Adam hashes
+  do not carry it and keep theirs, so LOSS_VERSION was not bumped.
+- Rule marker (review M1): every exp.json that trains with SGLD states
+  `sgld_step_version: 2` (`ExpConfig.sgld_step_version`; `exp init` writes it, every SGLD
+  preset has it, `exp migrate-lr` adds it). One without it is refused, naming
+  `exp migrate-lr` and the hand edit. Adam exp.json omit it. It enters no hash and no
+  directory name. exp.json is therefore the authority on the rule, and `exp migrate-lr`
+  converts and marks a folder without runs too.
+- spatial_tiny and spatial_n_scan (PI decision 2026-11-17, review M2): they vary net.N, so one lr
+  cannot keep their old steps. They take a fresh intensive lr, chosen so that the step at the
+  smallest N is the old 0.01 and the run-start prior check passes far below 1 at the largest N;
+  the step grows with N, as intended. spatial_tiny lr 2.5e-3 (steps 0.01, 0.02; check 2.4e-5,
+  8.0e-4); spatial_n_scan lr 1.5625e-4 (steps 0.01 .. 0.16; check 5.2e-4 at every N, the
+  floored prior's stiffness falling as 1/N). Their old caches are stale; their hashes are
+  re-pinned.
+
+## Review
+A fresh reviewer verified the migration independently against a real old-rule folder built
+with the base code (byte-for-byte equal to a fresh folder), and that the pinned fixture
+differs only in its hashes. It found: H1, the notebook step-check tables and text (spatial,
+spatial_exp, phase_transition_exp) understating the step by N; H2, the overlap with the PI's
+locally modified files, handled by the PM at merge; M1, an unstarted old SGLD exp.json read
+silently under the new meaning (the marker above); M2, the N-axis spatial presets (above); M3,
+run descriptions that printed only the intensive lr (now `fct.config.lr_text`: lr and step
+N lr); M4, a description note placed after the text it referred to; and low items (load_config
+errors in the migration, the device of re-stamped tensors, the MAX_ULPS comment, a private
+writer used across modules, lr versus step wording in docs/design.md, unexplained pinned
+versions in a test, ...). All are fixed on the branch.

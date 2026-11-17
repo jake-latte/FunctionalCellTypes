@@ -517,31 +517,42 @@ SGLD (`train.optimizer = "sgld"`, `fct/sgld.py`). `train.lr` is intensive: the s
 readout `V^T phi / N`), so `N lr` keeps the data dynamics N-independent; the prior's curvature per weight,
 `weight_lambda / beta`, does not shrink with N, so at a fixed lr a large N meets the prior step bound (below). N enters
 in `train._make_optimiser`, not in the optimiser: the `SGLD(params, lr, beta, member_axis=False, noise=torch.randn_like)`
-optimiser takes `lr` as the step itself, so its saved state holds the step taken and `param_msd / (2 lr)` with its own
-`lr` stays the effective temperature. It takes the full-batch
-Euler-Maruyama step `theta <- theta - lr * grad L + sqrt(2 * lr / beta) * N(0, I)` with `dt = lr`, where `L` is the
-unchanged `compute_loss`. Its stationary law is `p(theta) ~ exp(-beta L)` as `lr -> 0`; at finite `lr` the stationary
-variance on a quadratic of curvature `c` is `1 / (beta c (1 - lr c / 2))`. The noise is drawn from the global torch
+optimiser's own argument (torch's name `lr`) is the step `dt` itself, so its saved state holds the step taken and
+`param_msd / (2 dt)` stays the effective temperature. It takes the full-batch
+Euler-Maruyama step `theta <- theta - dt * grad L + sqrt(2 * dt / beta) * N(0, I)`, `dt = N * lr`, where `L` is the
+unchanged `compute_loss`. Its stationary law is `p(theta) ~ exp(-beta L)` as `dt -> 0`; at finite `dt` the stationary
+variance on a quadratic of curvature `c` is `1 / (beta c (1 - dt c / 2))`. The noise is drawn from the global torch
 generator (`noise=torch.randn_like`, injectable for tests), whose state is checkpointed, so a resumed SGLD run equals an uninterrupted one exactly; `member_axis=True` (ensembles) makes `last_msd` per member. `optimizer="adam"`
 (default) is unchanged. SGLD histories carry two extra per-logged-epoch keys: `grad_norm` (L2 norm of the full gradient of
 the step) and `param_msd` (squared displacement of the step, averaged over parameters; `param_msd / (2 N lr)` is an
-effective temperature that tends to `1/beta` when the noise dominates the drift).
+effective temperature that tends to `1/beta` when the noise dominates the drift). Run descriptions (`ring_view.describe_run`,
+the spatial and phase-transition notebooks) print `config.lr_text`: the lr and, under SGLD, the step N lr, so the
+intensive lr is never read as the step; the notebooks' step-check tables use the step N lr.
 
 Migrating SGLD experiments to the intensive lr (`fct/exp_migrate_lr.py`, `python -m fct exp migrate-lr ROOT`). An exp.json
 written when the step was `lr` keeps every setting's step when its `lr` (and every value of a `train.lr` axis) is divided
 by its N: `intensive_lr(step, N)` is `step / N` when `N * (step / N) == step` in floating point (always for a power-of-two
-N), else the float within a few ulps of it that is, with the shortest decimal text. The command then carries the runs
-over: every `*.pt` in a setting's `train/`, `meanfield/` and `analysis/` stamped with its old hash
+N), else the float within two ulps of it that is, with the shortest decimal text; when no float is (about one random
+(step, N) pair in ten for N not a power of two), the nearest, and that setting's step moves by an ulp, so its runs are
+reported and left stale. The converted exp.json gains `sgld_step_version` (below). The command then carries the runs
+of every setting whose step is kept over: every `*.pt` in a setting's `train/`, `meanfield/` and `analysis/` stamped with its old hash
 (`section_hash(..., sgld_step_version=1)` of the old config, for each ensemble size up to B, since a final.pt awaiting
 an extension carries its own size's hash) is re-stamped with the new hash, nothing else in it touched; config.json
 takes the new lr, setting.json the new exp hash and axis values, and a setting directory whose name holds an lr value
-is renamed; an artefact with any other hash is stale under both rules and left as it is (reported). It refuses,
-changing nothing: an Adam experiment (nothing to do); a `net.N` axis (one shared lr cannot keep each N's step: such an
-experiment is re-initialised); a `train.optimizer` axis; an extension in progress (a `train/extend_*` staging
-directory); a setting.json of another experiment is left alone and reported. exp.json does not record the rule it was
-written under, so the artefacts decide: an artefact stamped with the new-rule hash of the unconverted exp.json means
-it is converted already (or was trained unconverted by the current code), and a folder with no artefact of either
-rule is refused with the hand edit to make (divide lr by N, or initialise again from the preset). `plan_lr_migration`
+is renamed; an artefact with any other hash is stale under both rules and left as it is (reported). exp.json is the
+authority on the rule: `ExpConfig.sgld_step_version` (`config.SGLD_STEP_VERSION`) must be stated by every exp.json
+that trains a setting with SGLD (its `optimizer`, or a `train.optimizer` axis value), so one without it is old and
+`load_exp` (every command) refuses it, naming `exp migrate-lr` and the hand edit (divide lr and any `train.lr` axis
+by N, add the field); a version other than the current one is refused too. `exp init` writes it for an SGLD
+experiment (`exp.mark_sgld_step_rule`) and every SGLD preset states it; an Adam exp.json omits it and never needs
+it, so Adam texts are unchanged. It enters no hash and no directory name, so every exp hash and setting directory is
+unchanged by it. The migration therefore converts a folder without runs too (only its JSON files change). It
+refuses, changing nothing: an exp.json that states the rule already; an Adam experiment (nothing to do); a `net.N`
+axis (one shared lr cannot keep each N's step: such an experiment is re-initialised); a `train.optimizer` axis; an
+extension in progress (a `train/extend_*` staging directory); and, as a consistency check, an artefact stamped with
+the new-rule hash of the unconverted lr; a setting.json of another experiment is left alone and reported. Re-stamped
+artefacts are read onto the CPU and written back so (every reader maps an artefact onto its own device).
+`plan_lr_migration`
 reads and checks everything and writes nothing; `apply_lr_plan` converts each setting (artefacts, config.json,
 setting.json, rename) and writes exp.json last, so an interrupted run is finished by running the command again.
 Notebook caches named by a train hash (`exemplar.exemplar_dirs`, `spatial_view.cache_dir_for`) are not migrated: an
@@ -1092,7 +1103,7 @@ MODULARITY_EXP_AXES = {"data.task": EXP_TASKS, "net.L": LAYERS, "net.phi": PHIS,
 @dataclass(frozen=True) class Setting: index: int; axes: dict[axis, value] (axis order); task: str; relpath: Path
     # consumers read axes explicitly, e.g. setting.axes["net.L"]
 MODULARITY_AXES = ("net.L", "net.phi", "train.rate_lambda"); EXP_OWNED_AXES: dict[axis, the experiment field to change instead]
-class ExpConfig(StrictModel)   # description: str | None = None (what the experiment is; documentation only: in no hash, directory name, setting.json record or same_experiment check; omitted from exp.json when None), N, P, n_epochs, lr, log_int, save_int, monitor_int (>=1), monitor_bins, monitor_shuffles, monitor_kind = "mir" (TrainConfig.monitor_kind of every setting; omitted from exp.json at "mir"; "spectrum" is rejected at load unless every setting is linear_teacher with latents latent_basis accepts, checked by building each distinct dataset and calling latent_basis),
+class ExpConfig(StrictModel)   # description: str | None = None (what the experiment is; documentation only: in no hash, directory name, setting.json record or same_experiment check; omitted from exp.json when None), N, P, n_epochs, lr (intensive under SGLD: the step is N lr; an SGLD experiment also states sgld_step_version = 2, see "Migrating SGLD experiments"), log_int, save_int, monitor_int (>=1), monitor_bins, monitor_shuffles, monitor_kind = "mir" (TrainConfig.monitor_kind of every setting; omitted from exp.json at "mir"; "spectrum" is rejected at load unless every setting is linear_teacher with latents latent_basis accepts, checked by building each distinct dataset and calling latent_basis),
                              # linear_teacher: LinearTeacherParams(n_features, n_latents, latent_min, latent_max (each a float or one float per latent), teacher = "gaussian"), object_action: ObjectActionParams(grid_size, max_objects),
                              # what_where: WhatWhereParams(n_motifs), seeds: Seeds(data, net, train) = 0, dtype = "float32", device = "auto",
                              # task = "linear_teacher" (the base task, used unless data.task is an axis), meanfield: MeanFieldConfig = MeanFieldConfig(), axes: dict[str, list] | None = None
