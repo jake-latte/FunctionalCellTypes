@@ -37,7 +37,7 @@ from typing import Annotated, Any, Literal, NamedTuple, Self
 
 import numpy as np
 import torch
-from pydantic import Field, FiniteFloat, ValidationError, model_validator
+from pydantic import Field, ValidationError, model_validator
 
 from fct.cache import (
     CachePaths,
@@ -63,7 +63,6 @@ from fct.config import (
     StrictModel,
     Teacher,
     TrainConfig,
-    check_latent_interval,
     load_config,
     reject_latent_range,
     resolve_device,
@@ -73,7 +72,7 @@ from fct.config import (
 from fct.data import Dataset, get_dataset, make_dataset, task_dims
 from fct.meanfield import meanfield_hash, run_meanfield
 from fct.monitor import make_monitor
-from fct.schema import exclude_at_default
+from fct.schema import LatentBound, exclude_at_default, per_latent_bounds
 from fct.spatial import SpatialConfig
 from fct.spectrum import latent_basis
 from fct.train import (
@@ -172,8 +171,8 @@ class Setting:
 class LinearTeacherParams(StrictModel):
     n_features: PosInt  # m: dimension of both x and y
     n_latents: PosInt
-    latent_min: FiniteFloat
-    latent_max: FiniteFloat
+    latent_min: LatentBound  # a float, or one float per latent
+    latent_max: LatentBound
     teacher: Teacher = "gaussian"
 
     @model_validator(mode="before")
@@ -184,7 +183,7 @@ class LinearTeacherParams(StrictModel):
 
     @model_validator(mode="after")
     def _latent_interval_is_nonempty(self) -> Self:
-        check_latent_interval(self.latent_min, self.latent_max)
+        per_latent_bounds(self.latent_min, self.latent_max, self.n_latents)
         return self
 
 
@@ -652,6 +651,17 @@ def _config_or_value_error(exp: ExpConfig, axes: Mapping[str, Any], context: str
         raise ValueError(f"{context}: {err}") from err
 
 
+def _identity_json(cfg: Config) -> str:
+    """The config as JSON with the latent bounds spelled per latent, so a scalar and the list
+    repeating it (the same dataset) encode alike."""
+    dump = cfg.model_dump()
+    data = dump["data"]
+    data["latent_min"], data["latent_max"] = per_latent_bounds(
+        cfg.data.latent_min, cfg.data.latent_max, cfg.data.n_latents
+    )
+    return json.dumps(dump, sort_keys=True)
+
+
 def _validate_axis(exp: ExpConfig, axis: str, values: list) -> None:
     """One axis alone: experiment-owned fields are rejected, the values are non-empty, each builds
     a valid Config, and no two build the same one (so `[0, 0.0]` counts as a repeat).
@@ -667,7 +677,7 @@ def _validate_axis(exp: ExpConfig, axis: str, values: list) -> None:
     if not values:
         raise ValueError(f"axis {axis!r} has no values")
     configs = [_config_or_value_error(exp, {axis: v}, f"axis {axis!r} value {v!r}") for v in values]
-    encoded = [cfg.model_dump_json() for cfg in configs]
+    encoded = [_identity_json(cfg) for cfg in configs]
     if len(set(encoded)) != len(encoded):
         raise ValueError(f"axis {axis!r} repeats a value: {values}")
 
