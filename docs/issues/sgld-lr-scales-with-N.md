@@ -1,7 +1,7 @@
 ---
 type: infrastructure
 complexity: complex
-status: in review
+status: done
 ---
 
 <!-- status: todo | in progress | in review | done | blocked |
@@ -76,7 +76,20 @@ spatial_exp, phase_transition_exp) understating the step by N; H2, the overlap w
 locally modified files, handled by the PM at merge; M1, an unstarted old SGLD exp.json read
 silently under the new meaning (the marker above); M2, the N-axis spatial presets (above); M3,
 run descriptions that printed only the intensive lr (now `fct.config.lr_text`: lr and step
-N lr); M4, a description note placed after the text it referred to; and low items (load_config
-errors in the migration, the device of re-stamped tensors, the MAX_ULPS comment, a private
-writer used across modules, lr versus step wording in docs/design.md, unexplained pinned
-versions in a test, ...). All are fixed on the branch.
+N lr); M4, a description note placed after the text it referred to; and low items: L1,
+load_config errors in the migration not wrapped as a MigrationError; L2, the device of
+re-stamped tensors undocumented; L3, the MAX_ULPS comment disagreeing with its value; L4, a
+private writer used across modules; L5, lr versus step wording in docs/design.md; L6,
+unexplained pinned versions in a test; L7, a harmless extra step-check call in lrtune's
+evaluation (left as it is); L8, the branch behind main (fixed by merging main). All but L7 are
+fixed on the branch.
+
+A confirmation review rated the branch mergeable: it verified the marker against bypasses
+(optimizer axes, `with_axes`, `exp extend`, the CLI paths), checked that Adam exp.json texts
+and hashes are unchanged and that `exp migrate-lr` is safe on folders without runs. It found
+N1, `exp migrate` refusing a legacy SGLD sweep.json with a message pointing to `exp migrate-lr`,
+which needs the exp.json that was never written (now the sweep is validated with the marker,
+its exp.json written unmarked, and the command says to run `exp migrate-lr` next); and N2,
+`save_exp` writing an unmarked SGLD exp.json from an unvalidated `model_copy`, which
+`exp migrate-lr` would divide by N a second time (now `save_exp` validates again). Both are
+fixed and tested.
