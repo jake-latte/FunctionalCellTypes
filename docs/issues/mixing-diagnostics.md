@@ -1,7 +1,7 @@
 ---
 type: data-science
 complexity: complex
-status: in progress
+status: in review
 ---
 
 <!-- status: todo | in progress | in review | done | blocked |
@@ -59,3 +59,16 @@ Here there are B chains of S samples each, and theta is a scalar observable.
   networks at growing N in a synthetic check.
 - The commutator is 0 for an orthonormal teacher with mutually diagonalisable X and Y, and
   nonzero for a generic Gaussian teacher.
+
+## Outcome (for review)
+`fct/large_data.py`, tested in `tests/test_large_data.py` (43 tests, about 9 s).
+Decisions the PI should know:
+- The within-chain measures raise for S = 1 (and R-hat for S < 4) rather than returning NaN.
+- The commutator vanishes for any orthonormal teacher, because then XX^T = ZZ^T = YY^T; the
+  relative rotation W_Y = W_X R plays no part, and with a Gaussian W_X it does not make the
+  commutator vanish. A second test uses X = U S_x V_x^T, Y = U S_y V_y^T (shared left singular
+  vectors, different spectra), where the Gram matrices differ but commute.
+- The energy test shares one set of random splits between the B chains (the pool is the same
+  for each), so the B p-values are correlated and their KS test is a summary, not exact. It
+  assumes independent samples within a chain.
+- scipy (already installed through scikit-learn) is now a declared dependency.
