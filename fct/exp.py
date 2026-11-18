@@ -49,6 +49,7 @@ from fct.cache import (
 )
 from fct.config import (
     SGLD_STEP_VERSION,
+    UNHASHED_TRAIN_FIELDS,
     Config,
     DataConfig,
     InitLaw,
@@ -134,6 +135,10 @@ EXP_OWNED_AXES = {
     "train.monitor_bins": "monitor_bins",
     "train.monitor_shuffles": "monitor_shuffles",
     "train.monitor_kind": "monitor_kind",
+    "train.sample_start": "sample_start",
+    "train.sample_int": "sample_int",
+    "train.member_noise": "member_noise",
+    "train.max_sample_bytes": "max_sample_bytes",
 }
 
 Status = Literal["done", "partial", "missing", "stale"]
@@ -243,7 +248,7 @@ class ExpConfig(StrictModel):
     of values that axis takes; None means the modularity axes. Any Config field may be an axis
     and then wins over the experiment's shared field (`net.N` over `N`, `train.lr` over `lr`), except
     the fields the experiment owns (`EXP_OWNED_AXES`: sizes of the data, seeds, log/save/monitor
-    schedules), which are rejected. Task parameters and the whole experiment are validated at load time
+    and sample schedules), which are rejected. Task parameters and the whole experiment are validated at load time
     by building every setting's `Config`, so a bad axis name, value or combination fails when
     exp.json is read, naming the axis.
 
@@ -308,6 +313,15 @@ class ExpConfig(StrictModel):
     # experiment (`mark_sgld_step_rule`); an Adam experiment neither needs nor reads it, and
     # exp.json omits it there, so Adam exp.json texts are unchanged. Not in any hash.
     sgld_step_version: int | None = None
+    # Posterior samples along every setting's SGLD chains (`TrainConfig.sample_start`,
+    # `sample_int`, `max_sample_bytes`): the burn-in, the mixing interval (0: no samples) and
+    # the largest store a setting may write. Shared by every setting, not axes.
+    sample_start: NonNegInt = TrainConfig().sample_start
+    sample_int: NonNegInt = TrainConfig().sample_int
+    max_sample_bytes: PosInt = TrainConfig().max_sample_bytes
+    # SGLD noise on a stream per member in every setting (`TrainConfig.member_noise`); samples
+    # need it.
+    member_noise: bool = TrainConfig().member_noise
     # The spatial weight prior of every setting (`Config.spatial`); None trains under the iid
     # prior (the plain weight L2). Its fields may be axes (`spatial.hidden.kernel.length_scale`).
     spatial: SpatialConfig | None = None
@@ -645,6 +659,10 @@ EXP_JSON_OMITTED_AT_DEFAULT: dict[str, Any] = {
     "P": None,
     "linear_teacher.n_features": None,
     "sgld_step_version": None,
+    "sample_start": TrainConfig().sample_start,
+    "sample_int": TrainConfig().sample_int,
+    "max_sample_bytes": TrainConfig().max_sample_bytes,
+    "member_noise": TrainConfig().member_noise,
 }
 
 
@@ -790,6 +808,10 @@ def _base_config(exp: ExpConfig, task: str) -> Config:
             monitor_bins=exp.monitor_bins,
             monitor_shuffles=exp.monitor_shuffles,
             monitor_kind=exp.monitor_kind,
+            sample_start=exp.sample_start,
+            sample_int=exp.sample_int,
+            max_sample_bytes=exp.max_sample_bytes,
+            member_noise=exp.member_noise,
         ),
         meanfield=exp.meanfield,
         spatial=exp.spatial,
@@ -1083,19 +1105,27 @@ def _done_without_net(paths: CachePaths, cfg: Config) -> bool:
 
 def _write_or_reconcile_config(cfg: Config, directory: Path) -> None:
     """Write config.json for a new setting. An existing one must equal `cfg` but for the
-    meanfield section and net.B, because the artefacts beside it belong to that config
+    meanfield section, net.B and the unhashed train fields (`UNHASHED_TRAIN_FIELDS`, such as
+    the sample budget: no artefact depends on them), because the artefacts beside it belong to that config
     (ExpError otherwise), and is then brought up to date. The meanfield section is the
     experiment's current solver (no training artefact depends on it, and `python -m fct solve`
     reads it from here). net.B follows exp.json unless `_net_B_refusal` objects (ExpError
     naming net.B and the fix): it grows when the experiment is extended, and goes back if an
-    extension is backed out."""
+    extension is backed out. The unhashed train fields likewise follow exp.json, so that
+    config.json states the budget the next run is held to."""
     paths = cache_paths(directory)
     if not paths.config.exists():
         save_config(cfg, paths.config)
         return
     existing = load_config(paths.config)
     same_net = existing.net.model_copy(update={"B": cfg.net.B})
-    if existing.model_copy(update={"meanfield": cfg.meanfield, "net": same_net}) != cfg:
+    same_train = existing.train.model_copy(
+        update={name: getattr(cfg.train, name) for name in UNHASHED_TRAIN_FIELDS}
+    )
+    ours = existing.model_copy(
+        update={"meanfield": cfg.meanfield, "net": same_net, "train": same_train}
+    )
+    if ours != cfg:
         raise ExpError(
             f"{paths.config} differs from the config exp.json builds for this setting; "
             "use a fresh ROOT or delete the setting directory"

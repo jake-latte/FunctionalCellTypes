@@ -195,7 +195,7 @@ def _artefact_restamps(
 ) -> dict[Path, tuple[str, str]]:
     restamps: dict[Path, tuple[str, str]] = {}
     for name in HASHED_DIRS:
-        for path in sorted((directory / name).glob("*.pt")):
+        for path in sorted((directory / name).rglob("*.pt")):  # train/samples/ too
             try:
                 found = read_config_hash(path)
             except ValueError:

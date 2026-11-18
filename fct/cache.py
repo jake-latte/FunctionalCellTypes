@@ -89,11 +89,15 @@ def save_artefact(path: str | Path, payload: dict, config_hash: str) -> None:
     os.replace(tmp, path)
 
 
-def load_artefact(path: str | Path, expected_hash: str, device: torch.device | str) -> dict:
+def load_artefact(
+    path: str | Path, expected_hash: str, device: torch.device | str, mmap: bool = False
+) -> dict:
+    """Load the artefact at `path`, checking its config hash. With `mmap` (CPU only) the
+    tensors are memory-mapped: indexing a part of one reads only those pages."""
     if not expected_hash:
         raise ValueError("expected_hash must be a non-empty string")
     path = Path(path)
-    payload = torch.load(path, map_location=device, weights_only=True)
+    payload = torch.load(path, map_location=device, weights_only=True, mmap=mmap)
     if not isinstance(payload, dict):
         raise TypeError(f"{path} holds a {type(payload).__name__}, not an artefact dict")
     found = payload.get("config_hash")

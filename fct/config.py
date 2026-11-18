@@ -191,6 +191,70 @@ class TrainConfig(StrictModel):
     # adam runs keep the hashes they had before these fields existed.
     optimizer: Optimizer = "adam"
     beta: PosFloat = 1.0
+    # Posterior samples along each SGLD chain (`fct.samples`): the parameters of every member
+    # at epochs sample_start, sample_start + sample_int, ... <= n_epochs, each written to
+    # train/samples/sample_<epoch>.pt in float32. sample_int = 0 draws none (the default);
+    # sample_start is the burn-in and sample_int the mixing interval, in epochs. Both fields
+    # enter the hash only off their defaults (`HASH_OMITTED_AT_DEFAULT`).
+    sample_start: NonNegInt = 0
+    sample_int: NonNegInt = 0
+    # SGLD draws each member's noise from a generator of its own (`fct.train.member_noise_seed`)
+    # instead of the one global stream, so member b's chain depends on b alone and an extended
+    # ensemble equals a from-scratch one of B + K bit for bit. Sampling needs it (the samples
+    # of an extension must be a from-scratch run's); SGLD runs without it keep the global
+    # stream. Adam draws no noise, so it is refused there. Hashed only when True.
+    member_noise: bool = False
+    # The largest sample store a run may write, in bytes (samples x B x parameters x 4), checked
+    # at run start. Never hashed (`UNHASHED_TRAIN_FIELDS`): it changes no number, and raising
+    # it to extend a finished run must not make that run stale. It is a limit per setting on
+    # the final store: not the peak during an extension (the old store, the staging copy and a
+    # temporary file), nor the sum over the settings of an experiment.
+    max_sample_bytes: PosInt = 20 * 10**9
+
+    @property
+    def samples_on(self) -> bool:
+        """Whether this run writes posterior samples."""
+        return self.sample_int > 0
+
+    @model_validator(mode="after")
+    def _the_sample_schedule_is_coherent(self) -> Self:
+        if self.sample_start > 0 and not self.samples_on:
+            raise ValueError(
+                f"train.sample_start is {self.sample_start} but train.sample_int is 0, which "
+                "draws no samples; set sample_int > 0 (the epochs between samples), or leave "
+                "sample_start at 0"
+            )
+        if not self.samples_on:
+            return self
+        if self.sample_start > self.n_epochs:
+            raise ValueError(
+                f"train.sample_start is {self.sample_start}, after the last epoch "
+                f"(n_epochs={self.n_epochs}), so no sample would be drawn"
+            )
+        # Adam has no stationary law: its states along a run are an optimisation path, not
+        # draws from the posterior these samples stand for.
+        if self.optimizer != "sgld":
+            raise ValueError(
+                f'train.sample_int is {self.sample_int} but train.optimizer is "{self.optimizer}"; '
+                "posterior samples are drawn only along SGLD chains"
+            )
+        return self
+
+    @model_validator(mode="after")
+    def _member_noise_goes_with_sgld_and_sampling(self) -> Self:
+        if self.member_noise and self.optimizer != "sgld":
+            raise ValueError(
+                f'train.member_noise is true but train.optimizer is "{self.optimizer}"; only '
+                "SGLD draws noise, so there is no stream to give each member"
+            )
+        if self.samples_on and not self.member_noise:
+            raise ValueError(
+                f"train.sample_int is {self.sample_int} but train.member_noise is false; "
+                "posterior samples need each member's noise on a stream of its own, so that an "
+                "extended ensemble's samples equal a from-scratch run's: set "
+                "train.member_noise = true"
+            )
+        return self
 
     @model_validator(mode="after")
     def _the_spectrum_monitor_runs(self) -> Self:
@@ -487,7 +551,12 @@ HASH_OMITTED_AT_DEFAULT: dict[str, Any] = {
     "spatial.lambda_max": SpatialConfig().lambda_max,
     "spatial.parametrisation": SpatialConfig().parametrisation,
     "train.monitor_kind": TrainConfig().monitor_kind,
+    "train.sample_start": TrainConfig().sample_start,
+    "train.sample_int": TrainConfig().sample_int,
+    "train.member_noise": TrainConfig().member_noise,
 }
+# Train fields left out of every hash: they guard a run and never change a number of it.
+UNHASHED_TRAIN_FIELDS = ("max_sample_bytes",)
 
 
 class Config(StrictModel):
@@ -552,7 +621,8 @@ class Config(StrictModel):
         a run of the old rule was stamped with, which lacks the key). `train.optimizer` /
         `train.beta` are left out of the hash for the adam
         optimiser, `train.monitor_bins` / `train.monitor_shuffles` for the spectrum monitor (they
-        configure the MIR monitor only), and every field of `HASH_OMITTED_AT_DEFAULT` while it holds
+        configure the MIR monitor only), `UNHASHED_TRAIN_FIELDS` always, and every field of
+        `HASH_OMITTED_AT_DEFAULT` while it holds
         its default (`fct.schema.exclude_at_default`), so a config that does not set such a
         field hashes as it did before the field existed. The `spatial` section enters with
         "train" only when it is set. The meanfield section enters as
@@ -569,6 +639,7 @@ class Config(StrictModel):
         if unknown:
             raise ValueError(f"unknown config sections {sorted(unknown)}")
         omitted = exclude_at_default(self, HASH_OMITTED_AT_DEFAULT)
+        omitted.setdefault("train", {}).update(dict.fromkeys(UNHASHED_TRAIN_FIELDS, True))
         hashed = self.model_dump(include={*sections, "dtype"}, exclude=omitted)
         if "meanfield" in sections:
             hashed["meanfield"] = self.meanfield.hash_payload()

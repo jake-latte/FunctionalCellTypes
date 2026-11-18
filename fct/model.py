@@ -217,10 +217,11 @@ class EnsembleMLP(torch.nn.Module):
 
     member_axes = 1  # the leading axis of parameters and outputs indexes the members
 
-    def __init__(self, members: Sequence[MLP]):
+    def __init__(self, members: Sequence[MLP], allow_single: bool = False):
         super().__init__()
-        if len(members) < 2:
-            raise ValueError(f"an ensemble needs at least 2 members, got {len(members)}")
+        if len(members) < (1 if allow_single else 2):
+            least = 1 if allow_single else 2
+            raise ValueError(f"an ensemble needs at least {least} members, got {len(members)}")
         first = members[0]
         for b, m in enumerate(members[1:], start=1):
             for name in ("D_in", "D_out", "N", "L", "g", "phi"):
@@ -355,6 +356,7 @@ def make_net(
     whitening: Factors | None = None,
     init_std: float = 1.0,
     members: range | None = None,
+    batched: bool = False,
 ) -> Net:
     """Build the net `cfg` describes: an `MLP` for cfg.B = 1, else an `EnsembleMLP` of cfg.B
     members, member b drawn from a generator seeded with `member_seed(cfg.seed, b)`. Initial
@@ -364,6 +366,9 @@ def make_net(
     `members` (default `range(cfg.B)`) builds only those members of the ensemble, in order: an
     `MLP` if it holds one, else an `EnsembleMLP` whose member j is member `members[j]` of the
     full ensemble, bit for bit. This is how the members an extended ensemble lacks are built.
+    With `batched` a single member is also an `EnsembleMLP` (of one member), so that it runs
+    the batched forward pass its row of a larger ensemble runs, bit for bit; an `MLP`'s forward
+    pass differs from it by round-off.
 
     Weights are drawn on the CPU from local generators and then moved to `device`, so no
     global RNG (CPU or CUDA) is read or reseeded and CPU and CUDA builds agree. The
@@ -377,5 +382,5 @@ def make_net(
             f"ensemble, got {members}"
         )
     nets = [_make_member(cfg, b, D_in, D_out, dtype, whitening, init_std) for b in members]
-    net = nets[0] if len(nets) == 1 else EnsembleMLP(nets)
+    net = nets[0] if len(nets) == 1 and not batched else EnsembleMLP(nets, allow_single=batched)
     return net.to(device)

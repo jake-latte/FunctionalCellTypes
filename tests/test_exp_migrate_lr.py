@@ -281,6 +281,18 @@ def test_the_migrated_artefacts_carry_the_current_hashes(fresh_L_axis, tmp_path)
         assert meanfield_hash(cfg) != train_hash(cfg)  # the stages' hashes are distinct
 
 
+def test_the_samples_of_a_setting_are_restamped_with_its_artefacts(fresh_L_axis, tmp_path):
+    old = _old_copy(fresh_L_axis, tmp_path)
+    setting = expand(_old_exp(old))[0]
+    train_dir = old / setting.relpath / "train"
+    sample = train_dir / "samples" / "sample_000002.pt"
+    sample.parent.mkdir()
+    shutil.copy(train_dir / "final.pt", sample)  # stamped with the old hash by _make_old
+    migrate_lr(old)
+    assert read_config_hash(sample) == read_config_hash(train_dir / "final.pt")
+    assert read_config_hash(sample) == train_hash(setting_config(load_exp(old), setting))
+
+
 def test_the_cli_migrates(fresh_L_axis, tmp_path, capsys):
     old = _old_copy(fresh_L_axis, tmp_path)
     assert main(["exp", "migrate-lr", str(old)]) == 0

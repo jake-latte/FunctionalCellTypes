@@ -242,11 +242,41 @@ def test_the_extended_ensemble_loads_and_its_members_are_selectable(adam):
     assert net.B == 5 and len(history["loss"][0]) == 5
 
 
-def test_under_adam_a_block_of_one_equals_a_scratch_member_to_round_off(tmp_path):
-    """K = 1 trains as a single `MLP`, whose forward pass is not the batched one."""
+def test_under_adam_a_block_of_one_equals_a_scratch_member_bit_for_bit(tmp_path):
+    """K = 1 trains as an `EnsembleMLP` of one member, on the batched forward pass its row of
+    a larger ensemble runs."""
     _run_extended(tmp_path / "ext", B=2, by=1)
     scratch = _scratch(tmp_path / "scratch", B=3)
-    _close_state(_member(_final(tmp_path / "ext"), 2)[0], _member(scratch, 2)[0])
+    for b in range(3):
+        assert _same_state(_member(_final(tmp_path / "ext"), b)[0], _member(scratch, b)[0]), b
+
+
+def test_under_adam_a_single_network_extends_close_to_a_scratch_run_early_on(tmp_path):
+    """b0 = 1: the old run is an `MLP`, whose forward pass differs from the batched one by
+    round-off, which Adam's m / sqrt(v) can amplify over a long run; the extended ensemble is
+    guaranteed to equal a from-scratch one only to round-off over a few epochs (here 6)."""
+    _run_extended(tmp_path / "ext", B=1, by=2)
+    scratch = _scratch(tmp_path / "scratch", B=3)
+    _close_state(_final(tmp_path / "ext")["net_state_dict"], scratch["net_state_dict"])
+
+
+def test_a_staging_checkpoint_without_a_member_axis_is_refused_with_the_fix(tmp_path, monkeypatch):
+    """A block of one used to train as a single `MLP`: its staging checkpoints have no member
+    axis, which the ensemble of one it is trained as now cannot load."""
+    root = tmp_path / "exp"
+    _run(root, _exp(2, "sgld"))
+    extend_experiment(root, 1)
+    with interrupted_after_checkpoint(monkeypatch, epoch=4):
+        run_setting(load_exp(root), 0, root, **QUIET)
+    staging = staging_dir(_train_dir(root), 2, 3)
+    for path in staging.glob("ckpt_*.pt"):
+        payload = torch.load(path, weights_only=True)
+        hash_ = payload.pop("config_hash")
+        payload["net_state_dict"] = {k: v[0] for k, v in payload["net_state_dict"].items()}
+        save_artefact(path, payload, hash_)
+    with pytest.raises(ValueError, match=r"extend_2-3.*delete"):
+        run_setting(load_exp(root), 0, root, **QUIET)
+    assert staging.exists()
 
 
 def test_under_adam_the_prior_draw_through_the_penalty_extends_bit_for_bit(tmp_path):
@@ -399,7 +429,8 @@ def test_the_extension_noise_stream_is_its_own():
 
 @pytest.mark.parametrize(("b0", "K"), [(2, 1), (1, 2)], ids=["K=1", "B=1 to 3"])
 def test_under_sgld_a_single_network_on_either_side_extends(tmp_path, b0, K):
-    """A block of one trains as an `MLP`; a single network gains its member axis on append."""
+    """A block of one trains as an ensemble of one; a single network gains its member axis on
+    append."""
     old = _run_extended(tmp_path, B=b0, by=K, optimizer="sgld")
     new = _final(tmp_path)
     assert new["net_state_dict"]["U"].shape[0] == b0 + K
@@ -431,8 +462,7 @@ def test_an_interrupted_extension_resumes_from_its_staging_checkpoint(tmp_path, 
 
 
 def test_a_single_network_grows_into_an_ensemble_one_member_at_a_time(tmp_path):
-    """B = 1 has no member axis on disk; a block of K = 1 trains a single network too. Both
-    gain one on append."""
+    """B = 1 has no member axis on disk: a single network gains one on append."""
     old = _run_extended(tmp_path, B=1, by=1)
     assert old["net_state_dict"]["U"].ndim == 2
     two = _final(tmp_path)

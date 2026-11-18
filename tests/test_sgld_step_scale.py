@@ -260,6 +260,13 @@ def test_an_sgld_hash_records_the_step_rule():
     payload |= {"model_version": 2, "loss_version": 5}
     del payload["net"]["B"], payload["net"]["init"], payload["data"]["teacher"]
     del payload["train"]["monitor_kind"]
+    for field in (
+        "sample_start",
+        "sample_int",
+        "max_sample_bytes",
+        "member_noise",
+    ):  # not hashed at default
+        del payload["train"][field]
     legacy = hashlib.sha256(json.dumps(payload, sort_keys=True).encode()).hexdigest()[:12]
     assert cfg.section_hash("data", "net", "train", sgld_step_version=1) == legacy
     payload["sgld_step_version"] = SGLD_STEP_VERSION

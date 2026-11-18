@@ -165,6 +165,9 @@ def test_sgld_hash_is_canonical_json_of_the_train_section_with_optimiser_fields(
     payload["sgld_step_version"] = SGLD_STEP_VERSION
     assert payload["train"]["optimizer"] == "sgld" and payload["train"]["beta"] == 2.0
     del payload["train"]["monitor_kind"]  # the MIR monitor: the monitor kind is not hashed
+    del payload["train"]["sample_start"], payload["train"]["sample_int"]  # no samples
+    del payload["train"]["max_sample_bytes"]  # a guard: never hashed
+    del payload["train"]["member_noise"]  # the global noise stream
     expected = hashlib.sha256(json.dumps(payload, sort_keys=True).encode()).hexdigest()[:12]
     assert cfg.section_hash("train") == expected
 

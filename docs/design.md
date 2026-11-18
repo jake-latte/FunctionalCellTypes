@@ -19,7 +19,8 @@ fct/
   tasks.py         # pure generators of the linear-teacher, object-action and what-where tasks
   model.py         # MLP architecture, make_net
   train.py         # training loop with checkpoint / resume (Adam or SGLD)
-  sgld.py          # SGLD torch optimiser
+  sgld.py          # SGLD torch optimiser; MemberNoise, one noise generator per ensemble member
+  samples.py       # the store of posterior samples along SGLD chains (train/samples/): schedule, write, resume check, extension merge, disk budget, lazy SampleSet (I/O layer)
   hmc.py           # SingleSiteHMC sampler, the pure single-site density pieces, linear-algebra helpers
   importance.py    # ImportanceSampler: self-normalised IS of the single-site density from the prior
   meanfield.py     # saddle-point solver (Algorithm 1) with checkpoint / resume
@@ -69,7 +70,8 @@ CACHE_DIR/config.json                # written by `init`; the single source of h
 CACHE_DIR/data/dataset.pt            # generated task data
 CACHE_DIR/train/ckpt_<epoch:06d>.pt  # periodic checkpoint (only the latest kept)
 CACHE_DIR/train/final.pt             # final trained model (+ history)
-CACHE_DIR/train/extend_<b0>-<B>/     # members b0 .. B-1 of an ensemble being extended (own ckpt_*.pt and final.pt); deleted once appended
+CACHE_DIR/train/samples/sample_<epoch:06d>.pt  # posterior sample of every member at that epoch (float32, leading member axis); only when train.sample_int > 0
+CACHE_DIR/train/extend_<b0>-<B>/     # members b0 .. B-1 of an ensemble being extended (own ckpt_*.pt, final.pt and samples/); deleted once appended
 CACHE_DIR/meanfield/ckpt_<outer:05d>.pt, CACHE_DIR/meanfield/final.pt
 CACHE_DIR/analysis/<name>.pt         # intermediate analysis results
 CACHE_DIR/figures/<name>.png
@@ -115,9 +117,12 @@ Fields added after artefacts existed. A field added to a hashed section or to ex
 its default, the value every artefact written before the field existed implies, so those hashes and exp.json texts stay
 byte-identical and an absent field means its default; at any other value it enters, and the artefact is new. The fields
 are listed once, in two tables of dotted paths: `config.HASH_OMITTED_AT_DEFAULT` for `section_hash` (`net.B`,
-`net.init`, `data.teacher`, `spatial.lambda_max`, `spatial.parametrisation`, `train.monitor_kind`) and
+`net.init`, `data.teacher`, `spatial.lambda_max`, `spatial.parametrisation`, `train.monitor_kind`,
+`train.sample_start`, `train.sample_int`, `train.member_noise`) and
 `exp.EXP_JSON_OMITTED_AT_DEFAULT` for exp.json (`description`, `B`, `init`, `linear_teacher.teacher`,
-`spatial.parametrisation`, `monitor_kind`, `base_B`). Both go through one helper,
+`spatial.parametrisation`, `monitor_kind`, `base_B`, `sample_start`, `sample_int`, `member_noise`, `max_sample_bytes`). A field that
+guards a run without changing any of its numbers is never hashed: `config.UNHASHED_TRAIN_FIELDS`
+(`train.max_sample_bytes`, so raising the budget to extend a finished run does not make it stale). Both go through one helper,
 `schema.exclude_at_default(model, table) -> exclude`, which builds the nested pydantic `exclude` and skips a path whose
 parent is None (an unset `spatial` section). A new field of this kind is a new table entry, nothing else.
 
@@ -192,6 +197,11 @@ class TrainConfig(BaseModel):
     monitor_kind: Literal["mir", "spectrum"] = "mir"   # which monitor runs (monitor.make_monitor); hashed only as "spectrum"; "spectrum" needs monitor_int > 0
     optimizer: Literal["adam", "sgld"] = "adam"
     beta: float = 1.0                   # SGLD inverse temperature (> 0); ignored, and not hashed, for adam
+    sample_start: int = 0               # burn-in: epoch of the first posterior sample (<= n_epochs); hashed only off 0
+    sample_int: int = 0                 # mixing interval: epochs between samples; 0 draws none; > 0 needs SGLD; hashed only off 0
+    member_noise: bool = False          # SGLD only: each member's noise from its own stream; required by sample_int > 0; hashed only when True
+    max_sample_bytes: int = 20 * 10**9  # largest sample store a run may write (checked at run start); never hashed
+    # samples_on (property): sample_int > 0. sample_start > 0 with sample_int = 0 is refused (it would be ignored)
 class MeanFieldConfig(BaseModel):      # the problem: the equations being solved
     n_points: int = 100                 # solve on the first n_points training points (X=x[:n_points])
     beta: float | None = None   # None: train.beta for SGLD, 1 for Adam (meanfield.resolve_beta)
@@ -406,6 +416,7 @@ def train(cfg: Config, dataset: Dataset, net: MLP, cache_dir: Path, log=print,
     # ValueError, before anything runs, if the net's parametrisation is not the config's (whitening factors exactly when cfg.is_whitened)
     # a fresh SGLD run under "whitened" first estimates lambda_max of the loss Hessian at the initial net (largest_hessian_eigenvalue),
     #   raises (naming lr, N, lambda_max and the bound on lr, before any checkpoint) if N lr * lambda_max >= 1, and logs "SGLD step check: ..." otherwise
+    # train.sample_int > 0: logs the sample store's size and refuses one over max_sample_bytes, then writes train/samples/ (see "Posterior samples")
 def train_from_config(cfg: Config, dataset: Dataset, cache_dir: Path, log=print, monitor=None) -> tuple[MLP, History]
     # make_net_from_config(cfg, the dataset's x and y widths, resolve_device(cfg), cfg.dtype), then train(...); shared by `fct train` and the experiment
 def load_trained(cache_dir: Path, cfg: Config, device, dtype) -> tuple[Net, History]   # rebuilds the net with make_net_from_config (the config's net section and, under "whitened", its whitening factors; sizes from the saved U and V) and loads final.pt's state dict into it (history incl. monitor_* keys); raises FileNotFoundError if absent
@@ -420,13 +431,19 @@ def extension_seed(seed, b0) -> int                     # the global-RNG seed of
 def staging_dir(train_dir, b0, B) -> Path; remove_staging(train_dir, log=print, keep=None)   # train/extend_<b0>-<B>/ (half-open); delete, logging each, every staging directory but `keep`
 def with_ensemble_size(cfg, B) -> Config                # cfg with net.B = B
 def load_trained_members(cache_dir, cfg, device, dtype) -> tuple[Net, History]   # load_trained of the members final.pt holds, whatever cfg.net.B says (a pending extension's b0)
-def train_hash(cfg) -> str                              # section_hash("data", "net", "train"): the stamp of every train artefact (checkpoints, final.pt)
+def train_hash(cfg) -> str                              # section_hash("data", "net", "train"): the stamp of every train artefact (checkpoints, final.pt, samples)
+def member_noise_seed(seed, b) -> int                   # seed of member b's SGLD noise generator under member streams: first 4 bytes of sha256("fct.train.member_noise:<seed>:<b>")
+def uses_member_noise(tc) -> bool                       # SGLD with train.member_noise: each member's noise from its own generator (sgld.MemberNoise), not the global stream
+def member_parameter_count(net) -> int                  # parameters of one member (of the whole net for an MLP)
+def load_samples(cache_dir, cfg=None, members=None) -> SampleSet   # lazy reader of train/samples/ under cfg (default config.json); see "Posterior samples"
+def sample_net(cfg, sample, member=None, device=None, dtype=None) -> Net   # the EnsembleMLP of one sample epoch, or member's MLP, in the config's dtype; feeds large_data.observables
 SHARED_HISTORY_KEYS = ("epoch", "monitor_epoch")         # the history keys without a member axis
 ```
 
 Ensembles (`net.B > 1`). One run trains B copies of the network that share the dataset and differ in their initial
 weights (`member_seed`; member 0 is exactly the single network of the same `net.seed`, and member b does not depend on
-B) and their SGLD noise (iid per element from the one global stream, so members' noises are independent). The loss is
+B) and their SGLD noise (iid per element from the one global stream, so members' noises are independent; a run that
+sets `train.member_noise` gives each member a stream of its own instead, see "Posterior samples"). The loss is
 the sum of the members' losses, the spatial prior applied per member (`spatial_weight_penalty` returns (B,)), so the
 gradient of member b is exactly that of its own loss; Adam's moments are elementwise and `SGLD(member_axis=True)`
 updates elementwise, so members do not interact: an ensemble equals its members trained separately, to round-off
@@ -445,15 +462,15 @@ commands, `report.load_setting_result`, `exp_view.load_setting_data` and `lrtune
 mean-field `solve` raises for an ensemble, and the experiment's solve stage raises `ExpError` for an ensemble setting
 before writing anything, trained or not (its solve status stays "missing").
 
-Growing an ensemble. The members of an ensemble are its posterior samples (one network per member: a single SGLD
-chain is not trusted to give several independent ones), so an experiment that is done can be given more members
+Growing an ensemble. The members of an ensemble are its SGLD chains (each also yields several posterior samples when
+`train.sample_int > 0`, see "Posterior samples"), so an experiment that is done can be given more members
 without retraining the ones it has: `fct exp extend ROOT --by K` (`exp.extend_experiment`) rewrites exp.json with
 `B + K`, and `exp run` (or the SLURM array, unchanged) then calls `extend_trained` for every setting whose final.pt
 holds b0 < B members, adding K = B - b0. The contract:
 
 - Members b0 .. B-1 are built by `make_net_from_config(cfg, ..., members=range(b0, B))`, so their initial weights are
   those of a from-scratch run of B (`member_seed` does not depend on B), and train as an ensemble of their own (an
-  `MLP` for K = 1) with `train`'s machinery in `train/extend_<b0>-<B>/`, under the staging config (`net.B = K`,
+  `EnsembleMLP`, also for K = 1) with `train`'s machinery in `train/extend_<b0>-<B>/`, under the staging config (`net.B = K`,
   `train.seed = extension_seed(train.seed, b0)`) whose hash stamps the staging checkpoints: an interrupted extension
   resumes from them exactly, RNG state included. The monitor (`make_monitor`, of `train.monitor_kind`: MIR or
   spectrum) is built from the setting's config, so it sees each new member exactly as a from-scratch run would.
@@ -466,12 +483,21 @@ holds b0 < B members, adding K = B - b0. The contract:
   `train/ckpt_*.pt` (stamped with the b0 hash; nothing resumes from them; `remove_stale_checkpoints` deletes every
   checkpoint whose hash is not final.pt's) and the staging directory are deleted, each removal logged; a crash in
   between leaves a done setting, whose leftover stale checkpoints and staging directory the next `run_setting`
-  removes (logged). A single network (b0 = 1) and a block of one (K = 1) gain their member axis on append.
+  removes (logged). A single network (b0 = 1) gains its member axis on append. A staging checkpoint without a member axis (a
+  block of one written when K = 1 trained as an `MLP`) is refused with the fix: delete `extend_<b0>-<B>/` and rerun.
 - Equality with a from-scratch run of B. Under Adam (no noise) the new members equal members b0 .. B-1 of a
-  from-scratch run bit for bit, history and monitor records included (`tests/test_ensemble_extend.py`), for K >= 2; a
-  block of one trains as an `MLP`, whose forward pass equals the batched one to round-off. Under SGLD the noise is ONE
-  global stream over the whole ensemble (the default; the per-member streams of `tests/test_ensemble.py` exist only as
-  an injected `noise` in tests), so a from-scratch run of B gives member b a slice of draws of shape (B, ...) that no
+  from-scratch run bit for bit, history and monitor records included (`tests/test_ensemble_extend.py`), whenever the
+  old run is an ensemble (b0 >= 2), for any K >= 1: a block of one is trained as an `EnsembleMLP` of one member
+  (`make_net(batched=True)`), whose batched forward pass is its row of a larger ensemble's bit for bit. This is
+  verified on the CPU; on a GPU cuBLAS may choose different kernels by batch count. When b0 = 1
+  the old run is an `MLP`, whose forward pass differs from the batched one by round-off, and (a B = 1 run is not
+  given a member axis) the extended ensemble is only as close as that is propagated: under SGLD it equals the
+  from-scratch one to round-off (~1e-15 in float64 over 2000 epochs; a float32 store may differ in the last bit);
+  under Adam it starts at round-off but m / sqrt(v) amplifies it (1e-3 relative after 2000 epochs in a measured
+  case), so there it does NOT equal a from-scratch run. The same holds under SGLD
+  with member noise streams (`train.member_noise`; `tests/test_sgld_samples.py`), whose staging run keeps
+  `train.seed`. Otherwise under SGLD the noise is ONE
+  global stream over the whole ensemble, so a from-scratch run of B gives member b a slice of draws of shape (B, ...) that no
   run of fewer members can reproduce. The staging run therefore draws from a stream of its own (`extension_seed`;
   reseeding with `train.seed` would hand the new members the old members' noise rearranged, and with K = b0 their first
   noise exactly, which a test checks): the new members start from the same weights as the from-scratch ones
@@ -506,6 +532,57 @@ holds b0 < B members, adding K = B - b0. The contract:
   match a larger B (run them first). Settings not yet trained simply train B + K members from scratch.
 - Not covered: the solve stage refuses ensembles anyway, so a B = 1 setting's mean-field solve is stale once it is
   extended (the net section, with B, is in the solve hash).
+
+Posterior samples (`train.sample_int > 0`, `fct/samples.py`). Each SGLD chain (ensemble member) yields several
+posterior samples: the parameters of every member at the epochs `samples.sample_epochs(train)` = sample_start,
+sample_start + sample_int, ... <= n_epochs (the state at the start of epoch e, after e steps; e = n_epochs is the
+final state), each written to `train/samples/sample_<epoch:06d>.pt`. The contract:
+
+- A file holds `{"epoch", "net_state_dict"}` with every parameter in float32 on the CPU (whatever the training dtype)
+  and a leading member axis (of 1 for a single network), stamped with `train_hash` like every train artefact, so a
+  stale sample raises `StaleCacheError` when loaded. It is written after the epoch's checkpoint and before its monitor
+  call and step (the sample of n_epochs after the last step, before final.pt).
+- Config. `sample_int = 0` (default) draws none and writes no `samples/` directory; `sample_start > 0` with
+  `sample_int = 0`, `sample_start > n_epochs`, and samples under Adam are refused at load (Adam's states are an
+  optimisation path, not draws from a stationary law). Sample epochs need not be multiples of `save_int` or
+  `log_int`: a resumed run restarts at its checkpoint epoch c and rewrites every sample at an epoch >= c, bit for bit
+  (the run from c is deterministic given the checkpointed RNG states), so any schedule resumes exactly.
+- Member noise streams (`train.member_noise`, an explicit switch, not implied by sampling).
+  With `member_noise = true` under SGLD, member b's noise comes from a generator of its own seeded by
+  `member_noise_seed(train.seed, b)` (a 32-bit seed: the first 4 bytes of a sha256, the whole of what a CPU
+  `torch.Generator` keeps; `member_noise_seeds` refuses a run whose members' seeds coincide, naming them, at
+  ~B^2/2^33 odds; `sgld.MemberNoise`; the generators' states are checkpointed in `rng_state["member_noise"]`), not from
+  the global stream. Member b's chain then depends on b alone, so an extended ensemble equals a from-scratch one bit
+  for bit, with or without samples (for b0 >= 2 and any K >= 1, on the CPU; for b0 = 1, a single
+  network being an `MLP` whose forward pass is not the batched one, to round-off: float64 ~1e-15, float32 stores may
+  differ in the last bit). With `member_noise = false` (the default) SGLD keeps
+  the global stream, bit for bit with the pinned `train_sgld.pt`, and an extension's new members draw from
+  `extension_seed`: new samples of the same law, not bit for bit. Sampling (`sample_int > 0`) requires the switch
+  (refused at load, the message says to set `member_noise = true`); the switch under Adam is refused (Adam draws no
+  noise). It is hashed only when true, so no existing cache changes meaning. A checkpoint written under one value is
+  refused under the other (the hash differs; `_restore_member_noise` also refuses a payload of the other noise rule).
+  Switching it on changes the realisation of the chains (the law is the same).
+- Resume. `samples.check_store` at the start of every run (fresh or resumed at epoch `start`): a file at an epoch off
+  the schedule is refused (ValueError naming it), and every scheduled sample before `start` must exist
+  (FileNotFoundError) with the run's hash (StaleCacheError): the run will not pass that epoch again. Files from
+  `start` on are rewritten.
+- Extension. The staging run (`train/extend_<b0>-<B>/`, its `train.seed` the run's under member streams) writes its own
+  samples; after it finishes, `samples.merge_sample` concatenates each epoch's staged members after the old ones and
+  stamps the file with the B-member hash, before final.pt is replaced. A file already carrying the new hash with B
+  members is left alone, so an extension interrupted mid-merge finishes the merge when run again.
+- Disk budget. Before training, `samples.check_budget` logs n_samples x B x parameters per member x 4 bytes and raises
+  ValueError (with that number) above `train.max_sample_bytes` (default 20 GB, never hashed); an extension checks the
+  grown B before training its staging run. The budget is per setting and covers the final store: not the peak during
+  an extension (old store + staging copy + a temporary file) nor the sum over an experiment's settings. exp reconciles
+  config.json to the current budget when it changes (the field is not part of the "differs" test).
+  Per-member noise streams cost ~2x the time per step at B ~ 1000 on a GPU.
+- Readers. `train.load_samples(cache_dir, cfg=None, members=None) -> samples.SampleSet` (cfg defaults to config.json)
+  lists the epochs (`.epochs`, `len`) reading only each file's hash (a mixed store fails at open); indexing or
+  iterating loads one file per sample, a `Sample(epoch, members, params)` with params of leading axis `members`,
+  checked against the hash; a slice gives the `SampleSet` of those epochs; `members=` reads through a memory map. A finished run
+  (final.pt present) must have every sample, a running one a gap-free prefix of the schedule (ValueError naming the
+  missing file). `train.sample_net(cfg, sample, member=None)` builds the `EnsembleMLP` of that epoch (an `MLP` for one
+  member, or `member`'s) through `make_net_from_config` in the config's dtype, which `large_data.observables` takes.
 
 Cost: an ensemble is one batched run, measured in `docs/issues/ensemble-training.md` (`jobs/bench_ensemble.py`). It is
 faster than B singles on the GPU and at the phase-transition preset's sizes on the CPU, but SLOWER than a loop of B

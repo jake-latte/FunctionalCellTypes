@@ -76,3 +76,49 @@ class SGLD(torch.optim.Optimizer):
             raise ValueError("SGLD.step found no parameter with a gradient")
         self.last_msd = sq_disp / n_params
         return loss
+
+
+class MemberNoise:
+    """SGLD noise with one generator per member: member j's slice of every parameter is drawn
+    from `generators[j]`, so a member's noise does not depend on which, or how many, other
+    members train beside it. With `member_axis` False (a single network) there must be exactly
+    one generator, and the whole parameter is its draw. Each generator lives on the device the
+    parameters are on (`torch.Generator(device=...)`); `state` / `load_state` save and restore
+    them, as the checkpoint saves the global RNG."""
+
+    def __init__(self, generators: list[torch.Generator], member_axis: bool) -> None:
+        if not generators:
+            raise ValueError("MemberNoise needs at least one generator")
+        if not member_axis and len(generators) != 1:
+            raise ValueError(f"a single network takes one noise generator, got {len(generators)}")
+        self.generators = generators
+        self.member_axis = member_axis
+
+    def __call__(self, p: Tensor) -> Tensor:
+        if not self.member_axis:
+            return torch.randn(
+                p.shape, generator=self.generators[0], device=p.device, dtype=p.dtype
+            )
+        if p.shape[0] != len(self.generators):
+            raise ValueError(
+                f"a parameter has {p.shape[0]} members but there are {len(self.generators)} "
+                "noise generators"
+            )
+        shape = p.shape[1:]
+        return torch.stack(
+            [
+                torch.randn(shape, generator=g, device=p.device, dtype=p.dtype)
+                for g in self.generators
+            ]
+        )
+
+    def state(self) -> list[Tensor]:
+        return [g.get_state() for g in self.generators]
+
+    def load_state(self, states: list[Tensor]) -> None:
+        if len(states) != len(self.generators):
+            raise ValueError(
+                f"{len(states)} saved noise generator states for {len(self.generators)} members"
+            )
+        for g, s in zip(self.generators, states, strict=True):
+            g.set_state(s.cpu())  # set_state takes a CPU ByteTensor, whatever the device

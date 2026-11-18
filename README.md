@@ -125,6 +125,8 @@ uv run python -m fct exp migrate-lr ROOT                # an SGLD folder from be
 Under SGLD `train.lr` is intensive: the step is `N * lr` (N = `net.N`); Adam steps by `lr`.
 An SGLD exp.json written before this (one without `sgld_step_version`) is refused until
 `exp migrate-lr` converts it, keeping every step (see docs/design.md).
+With `sample_int > 0` (and the burn-in `sample_start`) each SGLD chain also writes posterior samples to
+`train/samples/`, read lazily by `fct.train.load_samples` (see "Posterior samples" in docs/design.md).
 
 A folder that holds a legacy `sweep.json` (with a `grid` key and `grid_hash` in
 every `setting.json`) is converted once, in place, by `uv run python -m fct exp migrate ROOT`: it renames those names,

@@ -1,8 +1,10 @@
 """Full-batch training of the MLP with periodic checkpoints and resume.
 
-Layout under `cache_dir/train/`: `ckpt_<epoch>.pt` (only the latest kept) and `final.pt`.
-Both share one payload shape; resuming and `load_trained` read them through the same
-validating loader (`_load_payload`) and write the net with `load_state_dict`. The state dict
+Layout under `cache_dir/train/`: `ckpt_<epoch>.pt` (only the latest kept), `final.pt` and,
+for a run that draws posterior samples (`train.sample_int > 0`), `samples/sample_<epoch>.pt`
+(`fct.samples`). The checkpoints and final.pt share one payload shape; resuming and
+`load_trained` read them through the same validating loader (`_load_payload`) and write the
+net with `load_state_dict`. The state dict
 holds the trained parameters under the same names in both parametrisations of the spatial
 prior: the weights under "penalty", xi under "whitened" (`make_net_from_config` rebuilds the
 whitening factors from the config, as `make_weight_penalty` rebuilds the penalty matrices).
@@ -11,10 +13,11 @@ whitening factors from the config, as `make_weight_penalty` rebuilds the penalty
 import hashlib
 import pickle
 import shutil
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Iterable, Sequence
 from dataclasses import dataclass
 from functools import partial
 from pathlib import Path
+from typing import NamedTuple
 
 import torch
 from torch import Tensor
@@ -29,10 +32,31 @@ from fct.cache import (
     save_artefact,
     write_checkpoint,
 )
-from fct.config import Config, TrainConfig, law_beta, resolve_device, resolve_dtype, sgld_step
+from fct.config import (
+    Config,
+    TrainConfig,
+    law_beta,
+    load_config,
+    resolve_device,
+    resolve_dtype,
+    sgld_step,
+)
 from fct.data import Dataset
 from fct.model import MLP, EnsembleMLP, Net, make_net
-from fct.sgld import SGLD
+from fct.samples import (
+    ExtensionHashes,
+    Sample,
+    SampleSet,
+    check_budget,
+    check_store,
+    merge_sample,
+    open_samples,
+    sample_epochs,
+    sample_state,
+    samples_dir,
+    write_sample,
+)
+from fct.sgld import SGLD, MemberNoise
 from fct.spatial import (
     build_spaces,
     floored_whitening_factors,
@@ -69,10 +93,12 @@ def make_net_from_config(
     device: torch.device,
     dtype: torch.dtype,
     members: range | None = None,
+    batched: bool = False,
 ) -> Net:
     """The net `cfg` describes for `D_in` inputs and `D_out` outputs. The one place a config
     turns into a net, for training and for loading alike. `members` builds only those members
-    of the ensemble (`fct.model.make_net`), each exactly as in the whole one.
+    of the ensemble (`fct.model.make_net`), each exactly as in the whole one; with `batched`
+    one member is an `EnsembleMLP` of one (the extension's staging run of a single new member).
 
     Every path starts from the same standard-normal draw z of `make_net(cfg.net)`. Under
     `net.init = "standard"` the parameters are z (the only start before `net.init` existed).
@@ -85,7 +111,9 @@ def make_net_from_config(
     prior = cfg.net.init == "prior"
     init_std = cfg.train.weight_lambda**-0.5 if prior else 1.0  # > 0: `Config` checks it
     if cfg.spatial is None or not prior:
-        return make_net(cfg.net, D_in, D_out, device, dtype, init_std=init_std, members=members)
+        return make_net(
+            cfg.net, D_in, D_out, device, dtype, init_std=init_std, members=members, batched=batched
+        )
     spaces = build_spaces(cfg.spatial, m=D_in, N=cfg.net.N, L=cfg.net.L, n_out=D_out)
     if cfg.is_whitened:
         factors = whitening_factors(spaces)
@@ -98,8 +126,11 @@ def make_net_from_config(
             whitening=factors,
             init_std=init_std,
             members=members,
+            batched=batched,
         )
-    net = make_net(cfg.net, D_in, D_out, device, dtype, init_std=init_std, members=members)
+    net = make_net(
+        cfg.net, D_in, D_out, device, dtype, init_std=init_std, members=members, batched=batched
+    )
     return _correlate(net, floored_whitening_factors(spaces))
 
 
@@ -414,11 +445,33 @@ def make_weight_penalty(cfg: Config, net: Net) -> WeightPenalty:
     return partial(spatial_weight_penalty, factors=factors)
 
 
-def _rng_state(device: torch.device) -> dict[str, Tensor]:
-    state = {"cpu": torch.get_rng_state()}
+def _rng_state(device: torch.device, optim: torch.optim.Optimizer) -> dict:
+    """The global RNG states, and the members' noise generators for an SGLD run with member
+    streams (`member_noise`)."""
+    state: dict = {"cpu": torch.get_rng_state()}
     if device.type == "cuda":
         state["cuda"] = torch.cuda.get_rng_state(device)
+    noise = _member_noise_of(optim)
+    if noise is not None:
+        state["member_noise"] = noise.state()
     return state
+
+
+def _member_noise_of(optim: torch.optim.Optimizer) -> MemberNoise | None:
+    noise = getattr(optim, "noise", None)
+    return noise if isinstance(noise, MemberNoise) else None
+
+
+def _restore_member_noise(state: dict, optim: torch.optim.Optimizer) -> None:
+    """Restore the members' noise generators; ValueError if the checkpoint has them and the
+    run does not, or the other way round (another noise rule than the one it was written by)."""
+    noise = _member_noise_of(optim)
+    if (noise is None) != ("member_noise" not in state):
+        saved = "has" if "member_noise" in state else "has no"
+        run = "does not draw from them" if noise is None else "draws from them"
+        raise ValueError(f"the checkpoint {saved} member noise streams but the run {run}")
+    if noise is not None:
+        noise.load_state(state["member_noise"])
 
 
 def _restore_rng(state: dict[str, Tensor], device: torch.device) -> str | None:
@@ -451,7 +504,7 @@ def _payload(net: Net, optim: torch.optim.Optimizer, history: History, epoch: in
         "net_state_dict": dict(net.state_dict()),  # plain dict: the cache rejects OrderedDict
         "optim_state_dict": _optim_to_saveable(optim.state_dict()),
         "history": history,
-        "rng_state": _rng_state(net.device),
+        "rng_state": _rng_state(net.device, optim),
     }
 
 
@@ -483,6 +536,7 @@ def _restore(
     optim.load_state_dict(_optim_from_saved(payload["optim_state_dict"]))
     try:
         note = _restore_rng(payload["rng_state"], net.device)
+        _restore_member_noise(payload["rng_state"], optim)
     except ValueError as err:
         raise ValueError(f"{path}: {err}") from err
     return payload["epoch"], payload["history"], note
@@ -520,14 +574,64 @@ def _record(history: History, epoch: int, parts: dict[str, float | list[float]])
         history[key].append(value)
 
 
-def _make_optimiser(net: Net, tc: TrainConfig) -> torch.optim.Optimizer:
+def member_noise_seed(seed: int, b: int) -> int:
+    """Seed of member b's SGLD noise generator in a run with member streams
+    (`uses_member_noise`): the first 4 bytes (little-endian) of
+    sha256("fct.train.member_noise:<seed>:<b>"), with `seed` the run's `train.seed`. It depends
+    on b alone, not on B or on which members train together, which is what lets an extension's
+    staging run reproduce a from-scratch ensemble's members. A CPU `torch.Generator` keeps only
+    the low 32 bits of its seed, so the seed space is 2^32 values, and two members of one run
+    may draw by chance the same one (about B^2 / 2^33 for B members: 1e-4 at B = 1000);
+    `member_noise_seeds` refuses such a run."""
+    if b < 0:
+        raise ValueError(f"member index must be >= 0, got {b}")
+    digest = hashlib.sha256(f"fct.train.member_noise:{seed}:{b}".encode()).digest()
+    return int.from_bytes(digest[:4], "little")
+
+
+def member_noise_seeds(seed: int, members: Iterable[int]) -> list[int]:
+    """The noise seeds of `members` (`member_noise_seed`); ValueError naming the first two
+    members that would draw the same noise."""
+    members = list(members)
+    seeds = [member_noise_seed(seed, b) for b in members]
+    first: dict[int, int] = {}
+    for b, noise_seed in zip(members, seeds, strict=True):
+        if noise_seed in first:
+            raise ValueError(
+                f"members {first[noise_seed]} and {b} of the run with train.seed = {seed} get "
+                f"the same noise seed ({noise_seed}) and would draw the same noise; change "
+                "train.seed"
+            )
+        first[noise_seed] = b
+    return seeds
+
+
+def uses_member_noise(tc: TrainConfig) -> bool:
+    """Whether SGLD draws each member's noise from a generator of its own (`member_noise_seed`)
+    rather than from the global RNG (`train.member_noise`). Member b's chain then does not
+    depend on the other members, so an extension reproduces a from-scratch run of B + K bit for
+    bit; the global stream would hand the new members other noise. Per-member streams cost
+    about twice the time per step at B ~ 1000 on a GPU (one draw per member rather than one per
+    parameter tensor)."""
+    return tc.optimizer == "sgld" and tc.member_noise
+
+
+def _make_optimiser(net: Net, tc: TrainConfig, members: range) -> torch.optim.Optimizer:
     """SGLD at step N lr (`sgld_step`), or Adam at lr. N enters here, not in `SGLD`, so the
     optimiser's `lr` (and the `lr` its saved state holds) is the step it takes, which keeps
-    `SGLD.last_msd / (2 lr)` the effective temperature."""
+    `SGLD.last_msd / (2 lr)` the effective temperature. `members` are the ensemble indices of
+    the net's members, which seed their noise streams under `uses_member_noise`."""
     if tc.optimizer == "sgld":
         member_axis = net.member_axes == 1
         step = sgld_step(tc, net.N)
-        return SGLD(net.parameters(), lr=step, beta=tc.beta, member_axis=member_axis)
+        if not uses_member_noise(tc):  # the global stream, SGLD's default noise
+            return SGLD(net.parameters(), lr=step, beta=tc.beta, member_axis=member_axis)
+        generators = [
+            torch.Generator(device=net.device).manual_seed(noise_seed)
+            for noise_seed in member_noise_seeds(tc.seed, members)
+        ]
+        noise = MemberNoise(generators, member_axis)
+        return SGLD(net.parameters(), lr=step, beta=tc.beta, member_axis=member_axis, noise=noise)
     # Adam's moments are elementwise, so the members of an ensemble do not interact.
     return torch.optim.Adam(net.parameters(), lr=tc.lr)
 
@@ -654,6 +758,15 @@ def train(
     a list over members, and the monitor runs on each member (`net.member(b)`), so each
     `monitor_<key>` entry is a list over members of what the monitor returned. `epoch` and
     `monitor_epoch` have no member axis. `select_member` extracts one member's history.
+
+    A run with `train.sample_int > 0` also writes the posterior sample of every epoch of
+    `fct.samples.sample_epochs` to train/samples/ (after that epoch's checkpoint, before its
+    monitor call and step; the sample of n_epochs after the last step; sampling needs
+    `train.member_noise`). With `train.member_noise` SGLD draws each member's noise from its own
+    stream (`uses_member_noise`). Before training it logs the
+    size the store will reach and refuses one over `train.max_sample_bytes`. A resumed run
+    rewrites the samples from its checkpoint on, bit for bit, and checks that those before it
+    are there and carry the run's hash (`fct.samples.check_store`).
     """
     return _train_in(cfg, dataset, net, cache_paths(cache_dir).train, log, monitor)
 
@@ -665,9 +778,14 @@ def _train_in(
     train_dir: Path,
     log: Callable[[str], None],
     monitor: Monitor | None,
+    members: range | None = None,
+    check_samples: bool = True,
 ) -> tuple[Net, History]:
-    """`train` with its checkpoints and final.pt in `train_dir`: CACHE_DIR/train for a run,
-    a staging directory for the members an extension adds (`extend_trained`)."""
+    """`train` with its checkpoints, final.pt and samples in `train_dir`: CACHE_DIR/train for a
+    run, a staging directory for the members an extension adds (`extend_trained`). `members`
+    (default all of cfg.net.B) are the ensemble indices of the net's members, which seed their
+    noise streams; `check_samples` False skips the sample-store checks (budget, distinct noise
+    seeds), which an extension makes for the whole grown ensemble instead."""
     _check_net_matches_config(net, cfg)
     _check_monitor_matches_config(cfg, monitor)
     tc = cfg.train
@@ -679,12 +797,15 @@ def _train_in(
         net.load_state_dict(payload["net_state_dict"])
         return net, payload["history"]
 
-    optim = _make_optimiser(net, tc)
+    schedule = sample_epochs(tc)
+    if check_samples:
+        _check_sample_setup(tc, cfg.net.B, member_parameter_count(net), log)
+    optim = _make_optimiser(net, tc, range(cfg.net.B) if members is None else members)
     weight_penalty = make_weight_penalty(cfg, net)
     ckpt = latest_checkpoint(train_dir)
     if ckpt is None:
-        # Adam draws nothing from the global RNG; SGLD draws its step noise from it, which is
-        # why the RNG state is checkpointed.
+        # Adam draws nothing from the global RNG; SGLD draws its step noise from it (or from
+        # the member streams), which is why the RNG state is checkpointed.
         torch.manual_seed(tc.seed)
         start, history = 0, _new_history(monitor is not None, tc.optimizer)
         if tc.optimizer == "sgld" and cfg.is_whitened:
@@ -694,12 +815,17 @@ def _train_in(
         start, history, note = _restore(ckpt, cfg, net, optim)
         log(f"resumed from {ckpt} at epoch {start}" + (f" ({note})" if note else ""))
 
+    store, due = samples_dir(train_dir), set(schedule)
+    if schedule:
+        check_store(store, schedule, start, config_hash)
+
     for epoch in range(start, tc.n_epochs):
         if epoch > start and epoch % tc.save_int == 0:
             # `epoch > start` avoids rewriting the checkpoint we have just loaded.
             write_checkpoint(
                 train_dir, "ckpt_", epoch, _payload(net, optim, history, epoch), config_hash
             )
+        _write_sample_if_due(epoch, due, net, store, config_hash)
         if monitor is not None and _monitor_due(epoch, tc):
             _record_monitor(history, epoch, _call_monitor(monitor, net))
         parts = _step(net, optim, dataset, tc, weight_penalty)
@@ -708,10 +834,36 @@ def _train_in(
             _record(history, epoch, values)
             log(_log_line(epoch, tc.n_epochs, values))
 
+    _write_sample_if_due(tc.n_epochs, due, net, store, config_hash)
     if monitor is not None:
         _record_monitor(history, tc.n_epochs, _call_monitor(monitor, net))
     save_artefact(final, _payload(net, optim, history, tc.n_epochs), config_hash)
     return net, history
+
+
+def _check_sample_setup(tc: TrainConfig, B: int, n_params: int, log: Callable[[str], None]) -> None:
+    """Before a run: if it draws samples, log the size of the store of B members and refuse one
+    over `tc.max_sample_bytes`; if it uses member noise, refuse seeds that coincide. The budget
+    covers the final store of this one setting: not the peak while an extension holds the old
+    store, its staging copy and a temporary file, nor the other settings of an experiment."""
+    if tc.samples_on:
+        check_budget(len(sample_epochs(tc)), B, n_params, tc.max_sample_bytes, log)
+    if uses_member_noise(tc):
+        member_noise_seeds(tc.seed, range(B))
+
+
+def _write_sample_if_due(
+    epoch: int, due: set[int], net: Net, store: Path, config_hash: str
+) -> None:
+    """Write the sample of `epoch` (the net as it is now) if `epoch` is one of `due`."""
+    if epoch in due:
+        state = sample_state(dict(net.state_dict()), member_axis=net.member_axes == 1)
+        write_sample(store, epoch, state, config_hash)
+
+
+def member_parameter_count(net: Net) -> int:
+    """The parameters of one member (of the whole net for a single network)."""
+    return sum(p[0].numel() if net.member_axes else p.numel() for p in net.parameters())
 
 
 def train_from_config(
@@ -729,12 +881,14 @@ def train_from_config(
     return train(cfg, dataset, _net_for(cfg, dataset), cache_dir, log=log, monitor=monitor)
 
 
-def _net_for(cfg: Config, dataset: Dataset, members: range | None = None) -> Net:
+def _net_for(
+    cfg: Config, dataset: Dataset, members: range | None = None, batched: bool = False
+) -> Net:
     """The untrained net `cfg` describes (or those `members` of it) for `dataset`'s input and
-    output widths, on the config's device and dtype."""
+    output widths, on the config's device and dtype (`batched`: see `make_net_from_config`)."""
     D_in, D_out = dataset.x.shape[1], dataset.y.shape[1]
     device, dtype = resolve_device(cfg), resolve_dtype(cfg.dtype)
-    return make_net_from_config(cfg, D_in, D_out, device, dtype, members=members)
+    return make_net_from_config(cfg, D_in, D_out, device, dtype, members=members, batched=batched)
 
 
 def _net_from_payload(payload: dict, cfg: Config, device: torch.device, dtype: torch.dtype) -> Net:
@@ -851,6 +1005,60 @@ def load_latest_checkpoint(
     return net, payload["history"], payload["epoch"]
 
 
+# ---------------------------------------------------------------------------- posterior samples
+def load_samples(
+    cache_dir: Path, cfg: Config | None = None, members: Sequence[int] | None = None
+) -> SampleSet:
+    """The posterior samples of the run in `cache_dir` (CACHE_DIR/train/samples/), lazily:
+    a `fct.samples.SampleSet` that lists the sample epochs and loads one file per sample as it
+    is indexed or iterated, each a `Sample` whose params have a leading axis over `members`
+    (default all), in float32. `cfg` (default CACHE_DIR/config.json) gives the schedule and the
+    hash every file must carry (StaleCacheError on loading one that does not). A finished run
+    (train/final.pt present) must have every sample, a running one the first ones without a
+    gap; ValueError naming the missing file otherwise, or for a config that draws no
+    samples. `sample_net` turns a sample into a net."""
+    paths = cache_paths(cache_dir)
+    cfg = load_config(paths.config) if cfg is None else cfg
+    schedule = sample_epochs(cfg.train)
+    if not schedule:
+        raise ValueError(f"the config of {cache_dir} draws no samples (train.sample_int is 0)")
+    complete = (paths.train / "final.pt").exists()
+    pending = any(p.is_dir() for p in paths.train.glob(f"{STAGING_PREFIX}*"))
+    return open_samples(
+        samples_dir(paths.train), schedule, train_hash(cfg), complete, members, pending
+    )
+
+
+def sample_net(
+    cfg: Config,
+    sample: Sample,
+    member: int | None = None,
+    device: torch.device | None = None,
+    dtype: torch.dtype | None = None,
+) -> Net:
+    """The net of one sample epoch: an `EnsembleMLP` of the sample's members (an `MLP` if it
+    holds one), or with `member` (an index in the ensemble, among `sample.members`) that
+    member's `MLP`. Built by `make_net_from_config`, which gives a whitened net its factors, on
+    the config's device and in its dtype unless given (the float32 parameters are cast to it).
+    The net (or its state dict and the net as a template) is what `fct.large_data.observables`
+    takes."""
+    device = resolve_device(cfg) if device is None else device
+    dtype = resolve_dtype(cfg.dtype) if dtype is None else dtype
+    state = sample.params
+    if member is not None:
+        if member not in sample.members:
+            raise ValueError(f"member {member} is not in the sample, which holds {sample.members}")
+        j = sample.members.index(member)
+        state = {name: t[j : j + 1] for name, t in state.items()}
+    n = next(iter(state.values())).shape[0]
+    if n == 1:  # a single network has no member axis
+        state = {name: t[0] for name, t in state.items()}
+    net_cfg = with_ensemble_size(cfg, n)
+    net = make_net_from_config(net_cfg, state["U"].shape[-1], state["V"].shape[-1], device, dtype)
+    net.load_state_dict(state)
+    return net
+
+
 # ---------------------------------------------------------------------------- extending an ensemble
 # An ensemble in final.pt grows from b0 members to B = b0 + K without retraining its members:
 # the K members it lacks train as an ensemble of their own in a staging directory beside
@@ -911,9 +1119,15 @@ def with_ensemble_size(cfg: Config, B: int) -> Config:
 
 def _staging_config(cfg: Config, b0: int) -> Config:
     """The config members b0 .. cfg.net.B-1 train under in staging: an ensemble of K =
-    cfg.net.B - b0, with the extension's noise seed. Its hash stamps the staging checkpoints."""
+    cfg.net.B - b0, with the extension's noise seed for the global stream. Its hash stamps the
+    staging checkpoints and samples. Under member streams (`uses_member_noise`) the seed stays
+    the run's: each member's stream is seeded by its index in the whole ensemble, so the new
+    members draw what they would in a from-scratch run and replay nobody's noise."""
+    staging = with_ensemble_size(cfg, cfg.net.B - b0)
+    if uses_member_noise(cfg.train):
+        return staging
     train_cfg = cfg.train.model_copy(update={"seed": extension_seed(cfg.train.seed, b0)})
-    return with_ensemble_size(cfg, cfg.net.B - b0).model_copy(update={"train": train_cfg})
+    return staging.model_copy(update={"train": train_cfg})
 
 
 def trained_member_count(path: Path) -> int:
@@ -940,26 +1154,38 @@ def load_trained_members(
     return load_trained(cache_dir, with_ensemble_size(cfg, b0), device, dtype)
 
 
-def _members_of(state: dict) -> int:
+class _Block(NamedTuple):
+    """The members one payload holds: how many, and whether its tensors carry a member axis (a
+    single network's do not; an ensemble's do, even of one member)."""
+
+    members: int
+    axis: bool
+
+
+def _block_of(state: dict) -> _Block:
     U = state["U"]
-    return 1 if U.ndim == 2 else U.shape[0]
+    return _Block(1, False) if U.ndim == 2 else _Block(U.shape[0], True)
 
 
-def _with_member_axis(t: Tensor, members: int) -> Tensor:
+def _members_of(state: dict) -> int:
+    return _block_of(state).members
+
+
+def _with_member_axis(t: Tensor, block: _Block) -> Tensor:
     """A per-member tensor with its member axis: a single network's gains one of length 1."""
-    return t.unsqueeze(0) if members == 1 else t
+    return t if block.axis else t.unsqueeze(0)
 
 
-def _member_entries(entry, members: int) -> list:
+def _member_entries(entry, block: _Block) -> list:
     """A per-member history entry as a list over members (a single network's is one value)."""
-    if members == 1:
+    if not block.axis:
         return [entry]
-    if len(entry) != members:
-        raise ValueError(f"a history entry has {len(entry)} members, the net {members}")
+    if len(entry) != block.members:
+        raise ValueError(f"a history entry has {len(entry)} members, the net {block.members}")
     return list(entry)
 
 
-def _append_state(old: dict, new: dict, b0: int, K: int) -> dict:
+def _append_state(old: dict, new: dict, b0: _Block, K: _Block) -> dict:
     if old.keys() != new.keys():
         raise ValueError(f"state dict keys differ: {sorted(old)} and {sorted(new)}")
     merged = {}
@@ -985,7 +1211,7 @@ def _shape(value) -> str:
 
 
 def _append_param_state(
-    index: str, old: dict, new: dict, params: tuple[Tensor, Tensor], b0: int, K: int
+    index: str, old: dict, new: dict, params: tuple[Tensor, Tensor], b0: _Block, K: _Block
 ) -> dict:
     """The optimiser state of parameter `index`: an entry of the parameter's shape (Adam's
     moments) is per member and concatenated; any other (Adam's step count) must agree and is
@@ -1014,7 +1240,7 @@ def _append_param_state(
     return merged
 
 
-def _append_optim(old: dict, new: dict, b0: int, K: int) -> dict:
+def _append_optim(old: dict, new: dict, b0: _Block, K: _Block) -> dict:
     """The optimiser state dict. Its per-parameter state is indexed like the parameters, which
     are the state dict's entries in order (the state dict holds exactly the parameters)."""
     o, n = old["optim_state_dict"], new["optim_state_dict"]
@@ -1038,7 +1264,7 @@ def _append_optim(old: dict, new: dict, b0: int, K: int) -> dict:
     return {**o, "state": state}
 
 
-def _append_history(old: History, new: History, b0: int, K: int) -> History:
+def _append_history(old: History, new: History, b0: _Block, K: _Block) -> History:
     if old.keys() != new.keys():
         raise ValueError(f"history keys differ: {sorted(old)} and {sorted(new)}")
     merged: History = {}
@@ -1064,25 +1290,50 @@ def append_members(old: dict, new: dict) -> dict:
     holds exactly the parameters; a whitened net's factors are non-persistent buffers, rebuilt
     from the config), Adam's moments, and every history entry but `SHARED_HISTORY_KEYS`
     (`epoch`, `monitor_epoch`), which must agree. A single network (no member axis) counts as
-    one member. The RNG state is `old`'s: a finished run is never resumed. ValueError if the
-    payloads do not fit."""
+    one member. The RNG state is `old`'s (a finished run is never resumed), with `new`'s member
+    noise generators appended to `old`'s under member streams. ValueError if the payloads do
+    not fit."""
     for name, payload in (("old", old), ("new", new)):
         if set(payload) != set(_REQUIRED_KEYS):
             raise ValueError(f"the {name} payload has keys {sorted(payload)}, not {_REQUIRED_KEYS}")
     if old["epoch"] != new["epoch"]:
         raise ValueError(f"the payloads end at epoch {old['epoch']} and epoch {new['epoch']}")
-    b0, K = _members_of(old["net_state_dict"]), _members_of(new["net_state_dict"])
+    b0, K = _block_of(old["net_state_dict"]), _block_of(new["net_state_dict"])
     return {
         "epoch": old["epoch"],
         "net_state_dict": _append_state(old["net_state_dict"], new["net_state_dict"], b0, K),
         "optim_state_dict": _append_optim(old, new, b0, K),
         "history": _append_history(old["history"], new["history"], b0, K),
-        "rng_state": old["rng_state"],
+        "rng_state": _append_rng_state(old["rng_state"], new["rng_state"]),
     }
+
+
+def _append_rng_state(old: dict, new: dict) -> dict:
+    """`old`'s RNG state, with the members' noise generators of both appended when the runs
+    used member streams (ValueError if only one did)."""
+    if ("member_noise" in old) != ("member_noise" in new):
+        raise ValueError("only one of the payloads has member noise streams")
+    if "member_noise" not in old:
+        return old
+    return {**old, "member_noise": [*old["member_noise"], *new["member_noise"]]}
 
 
 def _without_hash(payload: dict) -> dict:
     return {k: v for k, v in payload.items() if k != "config_hash"}
+
+
+def _check_staging_layout(staging: Path) -> None:
+    """ValueError, with the fix, if a staging checkpoint or final.pt holds a single network
+    (no member axis): a block of one new member used to train as an `MLP`, and is now an
+    `EnsembleMLP` of one, which cannot load it."""
+    found = [p for p in (latest_checkpoint(staging), staging / "final.pt") if p and p.exists()]
+    for path in found:
+        if read_field(path, "net_state_dict")["U"].ndim == 2:
+            raise ValueError(
+                f"{path} holds a single network, written when a block of one new member trained "
+                "as an MLP; it is trained as an ensemble of one now and cannot resume from it: "
+                f"delete {staging} and run the setting again"
+            )
 
 
 def extend_trained(
@@ -1097,14 +1348,29 @@ def extend_trained(
 
     final.pt must have been written under `cfg` with `net.B = b0` (StaleCacheError otherwise).
     Members b0 .. B-1 are built exactly as in a from-scratch run of B (`member_seed` does not
-    depend on B) and trained by `train` as an ensemble of their own (a single `MLP` for K = 1)
-    in `staging_dir(train, b0, B)`, so an interrupted extension resumes from its checkpoints.
+    depend on B) and trained by `train` as an ensemble of their own (an `EnsembleMLP`, also
+    for K = 1) in `staging_dir(train, b0, B)`, so an interrupted extension resumes from its
+    checkpoints.
     The monitor (built from `cfg`) sees each new member as in a from-scratch run.
 
-    Equality with a from-scratch run of B: under Adam (no noise) the new members are its
-    members b0 .. B-1 bit for bit for K >= 2, and to round-off for K = 1 (an `MLP`'s forward
-    pass is not the batched one). Under SGLD the staging run draws its noise from
-    `extension_seed`, so the new members are new samples of the same law, not bit for bit.
+    Equality with a from-scratch run of B: under Adam (no noise), and under SGLD with member
+    noise streams (`train.member_noise`, with or without samples), the new members are its
+    members b0 .. B-1 bit for bit when b0 >= 2, for any K >= 1 (a block of one trains as an
+    `EnsembleMLP` of one member, on the batched forward pass; verified on the CPU, where
+    cuBLAS-style kernel choices by batch count do not arise). When b0 = 1 the old run is an
+    `MLP`, whose forward pass differs from the batched one by round-off, and the extended
+    ensemble is then only as close as that is propagated: under SGLD it equals the
+    from-scratch one to round-off (about 1e-15 in float64 over 2000 epochs; a float32 sample
+    store may differ in the last bit); under Adam it starts at round-off but Adam's
+    m / sqrt(v) amplifies it (1e-3 relative after 2000 epochs in a measured case), so there the
+    extended ensemble does not equal a from-scratch one. Under SGLD on the global stream
+    (`member_noise` false) the staging run draws its noise from `extension_seed`, so the new
+    members are new samples of the same law, not bit for bit.
+
+    A run that draws samples checks first that the store of all B members fits
+    `train.max_sample_bytes`; after the staging run, each sample file gains the new members'
+    parameters (`fct.samples.merge_sample`), before final.pt is replaced, so an extension
+    interrupted while merging finishes the merge when run again.
 
     Then final.pt is replaced by `append_members` stamped with `cfg`'s hash, the old run's
     periodic checkpoints (stamped with the b0 hash; `remove_stale_checkpoints`) and the staging
@@ -1117,14 +1383,20 @@ def extend_trained(
     if b0 >= B:
         raise ValueError(f"{final} holds {b0} members; there is nothing to add for net.B={B}")
     cpu = torch.device("cpu")  # the payloads are merged on the CPU, the net built after
-    old = _load_payload(final, with_ensemble_size(cfg, b0), cpu)
+    old_cfg = with_ensemble_size(cfg, b0)
+    old = _load_payload(final, old_cfg, cpu)
     staging, staging_cfg = staging_dir(train_dir, b0, B), _staging_config(cfg, b0)
+    net = _net_for(cfg, dataset, range(b0, B), batched=True)
+    _check_sample_setup(cfg.train, B, member_parameter_count(net), log)
     remove_staging(train_dir, log, keep=staging)
+    _check_staging_layout(staging)
     log(f"extending {final} from {b0} to {B} members (staging in {staging})")
-    net = _net_for(cfg, dataset, range(b0, B))
-    _train_in(staging_cfg, dataset, net, staging, log, monitor)
+    _train_in(staging_cfg, dataset, net, staging, log, monitor, range(b0, B), check_samples=False)
     staged = _load_payload(staging / "final.pt", staging_cfg, cpu)
     merged = append_members(_without_hash(old), _without_hash(staged))
+    hashes = ExtensionHashes(train_hash(old_cfg), train_hash(staging_cfg), train_hash(cfg))
+    for epoch in sample_epochs(cfg.train):
+        merge_sample(samples_dir(train_dir), samples_dir(staging), epoch, hashes, B)
     save_artefact(final, merged, train_hash(cfg))
     remove_stale_checkpoints(train_dir, train_hash(cfg), log)
     remove_staging(train_dir, log)

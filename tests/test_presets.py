@@ -117,13 +117,24 @@ LINEAR_RING = ["linear_ring", "linear_ring_equivalence", "linear_ring_tiny"]
 PARAMETRISATION = "spatial.parametrisation"
 
 
+def _keys(tree) -> list[str]:
+    """Every dict key at every level of a dumped config."""
+    if isinstance(tree, dict):
+        return [*tree, *(k for value in tree.values() for k in _keys(value))]
+    if isinstance(tree, list):
+        return [k for value in tree for k in _keys(value)]
+    return []
+
+
 @pytest.mark.parametrize("name", LINEAR_RING)
 def test_the_linear_ring_presets_are_the_linear_theory_at_sigma_zero(name):
     """The dictionary of the experiment plan at sigma = 0: no input noise field, deterministic
     grids, latents on [0, 1], an orthonormal teacher, the spectrum monitor, every path started
     from the prior, B a shared field of at least 16."""
     exp = preset(name)
-    assert "noise" not in json.dumps(exp.model_dump())
+    noisy = [key for key in _keys(exp.model_dump()) if "noise" in key]
+    assert noisy == ["member_noise"]  # no input noise field; the SGLD stream switch is the only one
+    assert exp.member_noise is False
     assert (exp.task, exp.phi, exp.L, exp.g, exp.dtype) == (
         "linear_teacher",
         "id",
