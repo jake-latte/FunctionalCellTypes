@@ -1196,18 +1196,18 @@
   "exp_hash": "5f9b829c8fdc",
   "n_settings": 5,
   "train": [
-   "b0616b0711c2",
-   "a801b70c31ec",
-   "a34b6b3fb333",
-   "0f3759fadb92",
-   "8455444ebf75"
+   "8e805e45ea04",
+   "f2c75ed171f7",
+   "ddbbab40c13d",
+   "30c754f53cc5",
+   "59b649c9cecf"
   ],
   "solve": [
-   "44a02cbceb55",
-   "5be6fd5e794d",
-   "455e71bc02d3",
-   "f7bdcabe50ca",
-   "90e829d5a2f3"
+   "62ed1de33af3",
+   "012b79e9afe4",
+   "def84c9e288e",
+   "c7d72476c06d",
+   "5aaa2fb77f6e"
   ],
   "relpaths": [
    "linear_teacher/s0000_N64",

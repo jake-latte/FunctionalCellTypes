@@ -125,11 +125,11 @@ def test_with_axes_keeps_the_large_data_block():
 
 
 # ------------------------------------------------------------------------ sampling schedule
-def test_large_data_draws_eleven_samples_per_chain_after_a_burn_in_of_10000_epochs():
+def test_large_data_draws_101_samples_per_chain_after_a_burn_in_of_10000_epochs():
     exp = preset("large_data")
-    assert (exp.sample_start, exp.sample_int, exp.member_noise) == (10000, 1000, True)
+    assert (exp.sample_start, exp.sample_int, exp.member_noise) == (10000, 100, True)
     train = setting_config(exp, expand(exp)[0]).train
-    assert sample_epochs(train) == list(range(10000, 20001, 1000))
+    assert sample_epochs(train) == list(range(10000, 20001, 100))
 
 
 def test_large_data_tiny_samples_within_its_epochs_with_member_noise():

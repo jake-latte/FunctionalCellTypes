@@ -11,10 +11,10 @@ status: in review
 
 PI brief (todo.md, 2026-11-16): the large-data study measures posterior observables and chain mixing from several samples per SGLD chain (`sgld-chain-samples`, merged a0e0f8c). The `large_data` preset (`large-data-scaling`, merged d2cbd5d) does not draw any yet.
 
-PI decision (2026-11-18): `sample_start` = 10000, `sample_int` = 1000, so 11 samples per chain at epochs 10000, 11000, ..., 20000. `member_noise` = true, which sampling requires.
+PI decision (2026-11-18, revised the same day; first `sample_int` = 1000, 11 samples): `sample_start` = 10000, `sample_int` = 100, so 101 samples per chain at epochs 10000, 10100, ..., 20000. `member_noise` = true, which sampling requires.
 - Burn-in: the slowest prior mode relaxes in 1 / (N lr weight_lambda / beta) = 1600 epochs at N = 64, so 10000 is about 6 relaxation times at the smallest N.
-- Spacing: about 0.6 relaxation times at N = 64 and about 10 at N = 1024. The mixing diagnostics measure the effective sample size.
-- Disk: computed with `member_parameter_count` for each N (a member holds 2 N^2 parameters, so 2.1M at N = 1024, not the 1.05M first estimated): 67 MB per sample file at N = 1024 (B = 8, float32), 0.74 GB per setting, 0.98 GB for all five N. That is well under the 20 GB default budget.
+- Spacing: fct.mixing warns when a chain has fewer than MIN_DRAWS_PER_TAU = 20 draws per autocorrelation time. 101 draws make tau estimable for N >= 256. At N = 64 the sampling window is only about 6 relaxation times, so the within-chain measures still warn there, and mixing at small N rests on the cross-chain measures.
+- Disk: computed with `member_parameter_count` for each N (a member holds 2 N^2 parameters, so 2.1M at N = 1024, twice the 1.05M first estimated): 67 MB per sample file at N = 1024 (B = 8, float32), 6.8 GB per setting for 101 samples, 9.0 GB for all five N. Every N is under the 20 GB default budget.
 
 ## Acceptance criteria
 - fct/presets/large_data.json sets sample_start 10000, sample_int 1000, member_noise true; the description states the schedule, the burn-in reasoning and the disk estimate (computed, not guessed: use `member_parameter_count` or equivalent for each N).
