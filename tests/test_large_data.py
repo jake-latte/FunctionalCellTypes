@@ -227,6 +227,70 @@ def test_scaling_from_summaries_equals_scaling_from_phi():
         ld.phi_scaling_from_summaries([8, 16], [ld.phi_summary(phis[0])])
 
 
+def _ar1_chains(R, B, S, rho, seed):
+    """(R, B, S) stationary AR(1) chains of unit variance and autocorrelation rho."""
+    rng = np.random.default_rng(seed)
+    x = np.empty((R, B, S))
+    x[..., 0] = rng.standard_normal((R, B))
+    for t in range(1, S):
+        x[..., t] = rho * x[..., t - 1] + math.sqrt(1 - rho**2) * rng.standard_normal((R, B))
+    return x
+
+
+def test_se_of_the_mean_over_autocorrelated_chains_is_the_true_se():
+    """AR(1) chains, rho = 0.9 (tau_int = 19), B = 8 chains of S = 101: the variance of one
+    chain's mean is (1/S^2) sum_ij rho^|i-j| exactly, and the mean over B chains has 1/B of it.
+    The mean over replicates of the squared SE estimate is that value within 10% (the
+    estimator is unbiased; its relative sd over 400 replicates of 7 df is about 3%), while the
+    SE that pools all B S entries as independent is far too small."""
+    B, S, rho = 8, 101, 0.9
+    idx = np.arange(S)
+    true_var = np.sum(rho ** np.abs(idx[:, None] - idx[None, :])) / S**2 / B
+    x = _ar1_chains(400, B, S, rho, seed=0)
+    chain_ses = np.array([ld._se_of_mean(r) for r in x])
+    assert math.sqrt(np.mean(chain_ses**2)) == pytest.approx(math.sqrt(true_var), rel=0.1)
+    naive = np.array([r.std(ddof=1) / math.sqrt(r.size) for r in x])
+    assert np.median(naive) < 0.4 * math.sqrt(true_var)
+
+
+def test_phi_scaling_ses_use_the_chains_not_the_pooled_samples():
+    """summaries (B, S) of an autocorrelated statistic: the table's SE is that over the B chain
+    means, not over the B S entries."""
+    x = 1.0 + 0.1 * _ar1_chains(1, 6, 50, 0.9, seed=1)[0]  # (B, S) positive
+    summaries = [
+        {n: x * (k + 1) for n in ld.POSITIVE_STATISTICS + ld.SIGNED_STATISTICS} for k in range(3)
+    ]
+    table = ld.phi_scaling_from_summaries([8, 16, 32], summaries)
+    means = x.mean(axis=1)
+    assert table.ses["diag_mean"][0] == pytest.approx(means.std(ddof=1) / math.sqrt(6))
+    assert table.ses["diag_mean"][2] == pytest.approx(3 * means.std(ddof=1) / math.sqrt(6))
+
+
+# --- phi_summary_from_features --------------------------------------------------------------
+
+
+@pytest.mark.parametrize("shape", [(5, 9), (9, 5), (7, 7), (2, 3), (3, 2, 12, 6), (4, 30, 11)])
+@pytest.mark.parametrize("seed", [0, 1, 2])
+def test_summary_from_features_equals_the_summary_of_the_explicit_phi(shape, seed):
+    F = torch.randn(*shape, dtype=F64, generator=torch.Generator().manual_seed(seed)) + 0.3
+    N = shape[-1]
+    expected = ld.phi_summary(F @ F.transpose(-1, -2) / N)
+    got = ld.phi_summary_from_features(F)
+    assert set(got) == set(expected)
+    for name, value in expected.items():
+        assert got[name].shape == value.shape
+        # offdiag_std is a square root of a difference: exact to sqrt(eps), the rest to round-off
+        atol = 1e-7 if name == "offdiag_std" else 1e-12
+        np.testing.assert_allclose(got[name], value, rtol=1e-9, atol=atol, err_msg=name)
+
+
+def test_summary_from_features_refuses_one_row_and_non_finite_features():
+    with pytest.raises(ValueError, match="P >= 2"):
+        ld.phi_summary_from_features(torch.ones(1, 4, dtype=F64))
+    with pytest.raises(ValueError, match="non-finite"):
+        ld.phi_summary_from_features(torch.full((3, 4), float("nan"), dtype=F64))
+
+
 def test_phi_across_settings_validates():
     with pytest.raises(ValueError, match="phis"):
         ld.phi_across_settings([8, 16], [np.eye(3)])
