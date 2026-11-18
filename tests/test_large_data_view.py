@@ -389,7 +389,7 @@ def _synthetic(B=6, S=60, k=2, rho=0.0, offset=0.0, seed=0) -> lv.SampleObservab
     for s in range(1, S):
         theta[:, s] = rho * theta[:, s - 1] + np.sqrt(1 - rho**2) * rng.standard_normal((B, k))
     theta += offset * np.arange(B)[:, None, None]
-    names = ["a", "b"][:k]
+    names = (["a", "b"] + [f"o{j}" for j in range(2, k)])[:k]
     observables = {n: theta[..., j] for j, n in enumerate(names)}
     initial = {n: rng.standard_normal(B) for n in names}
     return lv.SampleObservables(np.arange(S), observables, initial)
@@ -605,6 +605,45 @@ def test_chains_too_short_for_their_autocorrelation_are_undefined_with_the_reaso
     assert result.warnings  # the short-chain warnings of the tau estimate are reported
 
 
+def _ar1(B, S, k, rho, seed):
+    return _synthetic(B=B, S=S, k=k, rho=rho, seed=seed)
+
+
+def test_chains_with_tau_16_at_101_samples_are_undefined_and_tau_8_has_nominal_size():
+    """AR(1), B = 8, S = 101, 10 observables (the largest tau is taken over them). At tau_int = 16 the automatic thin underestimates
+    tau in about half the runs and the test would reject at 0.06 to 0.10 on exactly those, so it
+    is not run (undefined in at least 90% of 30 replicates). At tau_int = 8 (7 points) it is
+    defined in at least 90% and rejects at most 8% of its pairs (nominal 5%; 0.053 measured
+    over 200 replicates)."""
+    undefined, rejected, defined = 0, [], 0
+    for seed in range(30):
+        hard = lv.energy_pvalues(
+            _ar1(8, 101, 10, 15 / 17, seed), np.random.default_rng(seed), n_permutations=99
+        )
+        undefined += hard.undefined is not None
+        easy = lv.energy_pvalues(
+            _ar1(8, 101, 10, 7 / 9, 1000 + seed), np.random.default_rng(seed), n_permutations=99
+        )
+        if easy.undefined is None:
+            defined += 1
+            rejected.append(easy.pvalues < 0.05)
+    assert undefined >= 27 and defined >= 27
+    assert np.concatenate(rejected).mean() <= 0.08
+
+
+def test_the_warnings_of_a_tau_that_is_undefined_are_still_reported():
+    """One observable is a short autocorrelated chain (its tau warns), another is constant (its
+    tau is undefined): the result is undefined, with the first one's warnings."""
+    obs = _synthetic(B=4, S=40, k=1, rho=0.9, seed=3)
+    both = {"a": obs.observables["a"], "c": np.ones((4, 40))}
+    result = lv.energy_pvalues(
+        lv.SampleObservables(obs.epochs, both, {"a": obs.initial["a"], "c": np.arange(4.0)}),
+        np.random.default_rng(0),
+    )
+    assert result.pvalues is None and "constant" in result.undefined
+    assert result.warnings and all("S / tau" in w or "floor" in w for w in result.warnings)
+
+
 def test_auto_thin_with_too_few_samples_for_tau_is_undefined_with_the_reason():
     result = lv.energy_pvalues(_synthetic(B=4, S=3), np.random.default_rng(0))
     assert result.pvalues is None and result.thin is None
@@ -788,37 +827,78 @@ def test_a_cache_with_a_field_the_key_lacks_is_refused(root):
         lv.sample_observables(root, 0)
 
 
-# The ast of what a sample's cached values are computed by, without docstrings, comments or
-# layout. When this fails, a change to these functions may have changed a cached value: if it
-# did, bump OBSERVABLE_DEFINITION in fct/large_data_view.py (a cache from before is then
-# refused); either way, update the pin below.
-PINNED_SOURCE_HASH = "69137eeb1049dfe1"
+# Which functions' source the pin below covers: fct.large_data's hidden_features,
+# order_parameter, observable_inputs, observables, phi_summary and phi_summary_from_features,
+# and this module's _measure and _phi_of. It does not cover the other code whose values are
+# cached: compute_loss, random_test_set, make_dataset, make_weight_penalty, the net builders
+# and what the optimiser wrote. The source is normalised by tokenizing: comments, layout and
+# docstrings are dropped, so the hash does not depend on the Python version (the ast dump does).
+# When it fails, a change to these functions may have changed a cached value: if it did, bump
+# OBSERVABLE_DEFINITION in fct/large_data_view.py (a cache from before is then refused); either
+# way, update the pin.
+PINNED_SOURCE_HASH = "f4410185b67c3240"
+PINNED_FUNCTIONS = (
+    ld.hidden_features,
+    ld.order_parameter,
+    ld.observable_inputs,
+    ld.observables,
+    ld.phi_summary,
+    ld.phi_summary_from_features,
+    lv._measure,
+    lv._phi_of,
+)
+
+
+def _normalise(source: str) -> list[tuple[int, str]]:
+    """The (token type, text) of `source` without comments, blank lines and the docstring (a
+    string that is a whole statement)."""
+    import io
+    import textwrap
+    import tokenize
+
+    skip = {tokenize.COMMENT, tokenize.NL, tokenize.ENCODING, tokenize.ENDMARKER}
+    tokens = [
+        (t.type, t.string)
+        for t in tokenize.generate_tokens(io.StringIO(textwrap.dedent(source)).readline)
+        if t.type not in skip
+    ]
+    starts = {tokenize.NEWLINE, tokenize.INDENT, tokenize.DEDENT}
+    kept, drop_newline = [], False
+    for i, (kind, text) in enumerate(tokens):
+        if drop_newline:  # the line break that ended a removed docstring
+            drop_newline = False
+            continue
+        at_start = i > 0 and tokens[i - 1][0] in starts
+        whole_statement = i + 1 < len(tokens) and tokens[i + 1][0] == tokenize.NEWLINE
+        if kind == tokenize.STRING and at_start and whole_statement:
+            drop_newline = True
+            continue
+        kept.append((kind, text))
+    return kept
+
+
+def _normalised_source(fn) -> list[tuple[int, str]]:
+    import inspect
+
+    return _normalise(inspect.getsource(fn))
 
 
 def _source_hash() -> str:
-    import ast
     import hashlib
-    import inspect
-    import textwrap
 
     digest = hashlib.sha256()
-    for fn in (
-        ld.hidden_features,
-        ld.order_parameter,
-        ld.observable_inputs,
-        ld.observables,
-        ld.phi_summary,
-        ld.phi_summary_from_features,
-    ):
-        tree = ast.parse(textwrap.dedent(inspect.getsource(fn)))
-        for node in ast.walk(tree):
-            body = getattr(node, "body", None)
-            first = body[0] if isinstance(body, list) and body else None
-            value = getattr(first, "value", None)
-            if isinstance(first, ast.Expr) and isinstance(getattr(value, "value", None), str):
-                del body[0]  # the docstring
-        digest.update(ast.dump(tree).encode())
+    for fn in PINNED_FUNCTIONS:
+        digest.update(repr((fn.__name__, _normalised_source(fn))).encode())
     return digest.hexdigest()[:16]
+
+
+def test_the_normalised_source_ignores_docstrings_comments_and_layout():
+    documented = (
+        'def f(a, b):\n    """A docstring."""\n    # a comment\n    return (a +\n            b)\n'
+    )
+    plain = "def f(a, b):\n    return (a + b)  # other comment\n"
+    assert _normalise(documented) == _normalise(plain)
+    assert _normalise(plain) != _normalise(plain.replace("a + b", "a - b"))
 
 
 def test_the_observable_definition_is_bumped_when_what_it_caches_changes():

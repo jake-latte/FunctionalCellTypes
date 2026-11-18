@@ -17,6 +17,7 @@ from dataclasses import dataclass
 
 import numpy as np
 import torch
+from scipy import stats
 from torch import Tensor
 
 from fct.activations import Activation
@@ -251,9 +252,10 @@ def phi_summary_from_features(F) -> dict[str, np.ndarray]:
                                 the two Gram matrices F F^T (P x P) and F^T F (N x N).
 
     Only that smaller Gram matrix is formed, so the memory is O(min(P, N)^2) per member and the
-    work O(P N min(P, N)). The off-diagonal standard deviation is the square root of a difference
-    of sums of squares, so it is exact only to about sqrt(eps) times the rms entry (1e-8 in
-    float64, which shows when the true value is 0); the other statistics are exact to round-off.
+    work O(P N min(P, N)). The off-diagonal variance is a difference of sums of squares, so its relative
+    error is about eps (mean^2 + var) / var, mean and var those of the off-diagonal entries
+    (about sqrt(eps) times the rms entry for the standard deviation when var is 0, 1e-8 in
+    float64); the other statistics are exact to round-off.
     P >= 2 needed."""
     arr = as_float64(F, "F", tuple(range(2, 8)))
     P, N = arr.shape[-2:]
@@ -276,7 +278,7 @@ def phi_summary_from_features(F) -> dict[str, np.ndarray]:
     }
 
 
-def loglog_slope(x, y, y_se=None) -> tuple[float, float]:
+def loglog_slope(x, y, y_se=None, scale_by_misfit: bool = False) -> tuple[float, float]:
     """The slope b of the straight-line fit log y = a + b log x, and its standard error.
 
     Unweighted (y_se None), ordinary least squares with
@@ -291,8 +293,11 @@ def loglog_slope(x, y, y_se=None) -> tuple[float, float]:
         se(b) = 1 / sqrt( sum_i w_i (log x_i - xbar_w)^2 ),   xbar_w the weighted mean,
 
     which takes the given SEs as the whole error: misfit of the power law (finite-size
-    corrections) is not in it. b about 0 within its SE says y is O(1) in x. Needs n >= 3
-    positive points."""
+    corrections) is not in it. With `scale_by_misfit` that SE is multiplied by
+    sqrt(max(1, chi2 / (n - 2))), chi2 = sum_i w_i (log y_i - a - b log x_i)^2 the weighted
+    misfit: scatter about the line beyond what the SEs allow (variation between the y_i that
+    is not their sampling error, such as one dataset per width) widens the SE, and none leaves
+    it as it was. b about 0 within its SE says y is O(1) in x. Needs n >= 3 positive points."""
     xs, ys = as_float64(x, "x", (1,)), as_float64(y, "y", (1,))
     if xs.shape != ys.shape:
         raise ValueError(f"x and y must have the same length, got {xs.size} and {ys.size}")
@@ -313,17 +318,45 @@ def loglog_slope(x, y, y_se=None) -> tuple[float, float]:
     w = (ys / se) ** 2
     dx = lx - np.average(lx, weights=w)
     slope = float(np.sum(w * dx * ly) / np.sum(w * dx**2))
-    return slope, float(1 / math.sqrt(np.sum(w * dx**2)))
+    se_slope = 1 / math.sqrt(np.sum(w * dx**2))
+    if scale_by_misfit:
+        resid = ly - np.average(ly, weights=w) - slope * dx
+        se_slope *= math.sqrt(max(1.0, float(np.sum(w * resid**2)) / (xs.size - 2)))
+    return slope, float(se_slope)
 
 
 @dataclass(frozen=True)
 class PhiScaling:
     N: np.ndarray  # (n_settings,) widths
     values: dict[str, np.ndarray]  # `phi_summary` name -> (n_settings,), mean over samples
-    ses: dict[
-        str, np.ndarray
-    ]  # name -> (n_settings,) SE of that mean over chains; NaN for one chain
+    # name -> (n_settings,) SE of that mean over chains; NaN for one chain
+    ses: dict[str, np.ndarray]
     slopes: dict[str, tuple[float, float]]  # positive statistic -> (slope, se) against log N
+    t_quantile: float  # Student t, 0.975, n - 2 degrees of freedom (3.18 for 5 widths)
+    slope_intervals: dict[str, tuple[float, float]]  # positive statistic -> 95% interval
+
+
+def _scaling(
+    widths: np.ndarray, summaries: Sequence[Mapping[str, np.ndarray]], weighted: bool, what: str
+) -> PhiScaling:
+    if len(summaries) != widths.size:
+        raise ValueError(
+            f"{what} must hold one summary per width: {len(summaries)} for {widths.size} widths"
+        )
+    names = list(summaries[0])
+    values = {name: np.array([s[name].mean() for s in summaries]) for name in names}
+    ses = {name: np.array([_se_of_mean(s[name]) for s in summaries]) for name in names}
+    if weighted and any(np.isnan(ses[name]).any() for name in POSITIVE_STATISTICS):
+        raise ValueError(f"{what}: a weighted fit needs >= 2 chains at every width")
+    slopes = {
+        name: loglog_slope(widths, values[name], ses[name] if weighted else None, weighted)
+        for name in POSITIVE_STATISTICS
+    }
+    # n - 2 degrees of freedom: the unweighted SE is the scatter about the line with that many;
+    # the weighted one is scaled by the misfit (`loglog_slope`), which is also that scatter.
+    t = float(stats.t.ppf(0.975, widths.size - 2))
+    intervals = {name: (b - t * se, b + t * se) for name, (b, se) in slopes.items()}
+    return PhiScaling(widths, values, ses, slopes, t, intervals)
 
 
 def phi_across_settings(N: Sequence[float], phis: Sequence, weighted: bool = False) -> PhiScaling:
@@ -334,17 +367,25 @@ def phi_across_settings(N: Sequence[float], phis: Sequence, weighted: bool = Fal
     chains (ensemble members), any others over samples in time. Each statistic is averaged over
     all of them, with the standard error of that mean taken over the chains: std (ddof 1) of
     the chain means / sqrt(B). Samples within a chain are autocorrelated, so they are not
-    pooled as independent draws. NaN for a single chain.
+    pooled as independent draws. NaN for a single chain, which a bare (P, P) Phi is.
 
     Only the `POSITIVE_STATISTICS` get a log-log slope (`loglog_slope`); a slope of about 0
-    within its SE means O(1). The `SIGNED_STATISTICS` (offdiag_mean) can cross zero, where a
-    log-log slope fits noise: judge them on a linear scale, by values against ses. `weighted`
-    fits the slopes with the per-setting SEs (ValueError if a setting has a single chain);
-    unweighted, the slope SE has n - 2 degrees of freedom and ignores those SEs."""
+    within its SE means O(1). `slope_intervals` are 95% intervals, slope +- t se with t the
+    Student quantile for n - 2 degrees of freedom (`t_quantile`: 3.18 for 5 widths; the normal
+    1.96 would cover 0.89 or less). The `SIGNED_STATISTICS` (offdiag_mean) can cross zero,
+    where a log-log slope fits noise: judge them on a linear scale, by values against ses.
+
+    Unweighted (the default), the slope SE is the scatter about the line, n - 2 degrees of
+    freedom, and ignores the per-width SEs. `weighted` fits with them (ValueError if a width
+    has a single chain), and scales the slope SE by sqrt(max(1, reduced chi2)): the chain SEs
+    have only B - 1 degrees of freedom and cover only the variation between chains, not that
+    between widths (each width has its own dataset), so alone they give intervals that cover
+    far too rarely (0.66 at 1% dataset variation, 0.31 at 3%, for B = 8 and 5 widths); the
+    misfit supplies what they leave out."""
     widths = as_float64(N, "N", (1,))
     if len(phis) != widths.size:
         raise ValueError(f"phis must hold one Phi per width: {len(phis)} for {widths.size} widths")
-    return phi_scaling_from_summaries(widths, [phi_summary(phi) for phi in phis], weighted)
+    return _scaling(widths, [phi_summary(phi) for phi in phis], weighted, "phis")
 
 
 def phi_scaling_from_summaries(
@@ -354,33 +395,17 @@ def phi_scaling_from_summaries(
     for Phi too large to keep for every sample: each width's summary maps every statistic to
     an array (B, ...) over that width's chains and their samples, averaged and slope-fitted as
     there (the SE is over the B chains: `_se_of_mean`)."""
-    widths = as_float64(N, "N", (1,))
-    if len(summaries) != widths.size:
-        raise ValueError(
-            f"summaries must hold one summary per width: {len(summaries)} for {widths.size} widths"
-        )
-    names = list(summaries[0])
-    values = {name: np.array([s[name].mean() for s in summaries]) for name in names}
-    ses = {name: np.array([_se_of_mean(s[name]) for s in summaries]) for name in names}
-    if weighted and any(np.isnan(ses[name]).any() for name in POSITIVE_STATISTICS):
-        raise ValueError("summaries: a weighted fit needs >= 2 chains at every width")
-    slopes = {
-        name: loglog_slope(widths, values[name], ses[name] if weighted else None)
-        for name in POSITIVE_STATISTICS
-    }
-    return PhiScaling(N=widths, values=values, ses=ses, slopes=slopes)
+    return _scaling(as_float64(N, "N", (1,)), summaries, weighted, "summaries")
 
 
 def _se_of_mean(samples: np.ndarray) -> float:
     """The standard error of the mean over the independent chains of `samples` (B, ...): the
-    std (ddof 1) of the B chain means over sqrt(B), NaN for one chain (no spread to estimate,
-    a documented NaN, not an error). Entries within a chain (samples in time) may be
+    std (ddof 1) of the B chain means over sqrt(B), NaN for one chain (a leading axis of 1, or
+    a 0-d value: no spread to estimate, a documented NaN, not an error). Entries within a chain (samples in time) may be
     autocorrelated, which the chain means absorb: pooling all B S entries as independent would
     understate the SE by about sqrt(tau_int) (0.23 times the true one at tau_int = 19)."""
     arr = np.asarray(samples, dtype=np.float64)
-    if arr.ndim == 0:
-        raise ValueError("samples needs a leading chain axis, got a scalar")
-    if arr.shape[0] < 2:
+    if arr.ndim == 0 or arr.shape[0] < 2:  # a bare number is one chain
         return math.nan
     means = arr.reshape(arr.shape[0], -1).mean(axis=1)
     return float(means.std(ddof=1) / math.sqrt(arr.shape[0]))

@@ -27,6 +27,7 @@ import warnings
 from collections.abc import Callable
 from contextlib import contextmanager
 from dataclasses import dataclass, replace
+from functools import partial
 from pathlib import Path
 
 import numpy as np
@@ -450,7 +451,7 @@ def sample_observables(
     arrays = _cached(
         path,
         cache_key(setting, spec),
-        lambda: _compute_observables(setting, spec, torch.device(device)),
+        partial(_compute_observables, setting, spec, torch.device(device)),
     )
     return SampleObservables(arrays["meta"]["epochs"], arrays["observables"], arrays["initial"])
 
@@ -463,7 +464,7 @@ def setting_phi_summaries(root, index: int, device: str = DEFAULT_DEVICE) -> dic
     setting = _done_setting(root, index)
     path = cache_paths(setting.directory).analysis / PHI_CACHE_FILE
     arrays = _cached(
-        path, phi_cache_key(setting), lambda: _compute_phi(setting, torch.device(device))
+        path, phi_cache_key(setting), partial(_compute_phi, setting, torch.device(device))
     )
     return arrays["phi"]
 
@@ -557,12 +558,12 @@ def _attempt(undefined: dict[str, str], measure: str, compute: Callable):
 def _mixing_row(name: str, theta: np.ndarray, theta0: np.ndarray) -> MixingRow:
     undefined: dict[str, str] = {}
     with _recorded_warnings() as short:
-        tau = _attempt(undefined, "tau_int", lambda: integrated_autocorr_time(theta))
+        tau = _attempt(undefined, "tau_int", partial(integrated_autocorr_time, theta))
         ess = None if tau is None else theta.shape[1] / tau
-        mc_ess = _attempt(undefined, "multichain_ess", lambda: multichain_ess(theta))
-        r_hat = _attempt(undefined, "rhat", lambda: rhat(theta))
-        cross = _attempt(undefined, "cross_chain", lambda: cross_chain_correlation(theta))
-        init = _attempt(undefined, "initial", lambda: initial_state_correlation(theta, theta0))
+        mc_ess = _attempt(undefined, "multichain_ess", partial(multichain_ess, theta))
+        r_hat = _attempt(undefined, "rhat", partial(rhat, theta))
+        cross = _attempt(undefined, "cross_chain", partial(cross_chain_correlation, theta))
+        init = _attempt(undefined, "initial", partial(initial_state_correlation, theta, theta0))
     return MixingRow(name, tau, ess, mc_ess, r_hat, cross, init, undefined, tuple(short))
 
 
@@ -575,9 +576,13 @@ def mixing_summary(obs: SampleObservables) -> list[MixingRow]:
     return [_mixing_row(name, theta[..., j], theta0[:, j]) for j, name in enumerate(names)]
 
 
-# Fewest points per chain, after thinning, that the energy test is run on: a permutation test of
-# two chains of fewer points has too coarse a null (and no power) to say anything.
-MIN_POINTS_PER_CHAIN = 5
+# Fewest points per chain, after thinning, that the energy test is run on. The automatic thin is
+# ceil(2 tau_hat), tau_hat from the same samples, and S / tau_hat is biased low when it is
+# small; the test then runs only on chains whose tau was underestimated, and rejects equal
+# distributions too often (0.06 to 0.10 at the 5% level, at tau = 16 and S = 101). Requiring
+# 6 points, S > 5 thin, that is S / tau_hat above 10, removes that selection: tau = 16 at S = 101
+# is then undefined, tau = 8 stays defined with the nominal size (0.053).
+MIN_POINTS_PER_CHAIN = 6
 
 
 @dataclass(frozen=True)
@@ -609,8 +614,9 @@ def _pairs(B: int, max_pairs: int | None, rng: np.random.Generator) -> np.ndarra
 def auto_thin(theta: np.ndarray) -> int:
     """ceil(2 tau) for theta (B, S, k): tau the largest, over the k observables, of the mean
     over chains of the integrated autocorrelation time (`fct.mixing`). Two tau between kept
-    samples leaves them correlated by about exp(-2) of a chain's lag-1 decay, near enough to
-    independent for the energy test's exchangeability. `UndefinedMeasureError` where tau is (S < 5
+    samples leaves them correlated by about exp(-4) for an AR(1) chain (rho^(2 tau) with
+    tau = (1 + rho) / (1 - rho)), near enough to independent for the energy test's
+    exchangeability. `UndefinedMeasureError` where tau is (S < 5
     or a constant observable)."""
     tau = max(integrated_autocorr_time(theta[..., j]).mean() for j in range(theta.shape[-1]))
     return math.ceil(2 * tau)
@@ -642,18 +648,22 @@ def energy_pvalues(
     makes it reject equal distributions far too often (99% of pairs at the 5% level at
     tau_int = 19). So every `thin`-th sample (from the first) is used: "auto" (default)
     takes `auto_thin` (ceil(2 tau_int)); an int is the stride. If fewer than
-    `MIN_POINTS_PER_CHAIN` points per chain remain, or tau is undefined for "auto", the result
-    is `undefined` with the reason, and no p-values: the samples cannot support the test. The
+    `MIN_POINTS_PER_CHAIN` (6) points per chain remain, or tau is undefined for "auto", the
+    result is `undefined` with the reason, and no p-values: the samples cannot support the test
+    (at S = 101: tau_int of about 16 or more). Six points is S > 5 thin, that is S / tau_hat
+    above 10: with fewer the test would run only where tau happened to be underestimated, and
+    reject too often (see `MIN_POINTS_PER_CHAIN`). The
     p-values of the pairs share chains, so they are not independent. ValueError for a constant
     observable (explicit `thin`) or a bad `thin`."""
     names, theta, _ = scalar_observables(obs)
+    step, no_tau = None, None
     with _recorded_warnings() as short:
         try:
             step = _thin_of(theta, thin)
         except UndefinedMeasureError as err:
-            return PairwiseEnergy(
-                names, None, None, None, None, None, None, f"thin='auto' needs tau_int: {err}", ()
-            )
+            no_tau = f"thin='auto' needs tau_int: {err}"
+    if step is None:
+        return PairwiseEnergy(names, None, None, None, None, None, None, no_tau, tuple(short))
     kept = theta[:, ::step]
     n_points = kept.shape[1]
     if n_points < MIN_POINTS_PER_CHAIN:
