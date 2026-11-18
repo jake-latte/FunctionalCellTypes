@@ -219,3 +219,19 @@ def test_a_non_integer_N_axis_value_is_refused_naming_the_field(bad):
 )
 def test_ties_round_to_even(nu, alpha, N, expected):
     assert large_data_sizes(LargeData(nu=nu, alpha=alpha), N) == expected
+
+
+# ------------------------------------------------------------------------ float32 precision
+def test_float32_training_does_not_enable_tf32(tmp_path):
+    """On Ampere and newer GPUs TF32 would lower float32 matmuls to ~1e-3 precision. Nothing in
+    fct sets it, so PyTorch's defaults hold: matmul TF32 off, matmul precision "highest". The
+    flags are process-wide state readable on a CPU, so this holds the line without a GPU."""
+    exp = _exp(
+        dtype="float32", n_epochs=2, log_int=1, save_int=2, monitor_int=1, axes={"net.N": [8]}
+    )
+    root = tmp_path / "f32"
+    root.mkdir()
+    (root / "exp.json").write_text(exp_text(exp))
+    assert main(["exp", "run", str(root), "--index", "0"]) == 0
+    assert not torch.backends.cuda.matmul.allow_tf32
+    assert torch.get_float32_matmul_precision() == "highest"
