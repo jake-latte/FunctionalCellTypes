@@ -1,7 +1,7 @@
 ---
 type: data-science
 complexity: complex
-status: in progress
+status: in review
 ---
 
 <!-- status: todo | in progress | in review | done | blocked |
@@ -37,3 +37,11 @@ The preset samples at 10000, 10100, ..., 20000, which is 101 samples per chain w
 ## Acceptance criteria
 - The notebook runs headless on `large_data_tiny` in a test.
 - It runs on a small local run of the full preset (CPU or a pinned GPU, minutes). The PM reviews that executed notebook before the PI submits the full SLURM run.
+
+## Outcome
+- `notebooks/build_large_data.py` builds `notebooks/large_data.ipynb` (source only is committed; the executed notebook goes to the git-ignored tmp/). Parameters: ROOT, DEVICE, PRED_SAMPLE, N_OUTPUT_DIMS, ACF_MAX_LAG, SEED, N_PERMUTATIONS, MAX_PAIRS. Every code cell is a few calls of `fct.large_data_view` (`lv`) and `fct.large_data_plots` (`lp`); the cells hold no statistics.
+- `fct/large_data_plots.py` (new, tested on synthetic inputs): `plot_data_spectra`, `plot_loss_curves`, `plot_sample_errors` (with the error of predicting 0 as a baseline), `plot_predictions`, `plot_autocorrelation`, `plot_ess`, `plot_qq`, `plot_cross_chain`, `plot_initial_forgetting`, `plot_phi_scaling`; the tables `settings_table`, `mixing_table` (R-hat per observable, with every undefined reason and short-chain warning listed under it) and `slope_table`.
+- `fct/large_data_view.py` gained `setting_spectra`, `sample_predictions`, `zero_predictor_mse`, `setting_mixing` (observables, mixing rows and energy tests in one call), `done_settings`, `relaxation_epochs`, `sampling_window_relaxations`, the autocorrelation function in `MixingRow.acf`, and an `indices` argument for `phi_by_setting` / `phi_scaling` (fit the settings that are done).
+- Undefined measures and short-chain warnings are shown: an undefined panel carries the reason from `fct.mixing`, a row with a `ShortChainWarning` has a red title and red ESS marks, and the table lists the warnings.
+- Phi reading checked on a case with a known answer (`tests/test_large_data_phi_prior.py`): the linear network under its own prior has E Phi = X X^T / D exactly, which is order 1 at the preset's five widths. The pipeline recovers the diagonal mean within 4 SE at every width and the fitted slopes are 0 within their intervals (and not +-1/2). It also shows that with 3 widths the t quantile is 12.7 and no slope is excluded; five widths are needed. The posterior's Phi has no closed form in the repo (`fct.linear_theory` covers the ring prior and an orthonormal teacher), so the notebook says so and compares only with the brief's O(1).
+- Tests: `tests/test_build_large_data.py` (source, and headless executions on three trained widths, two widths of three samples, a partly trained experiment and an untrained one), `tests/test_large_data_plots.py`, `tests/test_large_data_view_notebook.py`, `tests/test_large_data_phi_prior.py`. New session fixture `large_data_three_widths_root` in tests/conftest.py.
