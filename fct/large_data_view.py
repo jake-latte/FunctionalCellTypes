@@ -11,7 +11,9 @@ Layers:
   a time, measures `fct.large_data.observables` on each and caches the (B, S, ...) result beside
   the setting; `setting_phi_summaries` and `phi_by_setting` do the same for the Phi summaries,
   in a cache of their own (they do not depend on the observable choices);
-- analysis (pure): `scalar_observables`, `mixing_summary`, `energy_pvalues`, `phi_scaling`.
+- analysis (pure): `scalar_observables`, `mixing_summary`, `energy_pvalues`, `phi_scaling`;
+- composed for the notebook: `setting_spectra`, `sample_predictions` (one sample's outputs
+  against the teacher's) and `setting_mixing` (every mixing measure of a setting in one call).
 
 Everything is computed in float64 (`ANALYSIS_DTYPE`) on the CPU unless a `device` is given.
 Arrays have chains first, then samples: observable "loss" is (B, S), "phi_top_eigs" (B, S, k).
@@ -24,7 +26,7 @@ import itertools
 import json
 import math
 import warnings
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass, replace
 from functools import partial
@@ -54,6 +56,7 @@ from fct.mixing import (
     ShortChainWarning,
     UndefinedMeasureError,
     as_float64,
+    autocorrelation,
     cross_chain_correlation,
     energy_test,
     initial_state_correlation,
@@ -221,6 +224,14 @@ def _data_of(setting: LargeDataSetting, n_test: int, device: torch.device) -> Se
 def setting_data(root, index: int, n_test: int = 128, device: str = DEFAULT_DEVICE) -> SettingData:
     """The training set and an `n_test`-point held-out set of setting `index` (`SettingData`)."""
     return _data_of(_setting(root, index), n_test, torch.device(device))
+
+
+def setting_spectra(root, index: int) -> ld.DataSpectra:
+    """`fct.large_data.data_spectra` of the setting's training set: the singular values of X
+    and Y and the commutator [XX^T, YY^T]. The data are a pure function of the config, so this
+    needs no training and works for a setting that has not run."""
+    train = setting_data(root, index, n_test=1).train
+    return ld.data_spectra(train.x, train.y)
 
 
 # --------------------------------------------------------------------------- loss curves
@@ -470,22 +481,82 @@ def setting_phi_summaries(root, index: int, device: str = DEFAULT_DEVICE) -> dic
 
 
 def phi_by_setting(
-    root, device: str = DEFAULT_DEVICE
+    root, device: str = DEFAULT_DEVICE, indices: Sequence[int] | None = None
 ) -> tuple[np.ndarray, list[dict[str, np.ndarray]]]:
-    """(N, summaries): the widths of the settings and each one's `setting_phi_summaries`.
-    UnfinishedSettingError if any setting is not done."""
+    """(N, summaries): the widths of the settings `indices` (default all) and each one's
+    `setting_phi_summaries`. UnfinishedSettingError if one of them is not done, ExpError for an
+    index out of range."""
     settings = large_data_settings(root)
-    summaries = [setting_phi_summaries(root, s.index, device) for s in settings]
-    return np.array([s.N for s in settings], dtype=float), summaries
+    chosen = settings if indices is None else [_pick(settings, i) for i in indices]
+    summaries = [setting_phi_summaries(root, s.index, device) for s in chosen]
+    return np.array([s.N for s in chosen], dtype=float), summaries
 
 
-def phi_scaling(root, weighted: bool = False, device: str = DEFAULT_DEVICE) -> ld.PhiScaling:
-    """`fct.large_data.phi_scaling_from_summaries` over the settings of the experiment: each
-    statistic's mean over the chains and samples of each width, its SE over the B chains (the
-    samples of a chain are autocorrelated: they are not pooled as independent draws) and the
-    log-log slopes against N (needs >= 3 widths)."""
-    widths, summaries = phi_by_setting(root, device)
+def _pick(settings: list[LargeDataSetting], index: int) -> LargeDataSetting:
+    if not 0 <= index < len(settings):
+        raise ExpError(f"index {index} is out of range; valid indices are 0..{len(settings) - 1}")
+    return settings[index]
+
+
+def phi_scaling(
+    root,
+    weighted: bool = False,
+    device: str = DEFAULT_DEVICE,
+    indices: Sequence[int] | None = None,
+) -> ld.PhiScaling:
+    """`fct.large_data.phi_scaling_from_summaries` over the settings `indices` (default all) of
+    the experiment: each statistic's mean over the chains and samples of each width, its SE over
+    the B chains (the samples of a chain are autocorrelated: they are not pooled as independent
+    draws) and the log-log slopes against N (needs >= 3 widths). `indices` lets a notebook fit
+    the settings that are done while others are still running."""
+    widths, summaries = phi_by_setting(root, device, indices)
     return ld.phi_scaling_from_summaries(widths, summaries, weighted)
+
+
+# --------------------------------------------------------------------------- predictions
+
+
+@dataclass(frozen=True)
+class Predictions:
+    """The outputs of every chain at one sample epoch against the teacher's noise-free targets:
+    `f_train` (B, P, D_out) and `f_test` (B, n_test, D_out) the chains' outputs, `y_train` and
+    `y_test` the targets, float64."""
+
+    epoch: int
+    f_train: np.ndarray
+    y_train: np.ndarray
+    f_test: np.ndarray
+    y_test: np.ndarray
+
+
+def sample_predictions(
+    root, index: int, sample: int = -1, n_test: int = 128, device: str = DEFAULT_DEVICE
+) -> Predictions:
+    """The outputs of all chains at the `sample`-th sample (a negative index counts from the
+    last; IndexError out of range) of setting `index`, on the training inputs and `n_test`
+    held-out ones. Loads that one sample file; nothing is cached. UnfinishedSettingError unless
+    the setting is done."""
+    setting = _done_setting(root, index)
+    _check_ensemble(setting.cfg)
+    schedule = sample_epochs(setting.cfg.train)
+    if not -len(schedule) <= sample < len(schedule):
+        raise IndexError(f"sample {sample} is out of range for {len(schedule)} samples per chain")
+    data = _data_of(setting, n_test, torch.device(device))
+    net = sample_net(
+        setting.cfg,
+        load_samples(setting.directory, setting.cfg)[sample],
+        device=torch.device(device),
+        dtype=ANALYSIS_DTYPE,
+    )
+    with torch.no_grad():
+        f_train, f_test = net(data.train.x)[1], net(data.test.x)[1]
+    return Predictions(
+        epoch=schedule[sample],
+        f_train=f_train.cpu().numpy(),
+        y_train=data.train.y.cpu().numpy(),
+        f_test=f_test.cpu().numpy(),
+        y_test=data.test.y.cpu().numpy(),
+    )
 
 
 # --------------------------------------------------------------------------- mixing
@@ -530,7 +601,9 @@ class MixingRow:
     `undefined[measure]`; `warnings` holds the messages of the `ShortChainWarning`s raised
     while computing the row (the estimates are then unreliable: see `fct.mixing`).
 
-    tau_int and ess are (B,) per chain; multichain_ess is the split rank-normalised one."""
+    tau_int and ess are (B,) per chain; multichain_ess is the split rank-normalised one; acf
+    (B, S) the autocorrelation function of each chain (`fct.mixing.autocorrelation`), defined
+    where tau_int is (the reason is then in `undefined["tau_int"]`)."""
 
     name: str
     tau_int: np.ndarray | None
@@ -541,6 +614,7 @@ class MixingRow:
     initial: InitialCorrelation | None
     undefined: dict[str, str]
     warnings: tuple[str, ...]
+    acf: np.ndarray | None = None
 
 
 def _attempt(undefined: dict[str, str], measure: str, compute: Callable):
@@ -564,7 +638,8 @@ def _mixing_row(name: str, theta: np.ndarray, theta0: np.ndarray) -> MixingRow:
         r_hat = _attempt(undefined, "rhat", partial(rhat, theta))
         cross = _attempt(undefined, "cross_chain", partial(cross_chain_correlation, theta))
         init = _attempt(undefined, "initial", partial(initial_state_correlation, theta, theta0))
-    return MixingRow(name, tau, ess, mc_ess, r_hat, cross, init, undefined, tuple(short))
+    acf = None if tau is None else autocorrelation(theta)
+    return MixingRow(name, tau, ess, mc_ess, r_hat, cross, init, undefined, tuple(short), acf)
 
 
 def mixing_summary(obs: SampleObservables) -> list[MixingRow]:
@@ -680,3 +755,28 @@ def energy_pvalues(
     return PairwiseEnergy(
         names, step, n_points, pairs, pvalues, qq_uniform, qq_observed, None, tuple(short)
     )
+
+
+@dataclass(frozen=True)
+class SettingMixing:
+    """Everything the mixing figures of one setting draw: its observables, one `MixingRow` per
+    scalar observable and the pairwise energy tests."""
+
+    obs: SampleObservables
+    rows: list[MixingRow]
+    energy: PairwiseEnergy
+
+
+def setting_mixing(
+    root,
+    index: int,
+    seed: int = 0,
+    n_permutations: int = 999,
+    max_pairs: int | None = None,
+    device: str = DEFAULT_DEVICE,
+) -> SettingMixing:
+    """`sample_observables`, `mixing_summary` and `energy_pvalues` of setting `index`. The
+    permutations are drawn from `np.random.default_rng(seed)`, so the p-values repeat."""
+    obs = sample_observables(root, index, device=device)
+    energy = energy_pvalues(obs, np.random.default_rng(seed), n_permutations, max_pairs)
+    return SettingMixing(obs, mixing_summary(obs), energy)

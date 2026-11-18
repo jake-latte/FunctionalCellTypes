@@ -713,7 +713,7 @@ def test_two_widths_are_too_few_for_a_slope_and_the_error_says_so(large_data_tin
 def test_phi_scaling_is_phi_across_settings_of_the_per_setting_summaries(root, monkeypatch):
     _widths, summaries = lv.phi_by_setting(root)
     three = ([8, 16, 32], [*summaries, summaries[1]])
-    monkeypatch.setattr(lv, "phi_by_setting", lambda r, d="cpu": three)
+    monkeypatch.setattr(lv, "phi_by_setting", lambda r, d="cpu", indices=None: three)
     got = lv.phi_scaling(root)
     expected = ld.phi_scaling_from_summaries(*three)
     assert got.slopes == expected.slopes
@@ -740,7 +740,7 @@ def test_phi_scaling_ses_are_the_true_se_for_autocorrelated_chains(root, monkeyp
     for r in range(R):
         summary = {n: 5.0 + x[r] for n in names}
         monkeypatch.setattr(
-            lv, "phi_by_setting", lambda root, d="cpu", s=summary: ([8, 16, 32], [s] * 3)
+            lv, "phi_by_setting", lambda root, d="cpu", indices=None, s=summary: ([8, 16, 32], [s] * 3)
         )
         ses.append(lv.phi_scaling(root).ses["diag_mean"][0])
     assert np.sqrt(np.mean(np.square(ses))) == pytest.approx(np.sqrt(true_var), rel=0.1)
