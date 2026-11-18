@@ -12,18 +12,24 @@
 #    bash jobs/large_data.sh ROOT --submit [--index X]       # X = N (one setting) or A:B (A .. B-1)
 #    bash jobs/large_data.sh ROOT --list | --status
 #
-#  Resources. The cost of a setting grows like N^3 (the forward and backward passes are
-#  P x D x N products, with P and D proportional to N), so the largest setting sets the limit;
-#  the smaller ones finish in a fraction of it (about 1/8 per halving of N). Measured on a
-#  32-thread CPU at B = 8, float64, per epoch: 0.017 s at N = 128, 0.047 s at 256, 0.26 s at 512,
-#  about 1.5 s at 1024. n_epochs = 20000, so N = 1024 takes about 8 h on that CPU, N = 512 about
-#  1.5 h and N <= 256 under 20 min. No GPU timing was taken (the timing host has none), so the
-#  GPU figure is an assumption: a data-centre GPU does float64 matrix products several times
-#  faster than that CPU, and a consumer one may not, hence 12 h, the largest setting's CPU time
-#  plus half. If N = 1024 does not finish, `exp run` resumes from its latest checkpoint
-#  (save_int 5000): resubmit with `--index 4`. Memory: B = 8 networks of two N x D matrices plus
-#  the P x D data at N = 1024 are under 1 GB, and the spectrum monitor's decompositions of
-#  P x N maps add a few GB, so 16 GB is ample.
+#  Resources. One GPU of any type on the default gpu partition (no GPU constraint). The cost of
+#  a setting grows like N^3 (the forward and backward passes are P x D x N products, with P and
+#  D proportional to N), so N = 1024 sets the limit and the smaller settings finish in a fraction
+#  of it. The preset trains in float32 (see its description for why that is safe). Measured on
+#  an NVIDIA RTX 4500 Ada (24 GB), B = 8, N = 1024 (P = 2048, D = 1024), SGLD:
+#    - 0.0178 s per epoch (float64 on the same card: 0.32 s), peak GPU memory 0.67 GB;
+#    - the spectrum monitor, 8 members: 0.27 s on the first call, then about 0.015 s, 20 calls
+#      (monitor_int 1000);
+#    - checkpoints (save_int 5000) and final.pt: a few seconds in all;
+#    - so 20000 epochs take about 6 minutes (356 s of epochs plus about 10 s of the rest).
+#  The limit is 1 h, three times that rounded up to a whole hour, one limit for every task (the
+#  smaller N take minutes). If a task does not finish, `exp run` resumes from its latest
+#  checkpoint: resubmit with `--index 4`. float32 matrix products must not run as TF32 (about
+#  1e-3 precision on Ampere and newer): nothing in fct enables it, and
+#  tests/test_large_data_exp.py::test_float32_training_does_not_enable_tf32 guards that.
+#  CPUs and memory: the GPU does the work, the host only drives it and writes checkpoints, so
+#  4 CPUs and 8 GB (the CUDA context and torch take a few GB; the data and checkpoints under
+#  0.2 GB) are modest and ample.
 #
 #  The #SBATCH header below is read by sbatch from this file, which is the one submitted. SLURM
 #  runs it directly per array task (ROOT as its only argument).
@@ -37,8 +43,8 @@
 #SBATCH --exclude=gpu-380-10,gpu-380-12,gpu-380-14
 #SBATCH -N 1
 #SBATCH --cpus-per-task=4
-#SBATCH --mem=16G
-#SBATCH -t 0-12:00
+#SBATCH --mem=8G
+#SBATCH -t 0-01:00
 
 # SLURM executes a copy of this file from its spool directory, so inside a task the project
 # is the one --submit passed in FCT_PROJECT; interactively it is derived from this file.
