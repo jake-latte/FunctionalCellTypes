@@ -213,6 +213,20 @@ def test_weighted_loglog_slope_uses_the_given_standard_errors():
         ld.loglog_slope(N, y, y_se=np.zeros(6))
 
 
+def test_scaling_from_summaries_equals_scaling_from_phi():
+    """Summaries computed one Phi at a time give the table the whole Phi arrays give."""
+    Ns = [16, 32, 64]
+    phis = _random_phis(Ns, "relu")
+    direct = ld.phi_across_settings(Ns, phis, weighted=True)
+    kept = ld.phi_scaling_from_summaries(Ns, [ld.phi_summary(p) for p in phis], weighted=True)
+    for name in direct.values:
+        np.testing.assert_array_equal(kept.values[name], direct.values[name])
+        np.testing.assert_array_equal(kept.ses[name], direct.ses[name])
+    assert kept.slopes == direct.slopes
+    with pytest.raises(ValueError, match="one summary per width"):
+        ld.phi_scaling_from_summaries([8, 16], [ld.phi_summary(phis[0])])
+
+
 def test_phi_across_settings_validates():
     with pytest.raises(ValueError, match="phis"):
         ld.phi_across_settings([8, 16], [np.eye(3)])

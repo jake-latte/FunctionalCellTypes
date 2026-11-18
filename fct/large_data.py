@@ -293,7 +293,20 @@ def phi_across_settings(N: Sequence[float], phis: Sequence, weighted: bool = Fal
     widths = as_float64(N, "N", (1,))
     if len(phis) != widths.size:
         raise ValueError(f"phis must hold one Phi per width: {len(phis)} for {widths.size} widths")
-    summaries = [phi_summary(phi) for phi in phis]
+    return phi_scaling_from_summaries(widths, [phi_summary(phi) for phi in phis], weighted)
+
+
+def phi_scaling_from_summaries(
+    N: Sequence[float], summaries: Sequence[Mapping[str, np.ndarray]], weighted: bool = False
+) -> PhiScaling:
+    """`phi_across_settings` from the `phi_summary` of each width's Phi instead of Phi itself,
+    for Phi too large to keep for every sample: each width's summary maps every statistic to
+    an array over that width's samples (any shape), averaged and slope-fitted as there."""
+    widths = as_float64(N, "N", (1,))
+    if len(summaries) != widths.size:
+        raise ValueError(
+            f"summaries must hold one summary per width: {len(summaries)} for {widths.size} widths"
+        )
     names = list(summaries[0])
     values = {name: np.array([s[name].mean() for s in summaries]) for name in names}
     ses = {name: np.array([_se_of_mean(s[name]) for s in summaries]) for name in names}
