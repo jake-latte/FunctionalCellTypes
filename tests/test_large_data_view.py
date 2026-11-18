@@ -33,6 +33,7 @@ from fct.train import (
 )
 
 CPU = torch.device("cpu")
+SPEC = lv.ObservableSpec()
 
 
 @pytest.fixture
@@ -47,7 +48,7 @@ def _setting(root, i):
     return lv.large_data_settings(root)[i]
 
 
-def _inputs(root, i, spec=lv.ObservableSpec()):
+def _inputs(root, i, spec=SPEC):
     """ObservableInputs rebuilt from the data alone, as the test's own reference."""
     setting = _setting(root, i)
     data = lv.setting_data(root, i, spec.n_test)
@@ -230,7 +231,10 @@ def test_initial_observables_are_those_of_nets_built_from_member_seed(root, tiny
         )
         expected = ld.observables(net, inputs)
         for name, value in expected.items():
-            np.testing.assert_allclose(obs[i].initial[name][b], value.numpy(), rtol=1e-12)
+            # the batched and the single-network forward pass differ by round-off
+            np.testing.assert_allclose(
+                obs[i].initial[name][b], value.numpy(), rtol=1e-9, atol=1e-12
+            )
 
 
 def test_initial_state_differs_from_the_samples_and_between_chains(tiny_obs):
@@ -473,9 +477,7 @@ def test_undefined_measures_record_why_instead_of_raising(B, S, undefined):
 
 
 def test_a_constant_observable_records_why_instead_of_raising():
-    obs = lv.SampleObservables(
-        np.arange(40), {"c": np.ones((5, 40))}, {"c": np.arange(5.0)}, {}
-    )
+    obs = lv.SampleObservables(np.arange(40), {"c": np.ones((5, 40))}, {"c": np.arange(5.0)}, {})
     (row,) = lv.mixing_summary(obs)
     assert "constant" in row.undefined["tau_int"]
     assert row.rhat is None
@@ -566,7 +568,7 @@ def test_two_widths_are_too_few_for_a_slope_and_the_error_says_so(large_data_tin
 
 
 def test_phi_scaling_is_phi_across_settings_of_the_per_setting_summaries(root, monkeypatch):
-    widths, summaries = lv.phi_by_setting(root)
+    _widths, summaries = lv.phi_by_setting(root)
     three = ([8, 16, 32], [*summaries, summaries[1]])
     monkeypatch.setattr(lv, "phi_by_setting", lambda r: three)
     got = lv.phi_scaling(root)
@@ -577,6 +579,35 @@ def test_phi_scaling_is_phi_across_settings_of_the_per_setting_summaries(root, m
     ses = got.ses["fro_over_P"][0]
     flat = summaries[0]["fro_over_P"].ravel()
     assert ses == pytest.approx(flat.std(ddof=1) / np.sqrt(12))
+
+
+def test_phi_scaling_over_three_trained_widths_equals_phi_across_settings(tmp_path):
+    """Three widths trained through the CLI: the slopes exist and the table equals
+    `phi_across_settings` of the whole Phi of every sample, built independently here."""
+    from fct.exp import ExpConfig, exp_text, preset
+
+    dump = preset("large_data_tiny").model_dump()
+    dump["axes"] = {"net.N": [8, 12, 16]}
+    root = tmp_path / "three"
+    root.mkdir()
+    (root / "exp.json").write_text(exp_text(ExpConfig.model_validate(dump)))
+    for i in range(3):
+        assert main(["exp", "run", str(root), "--index", str(i)]) == 0
+    got = lv.phi_scaling(root)
+    phis = []
+    for s in lv.large_data_settings(root):
+        x = lv.setting_data(root, s.index).train.x
+        samples = load_samples(s.directory, s.cfg)
+        phis.append(
+            torch.stack([ld.order_parameter(sample_net(s.cfg, smp), x) for smp in samples], dim=1)
+        )  # (B, S, P, P)
+    expected = ld.phi_across_settings([8, 12, 16], phis)
+    assert set(got.slopes) == set(ld.POSITIVE_STATISTICS)
+    for name in expected.values:
+        np.testing.assert_allclose(got.values[name], expected.values[name], rtol=1e-9, atol=1e-12)
+        np.testing.assert_allclose(got.ses[name], expected.ses[name], rtol=1e-9, atol=1e-12)
+    for name, (slope, se) in expected.slopes.items():
+        assert got.slopes[name] == pytest.approx((slope, se), rel=1e-6)
 
 
 def test_load_exp_of_the_session_root_is_the_tiny_preset(large_data_tiny_root):

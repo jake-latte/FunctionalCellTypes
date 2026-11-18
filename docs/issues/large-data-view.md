@@ -1,7 +1,7 @@
 ---
 type: infrastructure
 complexity: complex
-status: in progress
+status: in review
 ---
 
 <!-- status: todo | in progress | in review | done | blocked |
@@ -45,3 +45,19 @@ Inputs: an exp ROOT from `large_data` or `large_data_tiny`. That means SGLD with
 - It is lazy: no function holds every sample of a setting in memory at once, beyond the (B, S, k) observable arrays.
 - An unfinished setting (not trained, or mid-run) is reported clearly and never read as complete.
 - The full suite is green.
+
+## Final interface (as built)
+All take ROOT and a setting index unless noted; the module is `fct/large_data_view.py`.
+- `large_data_settings(root) -> list[LargeDataSetting]` (index, N, P, D, nu, alpha, directory, status, cfg, `done`). nu and alpha are P/N and P/D from the config, checked against setting.json when it exists (ExpError on a difference), so they also exist for a setting that has not run.
+- `setting_data(root, i, n_test=128) -> SettingData(train, test, test_seed)`. The teacher has no label noise, so `test.y` is noise-free. Generated in memory; nothing is written.
+- `loss_curves(root, i) -> LossCurves(epochs (T,), loss (B, T), sample_epochs (S,))`.
+- `sample_observables(root, i, spec=None) -> SampleObservables(epochs, observables, initial, phi)`; `ObservableSpec(n_dirs=3, n_eigs=3, n_test=128)`. Besides the observables of `fct.large_data.observables` it holds "test_mse" (against the noise-free teacher) and the `phi_summary` statistics (B, S) of Phi, measured in the same pass over the samples. Cache: SETTING/analysis/sample_observables.pt, key = train hash, spec, sample schedule, `OBSERVABLE_DEFINITION`; a mismatch raises StaleCacheError naming the fields, an unreadable file raises ValueError, a leftover `.tmp` is ignored.
+- `scalar_observables(obs)`, `mixing_summary(obs) -> list[MixingRow]`, `energy_pvalues(obs, rng, n_permutations=999, max_pairs=None) -> PairwiseEnergy` (all pairs b < c; with `max_pairs`, a random subset drawn with `rng`).
+- `setting_phi_summaries(root, i)`, `phi_by_setting(root) -> (N, summaries)`, `phi_scaling(root, weighted=False) -> PhiScaling`.
+- `UnfinishedSettingError(ExpError)`: raised by every reader that touches training artefacts, for any status but "done", including a setting whose sample files exist but whose final.pt does not.
+- Added to `fct.large_data`: `phi_scaling_from_summaries`, which `phi_across_settings` now calls; Phi of every sample never has to be held at once.
+
+## Notes
+- tests/conftest.py gains the session fixture `large_data_tiny_root` (trained once through `fct exp run`).
+- Phi (B, P, P) of one sample is formed per sample for the summaries; at the largest large_data setting that is B P^2 float64 for one sample, not for all.
+- "f_test" is (B, S, n_test D_out) in the cache; lower `n_test` if that is too big at large D.
