@@ -412,3 +412,30 @@ def test_energy_test_refuses_too_many_points():
     rng = np.random.default_rng(32)
     with pytest.raises(ValueError, match="max_points"):
         mx.energy_test(rng.standard_normal((4, 30)), rng, max_points=100)
+
+
+@pytest.mark.parametrize(
+    "call",
+    [
+        lambda: mx.integrated_autocorr_time(np.zeros((3, 4))),  # too few draws
+        lambda: mx.integrated_autocorr_time(np.ones((3, 20))),  # constant
+        lambda: mx.multichain_ess(np.arange(40.0).reshape(4, 10)[:, :6]),  # split needs S >= 10
+        lambda: mx.rhat(np.ones((4, 20))),  # constant
+        lambda: mx.cross_chain_correlation(np.zeros((2, 10))),  # too few chains
+        lambda: mx.initial_state_correlation(np.arange(40.0).reshape(4, 10), np.ones(4)),
+    ],
+)
+def test_undefined_measures_raise_the_undefined_error_a_value_error(call):
+    with pytest.raises(mx.UndefinedMeasureError):
+        call()
+    assert issubclass(mx.UndefinedMeasureError, ValueError)
+
+
+def test_bad_input_raises_a_plain_value_error_not_the_undefined_one():
+    for call in (
+        lambda: mx.initial_state_correlation(np.zeros((4, 10)), np.zeros(5)),  # shape
+        lambda: mx.integrated_autocorr_time(np.full((3, 20), np.nan)),  # non-finite
+    ):
+        with pytest.raises(ValueError) as caught:
+            call()
+        assert not isinstance(caught.value, mx.UndefinedMeasureError)

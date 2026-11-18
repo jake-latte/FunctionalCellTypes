@@ -7,6 +7,7 @@ Three samples are too few for most mixing measures, so the defined paths of `mix
 the tiny run. Nothing here writes into the session's root: tests that write copy it first."""
 
 import gc
+import math
 import shutil
 import warnings
 import weakref
@@ -21,18 +22,21 @@ from fct import mixing
 from fct.cache import StaleCacheError, cache_paths, read_field
 from fct.cli import main
 from fct.config import resolve_dtype
-from fct.exp import ExpError, load_exp, setting_config
+from fct.exp import ExpError, extend_experiment, load_exp, setting_config
 from fct.model import member_seed
+from fct.phase_view import TEST_SEED_OFFSET
 from fct.samples import SampleSet
 from fct.train import (
     load_samples,
     loss_coefficients,
     make_net_from_config,
+    make_weight_penalty,
     sample_net,
     train_hash,
 )
 
 CPU = torch.device("cpu")
+MIN_POINTS = lv.MIN_POINTS_PER_CHAIN
 SPEC = lv.ObservableSpec()
 
 
@@ -48,7 +52,7 @@ def _setting(root, i):
     return lv.large_data_settings(root)[i]
 
 
-def _inputs(root, i, spec=SPEC):
+def _inputs(root, i, spec=SPEC, weight_penalty=None):
     """ObservableInputs rebuilt from the data alone, as the test's own reference."""
     setting = _setting(root, i)
     data = lv.setting_data(root, i, spec.n_test)
@@ -59,6 +63,7 @@ def _inputs(root, i, spec=SPEC):
         loss_coefficients(setting.cfg.train),
         n_dirs=spec.n_dirs,
         n_eigs=spec.n_eigs,
+        weight_penalty=weight_penalty,
     )
 
 
@@ -179,47 +184,59 @@ def test_shapes_have_chains_then_samples_then_the_observable(tiny_obs):
     assert shapes["loss"] == shapes["mse"] == shapes["phi_trace"] == shapes["test_mse"] == (4, 3)
     assert shapes["phi_top_eigs"] == (4, 3, spec.n_eigs)
     assert shapes["phi_proj"] == (4, 3, spec.n_dirs)
-    assert shapes["f_test"] == (4, 3, spec.n_test * 8)
+    assert "f_test" not in shapes  # B x n_test x D_out per sample, and nothing reads it
     assert all(v.shape == (4,) + shapes[k][2:] for k, v in small.initial.items())
     assert set(small.initial) == set(small.observables)
-    assert all(v.shape == (4, 3) for v in small.phi.values())
+
+
+def test_everything_is_float64(tiny_obs):
+    _, (small, _) = tiny_obs
+    assert {v.dtype for v in small.observables.values()} == {np.dtype("float64")}
+    assert {v.dtype for v in small.initial.values()} == {np.dtype("float64")}
 
 
 @pytest.mark.parametrize("i", [0, 1])
 @pytest.mark.parametrize("s", [0, 2])
 def test_one_samples_observables_equal_large_data_observables_on_its_net(root, tiny_obs, i, s):
+    """The reference is the library's own observables on `sample_net`, with the loss's weight
+    penalty built by make_weight_penalty as in training."""
     _, obs = tiny_obs
     setting = _setting(root, i)
     net = sample_net(setting.cfg, load_samples(setting.directory, setting.cfg)[s])
-    expected = ld.observables(net, _inputs(root, i))
+    data = lv.setting_data(root, i)
+    inputs = _inputs(root, i, weight_penalty=make_weight_penalty(setting.cfg, net))
+    expected = ld.observables(net, inputs)
+    expected.pop("f_test")
+    assert set(obs[i].observables) == {*expected, "test_mse"}
     for name, value in expected.items():
         np.testing.assert_allclose(obs[i].observables[name][:, s], value.numpy(), rtol=1e-12)
+    f = ld.observables(net, inputs)["f_test"].reshape(4, *data.test.y.shape)
+    mse = ((f - data.test.y) ** 2).mean(dim=(-2, -1))
+    np.testing.assert_allclose(obs[i].observables["test_mse"][:, s], mse.numpy(), rtol=1e-12)
 
 
-def test_test_mse_is_the_mean_squared_error_against_the_noise_free_teacher(root, tiny_obs):
-    _, obs = tiny_obs
-    data = lv.setting_data(root, 0)
-    f = obs[0].observables["f_test"].reshape(4, 3, *data.test.y.shape)
-    expected = ((f - data.test.y.numpy()) ** 2).mean(axis=(-2, -1))
-    np.testing.assert_allclose(obs[0].observables["test_mse"], expected, rtol=1e-12)
-
-
-def test_phi_summaries_equal_the_summary_of_phi_on_the_samples_net(root, tiny_obs):
-    _, obs = tiny_obs
+def test_phi_summaries_equal_the_summary_of_the_explicit_phi_on_the_samples_net(root):
+    summaries = lv.setting_phi_summaries(root, 1)
     setting = _setting(root, 1)
     data = lv.setting_data(root, 1)
     net = sample_net(setting.cfg, load_samples(setting.directory, setting.cfg)[1])
     expected = ld.phi_summary(ld.order_parameter(net, data.train.x))
-    assert set(obs[1].phi) == set(expected)
+    assert set(summaries) == set(expected)
     for name, value in expected.items():
-        np.testing.assert_allclose(obs[1].phi[name][:, 1], value, rtol=1e-10)
+        assert summaries[name].shape == (4, 3)
+        atol = 1e-7 if name == "offdiag_std" else 1e-12
+        np.testing.assert_allclose(summaries[name][:, 1], value, rtol=1e-9, atol=atol)
     # tr(Phi) / P is both an observable and a summary
-    np.testing.assert_allclose(obs[1].phi["diag_mean"], obs[1].observables["phi_trace"], rtol=1e-10)
+    observed = lv.sample_observables(root, 1).observables["phi_trace"]
+    np.testing.assert_allclose(summaries["diag_mean"], observed, rtol=1e-10)
 
 
 @pytest.mark.parametrize("i", [0, 1])
 def test_initial_observables_are_those_of_nets_built_from_member_seed(root, tiny_obs, i):
-    """Chain b starts as the single network seeded with member_seed(net.seed, b)."""
+    """Chain b starts as the single network seeded with member_seed(net.seed, b): the stored
+    initial observables of the batched ensemble equal that network's. The weights are the
+    same float64 numbers; the batched and the single-network passes sum in different orders, so
+    they agree to a few ulp (rtol 1e-12, atol 1e-15), not to the bit."""
     _, obs = tiny_obs
     setting = _setting(root, i)
     cfg, inputs = setting.cfg, _inputs(root, i)
@@ -230,11 +247,21 @@ def test_initial_observables_are_those_of_nets_built_from_member_seed(root, tiny
             cfg.model_copy(update={"net": net_cfg}), D_in, D_out, CPU, resolve_dtype(cfg.dtype)
         )
         expected = ld.observables(net, inputs)
+        expected.pop("f_test")
         for name, value in expected.items():
-            # the batched and the single-network forward pass differ by round-off
             np.testing.assert_allclose(
-                obs[i].initial[name][b], value.numpy(), rtol=1e-9, atol=1e-12
+                obs[i].initial[name][b], value.numpy(), rtol=1e-12, atol=1e-15, err_msg=name
             )
+
+
+@pytest.mark.parametrize("i", [0, 1])
+def test_the_initial_loss_is_the_first_loss_training_logged(root, tiny_obs, i):
+    """An independent check of the rebuilt initial state: epoch 0's loss in final.pt's history
+    is computed by training on the net it built, before the first step."""
+    _, obs = tiny_obs
+    history = read_field(cache_paths(_setting(root, i).directory).train / "final.pt", "history")
+    assert history["epoch"][0] == 0
+    np.testing.assert_allclose(obs[i].initial["loss"], history["loss"][0], rtol=1e-12)
 
 
 def test_initial_state_differs_from_the_samples_and_between_chains(tiny_obs):
@@ -268,7 +295,7 @@ def test_a_second_call_reads_the_cache_and_loads_no_sample(root, monkeypatch):
     second = lv.sample_observables(root, 0)
     assert loads == []
     np.testing.assert_array_equal(second.epochs, first.epochs)
-    for part in ("observables", "initial", "phi"):
+    for part in ("observables", "initial"):
         for name, value in getattr(first, part).items():
             np.testing.assert_array_equal(getattr(second, part)[name], value)
 
@@ -365,7 +392,7 @@ def _synthetic(B=6, S=60, k=2, rho=0.0, offset=0.0, seed=0) -> lv.SampleObservab
     names = ["a", "b"][:k]
     observables = {n: theta[..., j] for j, n in enumerate(names)}
     initial = {n: rng.standard_normal(B) for n in names}
-    return lv.SampleObservables(np.arange(S), observables, initial, {})
+    return lv.SampleObservables(np.arange(S), observables, initial)
 
 
 def _row(table, name):
@@ -393,15 +420,10 @@ def test_mixing_summary_equals_direct_calls_of_fct_mixing():
             assert row.undefined == {}
 
 
-def test_vector_observables_are_expanded_by_component_and_f_test_is_left_out():
+def test_vector_observables_are_expanded_by_component():
     obs = _synthetic(k=2)
     vector = np.stack([obs.observables["a"], obs.observables["b"]], axis=-1)
-    obs = lv.SampleObservables(
-        obs.epochs,
-        {"v": vector, "f_test": np.zeros((6, 60, 5))},
-        {"v": np.zeros((6, 2)), "f_test": np.zeros((6, 5))},
-        {},
-    )
+    obs = lv.SampleObservables(obs.epochs, {"v": vector}, {"v": np.zeros((6, 2))})
     names, theta, theta0 = lv.scalar_observables(obs)
     assert names == ["v[0]", "v[1]"] and theta.shape == (6, 60, 2) and theta0.shape == (6, 2)
     np.testing.assert_array_equal(theta[..., 1], vector[..., 1])
@@ -429,7 +451,7 @@ def test_chains_stuck_at_their_initial_state_correlate_fully_with_it():
     B, S = 8, 30
     theta0 = rng.standard_normal(B)
     theta = theta0[:, None] + 1e-3 * rng.standard_normal((B, S))
-    obs = lv.SampleObservables(np.arange(S), {"a": theta}, {"a": theta0}, {})
+    obs = lv.SampleObservables(np.arange(S), {"a": theta}, {"a": theta0})
     (row,) = lv.mixing_summary(obs)
     assert np.all(row.initial.r > 0.99)
 
@@ -472,15 +494,22 @@ def test_undefined_measures_record_why_instead_of_raising(B, S, undefined):
     assert set(row.undefined) == undefined
     assert all(len(reason) > 10 for reason in row.undefined.values())
     for measure in undefined:
-        assert getattr(row, measure if measure != "tau_int" else "tau_int") is None
+        assert getattr(row, measure) is None
     assert (row.ess is None) == ("tau_int" in undefined)
 
 
 def test_a_constant_observable_records_why_instead_of_raising():
-    obs = lv.SampleObservables(np.arange(40), {"c": np.ones((5, 40))}, {"c": np.arange(5.0)}, {})
+    obs = lv.SampleObservables(np.arange(40), {"c": np.ones((5, 40))}, {"c": np.arange(5.0)})
     (row,) = lv.mixing_summary(obs)
     assert "constant" in row.undefined["tau_int"]
     assert row.rhat is None
+
+
+def test_a_shape_error_raises_instead_of_being_reported_as_undefined():
+    obs = _synthetic(B=6)
+    bad = lv.SampleObservables(obs.epochs, obs.observables, {"a": np.zeros(7), "b": np.zeros(7)})
+    with pytest.raises(ValueError, match="theta0 must have shape"):
+        lv.mixing_summary(bad)
 
 
 def test_non_finite_values_raise():
@@ -501,7 +530,6 @@ def test_the_tiny_run_reports_every_measure_as_a_value_or_a_reason(tiny_obs):
         assert row.ess is None
         for measure in ("cross_chain", "initial"):
             assert (measure in row.undefined) != (getattr(row, measure) is not None)
-        assert "f_test" not in row.name
 
 
 # --------------------------------------------------------------------------- energy p-values
@@ -509,10 +537,11 @@ def test_the_tiny_run_reports_every_measure_as_a_value_or_a_reason(tiny_obs):
 
 def test_energy_pvalues_are_the_pairwise_energy_tests_in_row_major_pair_order():
     obs = _synthetic(B=5, S=30, seed=8)
-    result = lv.energy_pvalues(obs, np.random.default_rng(0), n_permutations=99)
+    result = lv.energy_pvalues(obs, np.random.default_rng(0), n_permutations=99, thin=1)
     names, theta, _ = lv.scalar_observables(obs)
     pairs = [(b, c) for b in range(5) for c in range(b + 1, 5)]
     assert result.pairs.tolist() == [list(p) for p in pairs] and result.names == names
+    assert (result.thin, result.n_points, result.undefined) == (1, 30, None)
     rng = np.random.default_rng(0)
     expected = [mixing.energy_test(theta[list(p)], rng, 99).pvalues[0] for p in pairs]
     np.testing.assert_array_equal(result.pvalues, expected)
@@ -520,13 +549,81 @@ def test_energy_pvalues_are_the_pairwise_energy_tests_in_row_major_pair_order():
     np.testing.assert_allclose(result.qq_uniform, (np.arange(10) + 0.5) / 10)
 
 
+def test_an_integer_thin_uses_every_thin_th_sample_from_the_first():
+    obs = _synthetic(B=4, S=40, seed=11)
+    result = lv.energy_pvalues(obs, np.random.default_rng(0), n_permutations=49, thin=4)
+    _, theta, _ = lv.scalar_observables(obs)
+    rng = np.random.default_rng(0)
+    expected = [
+        mixing.energy_test(theta[list(p)][:, ::4], rng, 49).pvalues[0] for p in result.pairs
+    ]
+    assert (result.thin, result.n_points) == (4, 10)
+    np.testing.assert_array_equal(result.pvalues, expected)
+
+
+def test_auto_thin_is_twice_the_largest_tau_over_chains_and_observables():
+    obs = _synthetic(B=6, S=1500, rho=0.9, seed=12)
+    _, theta, _ = lv.scalar_observables(obs)
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore", mixing.ShortChainWarning)
+        taus = [mixing.integrated_autocorr_time(theta[..., j]).mean() for j in range(2)]
+    assert lv.auto_thin(theta) == math.ceil(2 * max(taus))
+    assert 25 <= lv.auto_thin(theta) <= 60  # tau_int = (1 + rho) / (1 - rho) = 19
+
+
+def test_identically_distributed_autocorrelated_chains_are_not_rejected_with_auto_thin():
+    """Ground truth: AR(1) chains with rho = 0.9 (tau_int = 19), all of one distribution. Over 10
+    replicates of B = 6 chains (150 pairs) at most 10% of the pairs fall below the 5% level
+    (nominal 5%; without thinning nearly all of them do)."""
+    rejected = []
+    for seed in range(10):
+        obs = _synthetic(B=6, S=1500, k=1, rho=0.9, seed=100 + seed)
+        result = lv.energy_pvalues(obs, np.random.default_rng(seed), n_permutations=99)
+        assert result.undefined is None and result.n_points >= MIN_POINTS
+        rejected.append(result.pvalues < 0.05)
+    assert np.concatenate(rejected).mean() <= 0.10
+
+
+def test_a_shifted_autocorrelated_chain_is_still_detected_after_thinning():
+    obs = _synthetic(B=5, S=1500, k=1, rho=0.9, seed=13)
+    shifted = {"a": obs.observables["a"].copy()}
+    shifted["a"][0] += 3.0  # the chains' stationary sd is 1
+    shifted_obs = lv.SampleObservables(obs.epochs, shifted, obs.initial)
+    result = lv.energy_pvalues(shifted_obs, np.random.default_rng(1), n_permutations=199)
+    with_zero = (result.pairs == 0).any(axis=1)
+    assert result.thin > 1
+    assert with_zero.sum() == 4 and np.all(result.pvalues[with_zero] <= 0.02)
+
+
+def test_chains_too_short_for_their_autocorrelation_are_undefined_with_the_reason():
+    """tau_int = 19 at S = 40: thinning by 2 tau leaves fewer than 5 points per chain."""
+    obs = _synthetic(B=6, S=40, k=1, rho=0.9, seed=14)
+    result = lv.energy_pvalues(obs, np.random.default_rng(0))
+    assert result.pvalues is None and result.pairs is None and result.qq_observed is None
+    assert result.thin >= 8 and result.n_points < MIN_POINTS
+    assert "points per chain" in result.undefined and str(MIN_POINTS) in result.undefined
+    assert result.warnings  # the short-chain warnings of the tau estimate are reported
+
+
+def test_auto_thin_with_too_few_samples_for_tau_is_undefined_with_the_reason():
+    result = lv.energy_pvalues(_synthetic(B=4, S=3), np.random.default_rng(0))
+    assert result.pvalues is None and result.thin is None
+    assert "tau_int" in result.undefined and "S >= 5" in result.undefined
+
+
+@pytest.mark.parametrize("thin", [0, -1, 1.5, "none", True])
+def test_a_bad_thin_is_refused(thin):
+    with pytest.raises(ValueError, match="thin"):
+        lv.energy_pvalues(_synthetic(B=4, S=30), np.random.default_rng(0), thin=thin)
+
+
 def test_a_chain_from_another_distribution_gets_small_pvalues_with_every_other_chain():
     obs = _synthetic(B=5, S=40, seed=9)
     shifted = {k: v.copy() for k, v in obs.observables.items()}
     for v in shifted.values():
         v[0] += 4.0
-    obs = lv.SampleObservables(obs.epochs, shifted, obs.initial, {})
-    result = lv.energy_pvalues(obs, np.random.default_rng(1), n_permutations=199)
+    obs = lv.SampleObservables(obs.epochs, shifted, obs.initial)
+    result = lv.energy_pvalues(obs, np.random.default_rng(1), n_permutations=199, thin=1)
     with_zero = (result.pairs == 0).any(axis=1)
     assert with_zero.sum() == 4 and np.all(result.pvalues[with_zero] <= 0.01)
     assert np.all(result.pvalues[~with_zero] > 0.01)
@@ -534,20 +631,25 @@ def test_a_chain_from_another_distribution_gets_small_pvalues_with_every_other_c
 
 def test_max_pairs_draws_a_reproducible_subset_of_distinct_pairs():
     obs = _synthetic(B=6, S=20, seed=10)
-    a = lv.energy_pvalues(obs, np.random.default_rng(2), n_permutations=19, max_pairs=4)
-    b = lv.energy_pvalues(obs, np.random.default_rng(2), n_permutations=19, max_pairs=4)
+    kw = {"n_permutations": 19, "thin": 1}
+    a = lv.energy_pvalues(obs, np.random.default_rng(2), max_pairs=4, **kw)
+    b = lv.energy_pvalues(obs, np.random.default_rng(2), max_pairs=4, **kw)
     assert a.pairs.shape == (4, 2) and len({tuple(p) for p in a.pairs}) == 4
     assert np.all(a.pairs[:, 0] < a.pairs[:, 1]) and a.pairs.max() < 6
     np.testing.assert_array_equal(a.pairs, b.pairs)
     np.testing.assert_array_equal(a.pvalues, b.pvalues)
-    all_pairs = lv.energy_pvalues(obs, np.random.default_rng(2), n_permutations=19, max_pairs=99)
+    all_pairs = lv.energy_pvalues(obs, np.random.default_rng(2), max_pairs=99, **kw)
     assert len(all_pairs.pvalues) == 15  # more than exist: all of them
 
 
-def test_energy_pvalues_on_the_tiny_run_are_defined(tiny_obs):
+def test_energy_pvalues_on_the_tiny_run_are_undefined_with_the_reason(tiny_obs):
+    """S = 3 samples per chain: below the 5 points per chain the test needs, thinned or not."""
     _, obs = tiny_obs
-    result = lv.energy_pvalues(obs[0], np.random.default_rng(3), n_permutations=49)
-    assert result.pvalues.shape == (6,) and np.all((result.pvalues > 0) & (result.pvalues <= 1))
+    auto = lv.energy_pvalues(obs[0], np.random.default_rng(3), n_permutations=49)
+    assert auto.pvalues is None and "S >= 5" in auto.undefined
+    unthinned = lv.energy_pvalues(obs[0], np.random.default_rng(3), n_permutations=49, thin=1)
+    assert unthinned.pvalues is None and unthinned.n_points == 3
+    assert "3 points per chain" in unthinned.undefined
 
 
 # --------------------------------------------------------------------------- phi across settings
@@ -557,7 +659,9 @@ def test_phi_by_setting_gives_widths_and_summaries_over_chains_and_samples(root,
     widths, summaries = lv.phi_by_setting(root)
     assert widths.tolist() == [8, 16]
     assert all(s["diag_mean"].shape == (4, 3) for s in summaries)
-    np.testing.assert_array_equal(summaries[1]["fro_over_P"], tiny_obs[1][1].phi["fro_over_P"])
+    np.testing.assert_array_equal(
+        summaries[1]["fro_over_P"], lv.setting_phi_summaries(root, 1)["fro_over_P"]
+    )
 
 
 def test_two_widths_are_too_few_for_a_slope_and_the_error_says_so(large_data_tiny_root, tmp_path):
@@ -570,15 +674,37 @@ def test_two_widths_are_too_few_for_a_slope_and_the_error_says_so(large_data_tin
 def test_phi_scaling_is_phi_across_settings_of_the_per_setting_summaries(root, monkeypatch):
     _widths, summaries = lv.phi_by_setting(root)
     three = ([8, 16, 32], [*summaries, summaries[1]])
-    monkeypatch.setattr(lv, "phi_by_setting", lambda r: three)
+    monkeypatch.setattr(lv, "phi_by_setting", lambda r, d="cpu": three)
     got = lv.phi_scaling(root)
     expected = ld.phi_scaling_from_summaries(*three)
     assert got.slopes == expected.slopes
     np.testing.assert_array_equal(got.values["diag_mean"], expected.values["diag_mean"])
-    # every statistic's SE is that of the mean over the B S = 12 chain-samples of the setting
-    ses = got.ses["fro_over_P"][0]
-    flat = summaries[0]["fro_over_P"].ravel()
-    assert ses == pytest.approx(flat.std(ddof=1) / np.sqrt(12))
+    # the SE is over the B = 4 chain means, not the B S = 12 pooled (autocorrelated) entries
+    means = summaries[0]["fro_over_P"].mean(axis=1)
+    assert got.ses["fro_over_P"][0] == pytest.approx(means.std(ddof=1) / np.sqrt(4))
+
+
+def test_phi_scaling_ses_are_the_true_se_for_autocorrelated_chains(root, monkeypatch):
+    """Ground truth through the view: AR(1) summaries (rho = 0.9, B = 8, S = 101) at three
+    widths; the mean over replicates of the squared SE is the exact variance of the mean over
+    the chains, (1/S^2) sum_ij rho^|i-j| / B, within 10%."""
+    B, S, rho, R = 8, 101, 0.9, 300
+    idx = np.arange(S)
+    true_var = np.sum(rho ** np.abs(idx[:, None] - idx[None, :])) / S**2 / B
+    rng = np.random.default_rng(0)
+    x = np.empty((R, B, S))
+    x[..., 0] = rng.standard_normal((R, B))
+    for t in range(1, S):
+        x[..., t] = rho * x[..., t - 1] + np.sqrt(1 - rho**2) * rng.standard_normal((R, B))
+    names = (*ld.POSITIVE_STATISTICS, *ld.SIGNED_STATISTICS)
+    ses = []
+    for r in range(R):
+        summary = {n: 5.0 + x[r] for n in names}
+        monkeypatch.setattr(
+            lv, "phi_by_setting", lambda root, d="cpu", s=summary: ([8, 16, 32], [s] * 3)
+        )
+        ses.append(lv.phi_scaling(root).ses["diag_mean"][0])
+    assert np.sqrt(np.mean(np.square(ses))) == pytest.approx(np.sqrt(true_var), rel=0.1)
 
 
 def test_phi_scaling_over_three_trained_widths_equals_phi_across_settings(tmp_path):
@@ -608,6 +734,155 @@ def test_phi_scaling_over_three_trained_widths_equals_phi_across_settings(tmp_pa
         np.testing.assert_allclose(got.ses[name], expected.ses[name], rtol=1e-9, atol=1e-12)
     for name, (slope, se) in expected.slopes.items():
         assert got.slopes[name] == pytest.approx((slope, se), rel=1e-6)
+
+
+# --------------------------------------------------------------------------- Phi cache, keys, dtype
+
+
+def test_phi_summaries_do_not_depend_on_the_observable_spec(root):
+    """Regression: observables computed under another spec, then the Phi summaries."""
+    lv.sample_observables(root, 0, lv.ObservableSpec(n_test=16))
+    summaries = lv.setting_phi_summaries(root, 0)
+    assert all(v.shape == (4, 3) for v in summaries.values())
+    widths, _ = lv.phi_by_setting(root)
+    assert widths.tolist() == [8, 16]
+
+
+def test_phi_summaries_have_a_cache_of_their_own_read_without_loading_samples(root, monkeypatch):
+    first = lv.setting_phi_summaries(root, 0)
+    assert (cache_paths(_setting(root, 0).directory).analysis / lv.PHI_CACHE_FILE).exists()
+    loads = _count_loads(monkeypatch)
+    second = lv.setting_phi_summaries(root, 0)
+    assert loads == []
+    for name, value in first.items():
+        np.testing.assert_array_equal(second[name], value)
+
+
+def test_a_phi_cache_of_another_train_hash_is_refused_naming_it(root):
+    lv.setting_phi_summaries(root, 0)
+    path = cache_paths(_setting(root, 0).directory).analysis / lv.PHI_CACHE_FILE
+    _write_key(path, train_hash="0123456789ab")
+    with pytest.raises(StaleCacheError, match="train_hash"):
+        lv.setting_phi_summaries(root, 0)
+
+
+def test_the_observables_key_names_the_dtype_the_held_out_seed_and_the_definition(root):
+    lv.sample_observables(root, 0)
+    path = cache_paths(_setting(root, 0).directory).analysis / lv.CACHE_FILE
+    key = read_field(path, "key")
+    assert key["dtype"] == "torch.float64" and key["definition"] == lv.OBSERVABLE_DEFINITION
+    assert key["test_seed"] == _setting(root, 0).cfg.data.seed + TEST_SEED_OFFSET
+    for field in ("test_seed", "dtype"):
+        _write_key(path, **{field: "other"})
+        with pytest.raises(StaleCacheError, match=field):
+            lv.sample_observables(root, 0)
+        _write_key(path, **{field: key[field]})
+    lv.sample_observables(root, 0)  # restored: read again
+
+
+def test_a_cache_with_a_field_the_key_lacks_is_refused(root):
+    lv.sample_observables(root, 0)
+    path = cache_paths(_setting(root, 0).directory).analysis / lv.CACHE_FILE
+    _write_key(path, new_field=1)
+    with pytest.raises(StaleCacheError, match="new_field"):
+        lv.sample_observables(root, 0)
+
+
+# The ast of what a sample's cached values are computed by, without docstrings, comments or
+# layout. When this fails, a change to these functions may have changed a cached value: if it
+# did, bump OBSERVABLE_DEFINITION in fct/large_data_view.py (a cache from before is then
+# refused); either way, update the pin below.
+PINNED_SOURCE_HASH = "69137eeb1049dfe1"
+
+
+def _source_hash() -> str:
+    import ast
+    import hashlib
+    import inspect
+    import textwrap
+
+    digest = hashlib.sha256()
+    for fn in (
+        ld.hidden_features,
+        ld.order_parameter,
+        ld.observable_inputs,
+        ld.observables,
+        ld.phi_summary,
+        ld.phi_summary_from_features,
+    ):
+        tree = ast.parse(textwrap.dedent(inspect.getsource(fn)))
+        for node in ast.walk(tree):
+            body = getattr(node, "body", None)
+            first = body[0] if isinstance(body, list) and body else None
+            value = getattr(first, "value", None)
+            if isinstance(first, ast.Expr) and isinstance(getattr(value, "value", None), str):
+                del body[0]  # the docstring
+        digest.update(ast.dump(tree).encode())
+    return digest.hexdigest()[:16]
+
+
+def test_the_observable_definition_is_bumped_when_what_it_caches_changes():
+    assert _source_hash() == PINNED_SOURCE_HASH, (
+        f"the source of the observable functions changed (hash {_source_hash()}): if a cached "
+        "value changes with it, bump OBSERVABLE_DEFINITION in fct/large_data_view.py; then set "
+        "PINNED_SOURCE_HASH to the new hash"
+    )
+
+
+def test_a_float32_run_is_analysed_in_float64_and_its_initial_loss_is_the_logged_one(tmp_path):
+    """Trained in float32; the weights and data are cast up, so the arrays are float64 and
+    equal the float64 analysis of the same weights, and the rebuilt initial loss is the loss
+    training logged at epoch 0 (up to float32 round-off of that log)."""
+    from fct.exp import ExpConfig, exp_text, preset
+
+    dump = preset("large_data_tiny").model_dump()
+    dump.update(dtype="float32", axes={"net.N": [8]}, N=8)
+    root = tmp_path / "f32"
+    root.mkdir()
+    (root / "exp.json").write_text(exp_text(ExpConfig.model_validate(dump)))
+    assert main(["exp", "run", str(root), "--index", "0"]) == 0
+    setting = _setting(root, 0)
+    obs = lv.sample_observables(root, 0)
+    assert {v.dtype for v in (*obs.observables.values(), *obs.initial.values())} == {
+        np.dtype("float64")
+    }
+    net = sample_net(
+        setting.cfg, load_samples(setting.directory, setting.cfg)[1], dtype=torch.float64
+    )
+    data = lv.setting_data(root, 0)
+    assert data.train.x.dtype == torch.float64
+    inputs = ld.observable_inputs(
+        data.train.x, data.train.y, data.test.x, loss_coefficients(setting.cfg.train)
+    )
+    expected = ld.observables(net, inputs)["loss"].numpy()
+    np.testing.assert_allclose(obs.observables["loss"][:, 1], expected, rtol=1e-12)
+    history = read_field(cache_paths(setting.directory).train / "final.pt", "history")
+    np.testing.assert_allclose(obs.initial["loss"], history["loss"][0], rtol=1e-5)
+
+
+# --------------------------------------------------------------------------- unfinished: extension
+
+
+def test_an_ensemble_awaiting_its_extension_is_refused(root):
+    """extend_experiment grows B past the members final.pt holds: the setting is partial, and
+    neither its (four-member) samples nor its final.pt are read as the larger ensemble."""
+    extend_experiment(root, 2)
+    setting = _setting(root, 0)
+    assert setting.status == "partial"
+    for read in (lv.sample_observables, lv.setting_phi_summaries, lv.loss_curves):
+        with pytest.raises(lv.UnfinishedSettingError, match=r"setting 0.*partial"):
+            read(root, 0)
+
+
+# --------------------------------------------------------------------------- one network
+
+
+def test_loss_curves_of_a_single_network_history_are_one_row():
+    history = {"epoch": [0, 1, 2], "loss": [3.0, 2.0, 1.0]}
+    curves = lv._curves_of(history, [1, 2])
+    assert curves.loss.shape == (1, 3) and curves.loss.tolist() == [[3.0, 2.0, 1.0]]
+    ensemble = {"epoch": [0, 1], "loss": [[1.0, 2.0, 3.0], [4.0, 5.0, 6.0]]}
+    assert lv._curves_of(ensemble, [1]).loss.shape == (3, 2)
 
 
 def test_load_exp_of_the_session_root_is_the_tiny_preset(large_data_tiny_root):
