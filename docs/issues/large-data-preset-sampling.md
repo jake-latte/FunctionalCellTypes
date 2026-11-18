@@ -1,7 +1,7 @@
 ---
 type: infrastructure
 complexity: simple
-status: in review
+status: done
 ---
 
 <!-- status: todo | in progress | in review | done | blocked |
@@ -22,3 +22,7 @@ PI decision (2026-11-18, revised the same day; first `sample_int` = 1000, 11 sam
 - large_data_tiny also draws samples (a short schedule that fits its n_epochs, member_noise true), so the pipeline check covers sampling. Its end-to-end test asserts that the sample files exist at the expected epochs and that `load_samples` reads them with the right member count.
 - jobs/large_data.sh: sampling barely changes the run time (101 file writes). Update its header comment only if it describes the outputs. Do not submit anything.
 - The full suite is green.
+
+## Review record
+- Fresh reviewer (36e4537): no bugs. It verified the disk arithmetic (2N^2 per member, 9.03 GB total), the burn-in, schedule and resume safety, the pins, and the tiny run's last sample against final.pt. Findings fixed in 6aa6751: stale criteria, N = 128 and the tau definition in the spacing sentence, the last sample checked against final.pt in the e2e test, and the sample writes noted in the job header. The PM checked the fix diff.
+- Full suite at 36e4537: 2987 passed; affected files at 6aa6751: 135 passed.
