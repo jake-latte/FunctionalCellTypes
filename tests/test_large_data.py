@@ -186,7 +186,7 @@ def test_signed_offdiag_mean_is_reported_on_a_linear_scale():
     assert np.all(np.abs(off) < 0.1)
 
 
-def test_phi_ses_are_the_se_of_the_mean_over_samples():
+def test_phi_ses_are_the_se_of_the_mean_over_chains():
     rng = np.random.default_rng(18)
     A = rng.standard_normal((5, 3, 3))
     phis = A @ np.swapaxes(A, -1, -2)
@@ -211,6 +211,167 @@ def test_weighted_loglog_slope_uses_the_given_standard_errors():
     assert abs(slope + 0.5) < 3 * se
     with pytest.raises(ValueError, match="y_se"):
         ld.loglog_slope(N, y, y_se=np.zeros(6))
+
+
+def test_scaling_from_summaries_equals_scaling_from_phi():
+    """Summaries computed one Phi at a time give the table the whole Phi arrays give."""
+    Ns = [16, 32, 64]
+    phis = _random_phis(Ns, "relu")
+    direct = ld.phi_across_settings(Ns, phis, weighted=True)
+    kept = ld.phi_scaling_from_summaries(Ns, [ld.phi_summary(p) for p in phis], weighted=True)
+    for name in direct.values:
+        np.testing.assert_array_equal(kept.values[name], direct.values[name])
+        np.testing.assert_array_equal(kept.ses[name], direct.ses[name])
+    assert kept.slopes == direct.slopes
+    with pytest.raises(ValueError, match="one summary per width"):
+        ld.phi_scaling_from_summaries([8, 16], [ld.phi_summary(phis[0])])
+
+
+def _ar1_chains(R, B, S, rho, seed):
+    """(R, B, S) stationary AR(1) chains of unit variance and autocorrelation rho."""
+    rng = np.random.default_rng(seed)
+    x = np.empty((R, B, S))
+    x[..., 0] = rng.standard_normal((R, B))
+    for t in range(1, S):
+        x[..., t] = rho * x[..., t - 1] + math.sqrt(1 - rho**2) * rng.standard_normal((R, B))
+    return x
+
+
+def test_se_of_the_mean_over_autocorrelated_chains_is_the_true_se():
+    """AR(1) chains, rho = 0.9 (tau_int = 19), B = 8 chains of S = 101: the variance of one
+    chain's mean is (1/S^2) sum_ij rho^|i-j| exactly, and the mean over B chains has 1/B of it.
+    The mean over replicates of the squared SE estimate is that value within 10% (the
+    estimator is unbiased; its relative sd over 400 replicates of 7 df is about 3%), while the
+    SE that pools all B S entries as independent is far too small."""
+    B, S, rho = 8, 101, 0.9
+    idx = np.arange(S)
+    true_var = np.sum(rho ** np.abs(idx[:, None] - idx[None, :])) / S**2 / B
+    x = _ar1_chains(400, B, S, rho, seed=0)
+    chain_ses = np.array([ld._se_of_mean(r) for r in x])
+    assert math.sqrt(np.mean(chain_ses**2)) == pytest.approx(math.sqrt(true_var), rel=0.1)
+    naive = np.array([r.std(ddof=1) / math.sqrt(r.size) for r in x])
+    assert np.median(naive) < 0.4 * math.sqrt(true_var)
+
+
+def test_phi_scaling_ses_use_the_chains_not_the_pooled_samples():
+    """summaries (B, S) of an autocorrelated statistic: the table's SE is that over the B chain
+    means, not over the B S entries."""
+    x = 1.0 + 0.1 * _ar1_chains(1, 6, 50, 0.9, seed=1)[0]  # (B, S) positive
+    summaries = [
+        {n: x * (k + 1) for n in ld.POSITIVE_STATISTICS + ld.SIGNED_STATISTICS} for k in range(3)
+    ]
+    table = ld.phi_scaling_from_summaries([8, 16, 32], summaries)
+    means = x.mean(axis=1)
+    assert table.ses["diag_mean"][0] == pytest.approx(means.std(ddof=1) / math.sqrt(6))
+    assert table.ses["diag_mean"][2] == pytest.approx(3 * means.std(ddof=1) / math.sqrt(6))
+
+
+# --- phi_summary_from_features --------------------------------------------------------------
+
+
+@pytest.mark.parametrize("shape", [(5, 9), (9, 5), (7, 7), (2, 3), (3, 2, 12, 6), (4, 30, 11)])
+@pytest.mark.parametrize("seed", [0, 1, 2])
+def test_summary_from_features_equals_the_summary_of_the_explicit_phi(shape, seed):
+    F = torch.randn(*shape, dtype=F64, generator=torch.Generator().manual_seed(seed)) + 0.3
+    N = shape[-1]
+    expected = ld.phi_summary(F @ F.transpose(-1, -2) / N)
+    got = ld.phi_summary_from_features(F)
+    assert set(got) == set(expected)
+    for name, value in expected.items():
+        assert got[name].shape == value.shape
+        # offdiag_std's variance is a difference of sums of squares: its error is eps times the
+        # squared rms entry, so the standard deviation's is sqrt(eps) rms (when the true value
+        # is 0, as for P = 2); allow 10 of those. The rest is exact to round-off.
+        rms = expected["fro_over_P"] * 1.0
+        atol = 10 * math.sqrt(np.finfo(float).eps) * rms.max() if name == "offdiag_std" else 1e-12
+        np.testing.assert_allclose(got[name], value, rtol=1e-9, atol=atol, err_msg=name)
+
+
+def test_summary_from_features_refuses_one_row_and_non_finite_features():
+    with pytest.raises(ValueError, match="P >= 2"):
+        ld.phi_summary_from_features(torch.ones(1, 4, dtype=F64))
+    with pytest.raises(ValueError, match="non-finite"):
+        ld.phi_summary_from_features(torch.full((3, 4), float("nan"), dtype=F64))
+
+
+def test_bare_phis_have_nan_ses_and_a_weighted_fit_refuses_them():
+    """A bare (P, P) Phi per width is one chain: SEs are NaN, as documented, not an error."""
+    Ns = [8, 16, 32]
+    phis = _random_phis(Ns, "relu", members=1)  # B = 1: a plain MLP, one (P, P) Phi
+    assert phis[0].ndim == 2
+    table = ld.phi_across_settings(Ns, phis)
+    assert all(np.isnan(se).all() for se in table.ses.values())
+    assert table.values["diag_mean"].shape == (3,)
+    with pytest.raises(ValueError, match="phis: a weighted fit needs"):
+        ld.phi_across_settings(Ns, phis, weighted=True)
+
+
+def test_the_weighted_error_names_the_caller_s_argument():
+    summaries = [{n: np.array([1.0]) for n in ld.POSITIVE_STATISTICS + ld.SIGNED_STATISTICS}] * 3
+    with pytest.raises(ValueError, match="summaries: a weighted fit needs"):
+        ld.phi_scaling_from_summaries([8, 16, 32], summaries, weighted=True)
+
+
+def test_misfit_scaling_leaves_a_consistent_fit_alone_and_widens_an_inconsistent_one():
+    N = np.array([32.0, 64, 128, 256, 512])
+    y = 3 * N**-0.5
+    se = 0.01 * y
+    slope, plain = ld.loglog_slope(N, y, se)
+    assert ld.loglog_slope(N, y, se, scale_by_misfit=True) == (slope, plain)  # chi2 = 0
+    wobble = y * np.array([1.05, 0.93, 1.04, 0.95, 1.03])  # far outside 1% SEs
+    slope, plain = ld.loglog_slope(N, wobble, se)
+    w = (wobble / se) ** 2
+    lx, ly = np.log(N), np.log(wobble)
+    dx = lx - np.average(lx, weights=w)
+    resid = ly - np.average(ly, weights=w) - slope * dx
+    chi2 = np.sum(w * resid**2) / 3
+    assert chi2 > 10
+    scaled = ld.loglog_slope(N, wobble, se, scale_by_misfit=True)
+    assert scaled == (pytest.approx(slope), pytest.approx(plain * math.sqrt(chi2)))
+
+
+def _coverage(quenched, weighted, R=600, seed=0):
+    """Fraction of simulations whose 95% slope interval holds the true slope -0.5: 5 widths,
+    B = 8 chains each with a chain-to-chain sd of 5% (falling as N^-1/2), and `quenched`
+    relative variation of one dataset per width."""
+    N = np.array([64, 128, 256, 512, 1024.0])
+    rel_sd = 0.05 * (N / 64) ** -0.5
+    rng = np.random.default_rng(seed)
+    names = (*ld.POSITIVE_STATISTICS, *ld.SIGNED_STATISTICS)
+    hits = 0
+    for _ in range(R):
+        q = 1 + quenched * rng.standard_normal(5)
+        chains = (N**-0.5 * q)[:, None] * (1 + rel_sd[:, None] * rng.standard_normal((5, 8)))
+        table = ld.phi_scaling_from_summaries(N, [{n: c for n in names} for c in chains], weighted)
+        lo, hi = table.slope_intervals["diag_mean"]
+        hits += lo <= -0.5 <= hi
+    return hits / R
+
+
+def test_the_t_quantile_is_that_of_n_minus_2_degrees_of_freedom():
+    Ns = [8, 16, 32, 64, 128]
+    table = ld.phi_across_settings(Ns, _random_phis(Ns, "relu"))
+    assert table.t_quantile == pytest.approx(3.182446, rel=1e-6)
+    slope, se = table.slopes["diag_mean"]
+    assert table.slope_intervals["diag_mean"] == pytest.approx(
+        (slope - table.t_quantile * se, slope + table.t_quantile * se)
+    )
+
+
+@pytest.mark.parametrize("quenched", [0.0, 0.01, 0.03])
+def test_the_unweighted_slope_interval_covers_at_about_95_percent(quenched):
+    """Simulated coverage (600 runs, so +-0.01): the unweighted interval, slope +- t_3 se, covers
+    0.94 at every level of dataset-to-dataset variation (it measures the scatter about the
+    line, which holds that variation); accept 0.90 to 0.98."""
+    assert 0.90 <= _coverage(quenched, weighted=False) <= 0.98
+
+
+@pytest.mark.parametrize("quenched", [0.0, 0.01, 0.03])
+def test_the_weighted_slope_interval_scaled_by_the_misfit_does_not_undercover(quenched):
+    """With the chain SEs alone the weighted 1.96 se interval covered 0.89, 0.66 and 0.31 at
+    these levels; scaled by the misfit and widened to t_3 it covers 0.99, 0.97 and 0.93
+    (conservative when the dataset variation is absent). Accept at least 0.90."""
+    assert _coverage(quenched, weighted=True) >= 0.90
 
 
 def test_phi_across_settings_validates():

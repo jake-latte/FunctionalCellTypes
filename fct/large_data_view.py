@@ -1,0 +1,682 @@
+"""The computation behind the large-data notebook: an experiment ROOT of the `large_data` kind
+(SGLD with `member_noise`, B chains, a sample schedule, `net.N` as the axis) turned into the
+arrays its figures draw. Nothing here plots.
+
+Layers:
+
+- settings: `large_data_settings` lists the settings with their sizes, realised ratios and
+  status; every reader below refuses one that is not done (`UnfinishedSettingError`);
+- data: `setting_data` (the training set and a held-out set of the same noise-free teacher);
+- reading (I/O): `loss_curves`, and `sample_observables`, which reads the samples one file at
+  a time, measures `fct.large_data.observables` on each and caches the (B, S, ...) result beside
+  the setting; `setting_phi_summaries` and `phi_by_setting` do the same for the Phi summaries,
+  in a cache of their own (they do not depend on the observable choices);
+- analysis (pure): `scalar_observables`, `mixing_summary`, `energy_pvalues`, `phi_scaling`.
+
+Everything is computed in float64 (`ANALYSIS_DTYPE`) on the CPU unless a `device` is given.
+Arrays have chains first, then samples: observable "loss" is (B, S), "phi_top_eigs" (B, S, k).
+"""
+
+from __future__ import annotations
+
+import hashlib
+import itertools
+import json
+import math
+import warnings
+from collections.abc import Callable
+from contextlib import contextmanager
+from dataclasses import dataclass, replace
+from functools import partial
+from pathlib import Path
+
+import numpy as np
+import torch
+
+from fct import large_data as ld
+from fct.cache import StaleCacheError, cache_paths, load_artefact, read_field, save_artefact
+from fct.config import Config, resolve_dtype
+from fct.data import make_dataset
+from fct.exp import (
+    ExpError,
+    Status,
+    expand,
+    load_exp,
+    read_setting,
+    setting_config,
+    setting_dir,
+    setting_status,
+)
+from fct.mixing import (
+    CrossChainCorrelation,
+    InitialCorrelation,
+    RHat,
+    ShortChainWarning,
+    UndefinedMeasureError,
+    as_float64,
+    cross_chain_correlation,
+    energy_test,
+    initial_state_correlation,
+    integrated_autocorr_time,
+    multichain_ess,
+    rhat,
+)
+from fct.phase_view import TEST_SEED_OFFSET, random_test_set
+from fct.samples import sample_epochs
+from fct.tasks import Dataset
+from fct.train import (
+    History,
+    load_samples,
+    loss_coefficients,
+    make_net_from_config,
+    make_weight_penalty,
+    sample_net,
+    train_hash,
+)
+
+CACHE_FILE = "sample_observables.pt"
+PHI_CACHE_FILE = "phi_summaries.pt"
+# The analysis runs in float64 whatever dtype the run trained in (the weights are cast up), on
+# the CPU unless asked: the arrays are small next to the samples and the cost is the matmuls.
+ANALYSIS_DTYPE = torch.float64
+DEFAULT_DEVICE = "cpu"
+# Bump when the set or meaning of the cached arrays changes, so older caches are refused.
+OBSERVABLE_DEFINITION = 2
+
+
+class UnfinishedSettingError(ExpError):
+    """A reader was asked for a setting whose training is not done."""
+
+
+# --------------------------------------------------------------------------- settings
+
+
+@dataclass(frozen=True)
+class LargeDataSetting:
+    """One setting: its index, width N, sizes P and D, the realised ratios nu = P / N and
+    alpha = P / D (they differ from the nominal ones by rounding), its cache directory, the
+    status of its training (`fct.exp.setting_status`) and its config."""
+
+    index: int
+    N: int
+    P: int
+    D: int
+    nu: float
+    alpha: float
+    directory: Path
+    status: Status
+    cfg: Config
+
+    @property
+    def done(self) -> bool:
+        return self.status == "done"
+
+
+def _check_record(directory: Path, exp, setting, nu: float, alpha: float) -> None:
+    """ExpError unless setting.json (when the setting has run) records the ratios the config
+    gives: the two come from the same sizes, so a difference means a foreign directory."""
+    if not (directory / "setting.json").exists():
+        return
+    block = read_setting(directory, exp)["large_data"]
+    for key, value in (("P_over_N", nu), ("P_over_D", alpha)):
+        if not math.isclose(block[key], value):
+            raise ExpError(
+                f"{directory}/setting.json records {key} = {block[key]} but the config gives "
+                f"{value}"
+            )
+
+
+def large_data_settings(root) -> list[LargeDataSetting]:
+    """Every setting of the experiment at `root`, in index order. ExpError if it is not a
+    large_data experiment (no `large_data` block)."""
+    exp = load_exp(Path(root))
+    if exp.large_data is None:
+        raise ExpError(f"{root} is not a large_data experiment (exp.json has no large_data block)")
+    settings = []
+    for setting in expand(exp):
+        cfg = setting_config(exp, setting)
+        directory = setting_dir(Path(root), setting)
+        P, D, N = cfg.data.P, cfg.data.D_in, cfg.net.N
+        _check_record(directory, exp, setting, P / N, P / D)
+        status = setting_status(Path(root), exp, setting)
+        settings.append(
+            LargeDataSetting(setting.index, N, P, D, P / N, P / D, directory, status, cfg)
+        )
+    return settings
+
+
+def _setting(root, index: int) -> LargeDataSetting:
+    settings = large_data_settings(root)
+    if not 0 <= index < len(settings):
+        raise ExpError(f"index {index} is out of range; valid indices are 0..{len(settings) - 1}")
+    return settings[index]
+
+
+def _done_setting(root, index: int) -> LargeDataSetting:
+    """The setting, or UnfinishedSettingError unless its training is done: the samples and
+    final.pt of a run that is still going (or was killed) are not a complete record."""
+    setting = _setting(root, index)
+    if not setting.done:
+        raise UnfinishedSettingError(
+            f"setting {index} (N = {setting.N}) at {setting.directory} is not done: its "
+            f"training status is {setting.status!r}; run it to completion first"
+        )
+    return setting
+
+
+# --------------------------------------------------------------------------- data
+
+
+def _cast(t, device: torch.device, dtype: torch.dtype):
+    """A floating tensor on `device` in `dtype`; integer tensors (labels) only moved."""
+    return t.to(device, dtype) if t.is_floating_point() else t.to(device)
+
+
+def _cast_dataset(ds: Dataset, device: torch.device, dtype: torch.dtype) -> Dataset:
+    def cast_all(tensors):
+        return None if tensors is None else {k: _cast(v, device, dtype) for k, v in tensors.items()}
+
+    return replace(
+        ds,
+        x=_cast(ds.x, device, dtype),
+        y=_cast(ds.y, device, dtype),
+        Q=None if ds.Q is None else _cast(ds.Q, device, dtype),
+        factors=cast_all(ds.factors),
+        extras=cast_all(ds.extras),
+    )
+
+
+@dataclass(frozen=True)
+class SettingData:
+    """The training set, and `test`, new samples of the same teacher (same W_X, W_Y, fresh
+    latents) drawn with data seed `test_seed`, both in float64 (`ANALYSIS_DTYPE`). The teacher
+    has no label noise, so `test.y` are the noise-free targets: an error against them is the
+    error against the teacher."""
+
+    train: Dataset
+    test: Dataset
+    test_seed: int
+
+
+def held_out_seed(cfg: Config) -> int:
+    """The data seed of the held-out set: the training seed plus `TEST_SEED_OFFSET`."""
+    return cfg.data.seed + TEST_SEED_OFFSET
+
+
+def _data_of(setting: LargeDataSetting, n_test: int, device: torch.device) -> SettingData:
+    """The data are a pure function of the config and its dtype, so they are generated in the
+    config's own dtype on the CPU, exactly as training saw them, and then cast to float64 on
+    `device`. Nothing is read from or written into the setting's cache."""
+    cfg = setting.cfg
+    cpu = torch.device("cpu")
+    train = make_dataset(cfg.data, cpu, resolve_dtype(cfg.dtype))
+    test = random_test_set(cfg.data, train, n_test, seed=held_out_seed(cfg))
+    return SettingData(
+        _cast_dataset(train, device, ANALYSIS_DTYPE),
+        _cast_dataset(test.dataset, device, ANALYSIS_DTYPE),
+        test.seed,
+    )
+
+
+def setting_data(root, index: int, n_test: int = 128, device: str = DEFAULT_DEVICE) -> SettingData:
+    """The training set and an `n_test`-point held-out set of setting `index` (`SettingData`)."""
+    return _data_of(_setting(root, index), n_test, torch.device(device))
+
+
+# --------------------------------------------------------------------------- loss curves
+
+
+@dataclass(frozen=True)
+class LossCurves:
+    epochs: np.ndarray  # (T,) the logged epochs
+    loss: np.ndarray  # (B, T) each chain's loss; (1, T) for a single network
+    sample_epochs: np.ndarray  # (S,) the epochs at which samples were drawn
+
+
+def _curves_of(history: History, schedule: list[int]) -> LossCurves:
+    loss = np.asarray(history["loss"], dtype=np.float64)
+    # an ensemble logs a list over members per epoch (T, B); a single network a number (T,)
+    loss = loss.reshape(1, -1) if loss.ndim == 1 else loss.T
+    return LossCurves(
+        epochs=np.asarray(history["epoch"]), loss=loss, sample_epochs=np.asarray(schedule)
+    )
+
+
+def loss_curves(root, index: int) -> LossCurves:
+    """Each chain's loss over training (from final.pt's history) and the sample epochs."""
+    setting = _done_setting(root, index)
+    history = read_field(cache_paths(setting.directory).train / "final.pt", "history")
+    return _curves_of(history, sample_epochs(setting.cfg.train))
+
+
+# --------------------------------------------------------------------------- reading samples
+
+
+@dataclass(frozen=True)
+class ObservableSpec:
+    """The choices behind the observables, which the cache is keyed on: the number of
+    directions u_k that Phi is projected on, the number of top eigenvalues of Phi, and the
+    number of held-out points the test error is measured on."""
+
+    n_dirs: int = 3
+    n_eigs: int = 3
+    n_test: int = 128
+
+
+@dataclass(frozen=True)
+class SampleObservables:
+    """`epochs` (S,) the sample epochs; `observables` maps each name of
+    `fct.large_data.observables` but "f_test" (which is B x n_test x D_out per sample and
+    nothing reads it), plus "test_mse", the mean squared error of f_test against the noise-free
+    teacher, to an array (B, S, ...); `initial` the same at each chain's initial state,
+    (B, ...)."""
+
+    epochs: np.ndarray
+    observables: dict[str, np.ndarray]
+    initial: dict[str, np.ndarray]
+
+    @property
+    def B(self) -> int:
+        return next(iter(self.observables.values())).shape[0]
+
+    @property
+    def S(self) -> int:
+        return len(self.epochs)
+
+
+def _check_ensemble(cfg: Config) -> None:
+    if cfg.net.B < 2:
+        raise ValueError(f"large_data_view reads ensembles, but net.B = {cfg.net.B}")
+
+
+def _initial_net(setting: LargeDataSetting, data: SettingData):
+    """The ensemble as training builds it (each chain's weights from `member_seed`, drawn in
+    the config's dtype on the CPU), then converted to float64 on the data's device."""
+    cfg = setting.cfg
+    cpu, dtype = torch.device("cpu"), resolve_dtype(cfg.dtype)
+    net = make_net_from_config(cfg, data.train.x.shape[1], data.train.y.shape[1], cpu, dtype)
+    return net.to(data.train.x.device, ANALYSIS_DTYPE)
+
+
+def _stack(per_sample: list[dict[str, np.ndarray]]) -> dict[str, np.ndarray]:
+    """(B, ...) per sample -> (B, S, ...)."""
+    return {k: np.stack([d[k] for d in per_sample], axis=1) for k in per_sample[0]}
+
+
+def _measure(net, inputs: ld.ObservableInputs, y_test: torch.Tensor) -> dict[str, np.ndarray]:
+    """The observables of one net (an ensemble: leading axis B) as numpy arrays, "f_test"
+    reduced to "test_mse" (the mean over the flattened test outputs, as compute_loss's mse)."""
+    values = ld.observables(net, inputs)
+    mse = (values.pop("f_test") - y_test.flatten()).square().mean(-1)
+    return {k: v.cpu().numpy() for k, v in {**values, "test_mse": mse}.items()}
+
+
+def _phi_of(net, x: torch.Tensor) -> dict[str, np.ndarray]:
+    return ld.phi_summary_from_features(ld.hidden_features(net, x))
+
+
+def _sample_nets(setting: LargeDataSetting, device: torch.device):
+    """Each sample as a float64 net on `device`, one file at a time: the previous sample is
+    released before the next is loaded, so only one is in memory."""
+    cfg = setting.cfg
+    for sample in load_samples(setting.directory, cfg):
+        yield sample_net(cfg, sample, device=device, dtype=ANALYSIS_DTYPE)
+
+
+def _compute_observables(
+    setting: LargeDataSetting, spec: ObservableSpec, device: torch.device
+) -> Arrays:
+    cfg = setting.cfg
+    _check_ensemble(cfg)
+    data = _data_of(setting, spec.n_test, device)
+    template = _initial_net(setting, data)
+    inputs = ld.observable_inputs(
+        data.train.x,
+        data.train.y,
+        data.test.x,
+        loss_coefficients(cfg.train),
+        n_dirs=spec.n_dirs,
+        n_eigs=spec.n_eigs,
+        weight_penalty=make_weight_penalty(cfg, template),
+    )
+    measured = [_measure(net, inputs, data.test.y) for net in _sample_nets(setting, device)]
+    return {
+        "meta": {"epochs": np.asarray(sample_epochs(cfg.train))},
+        "observables": _stack(measured),
+        "initial": _measure(template, inputs, data.test.y),
+    }
+
+
+def _compute_phi(setting: LargeDataSetting, device: torch.device) -> Arrays:
+    _check_ensemble(setting.cfg)
+    x = _data_of(setting, 1, device).train.x
+    summaries = [_phi_of(net, x) for net in _sample_nets(setting, device)]
+    return {
+        "meta": {"epochs": np.asarray(sample_epochs(setting.cfg.train))},
+        "phi": _stack(summaries),
+    }
+
+
+# --- the cache
+
+# Named arrays by part ("meta" holds "epochs"), what a cache file stores.
+Arrays = dict[str, dict[str, np.ndarray]]
+
+
+def _base_key(setting: LargeDataSetting) -> dict:
+    """What every cached array depends on: the train hash (weights, data, net, loss), the
+    sample schedule, the observable definition (`OBSERVABLE_DEFINITION`) and the dtype of the
+    computation. The device is not in it: it changes values only at float64 round-off."""
+    return {
+        "train_hash": train_hash(setting.cfg),
+        "sample_epochs": sample_epochs(setting.cfg.train),
+        "definition": OBSERVABLE_DEFINITION,
+        "dtype": str(ANALYSIS_DTYPE),
+    }
+
+
+def cache_key(setting: LargeDataSetting, spec: ObservableSpec) -> dict:
+    """The key of the observables cache: the base key, the spec, and the seed that fixes the
+    held-out set."""
+    return {
+        **_base_key(setting),
+        "n_dirs": spec.n_dirs,
+        "n_eigs": spec.n_eigs,
+        "n_test": spec.n_test,
+        "test_seed": held_out_seed(setting.cfg),
+    }
+
+
+def phi_cache_key(setting: LargeDataSetting) -> dict:
+    """The key of the Phi-summaries cache: the base key alone. Phi is measured on the training
+    inputs, which the train hash fixes, so it does not depend on the observable spec."""
+    return _base_key(setting)
+
+
+def key_digest(key: dict) -> str:
+    return hashlib.sha256(json.dumps(key, sort_keys=True).encode()).hexdigest()[:16]
+
+
+def _refuse_other_key(path: Path, stored, key: dict) -> None:
+    if not isinstance(stored, dict):
+        raise TypeError(f"{path} is not a sample cache (it has no key)")
+    differing = [
+        f"{k}: cached {stored.get(k)!r}, now {key[k]!r}" for k in key if stored.get(k) != key[k]
+    ]
+    extra = sorted(set(stored) - set(key))
+    if extra:
+        differing.append(f"fields only in the cache: {extra}")
+    if differing:
+        raise StaleCacheError(
+            f"{path} was computed under other settings ({'; '.join(differing)}); delete it to "
+            "recompute"
+        )
+
+
+def _tensors(arrays: Arrays) -> dict:
+    return {
+        part: {k: torch.from_numpy(np.ascontiguousarray(v)) for k, v in named.items()}
+        for part, named in arrays.items()
+    }
+
+
+def _arrays(tensors: dict) -> Arrays:
+    return {part: {k: v.numpy() for k, v in named.items()} for part, named in tensors.items()}
+
+
+def _cached(path: Path, key: dict, compute: Callable[[], Arrays]) -> Arrays:
+    """The cache at `path` if there is one, else compute and save it. A cache of another key
+    raises StaleCacheError naming the fields that differ, and one that cannot be read raises
+    ValueError: neither is reused or overwritten. save_artefact renames a finished file into
+    place, so an interrupted write leaves no cache (only a `.tmp` file, which is not read)."""
+    if path.exists():
+        _refuse_other_key(path, read_field(path, "key"), key)
+        return _arrays(load_artefact(path, key_digest(key), "cpu")["arrays"])
+    arrays = compute()
+    save_artefact(path, {"key": key, "arrays": _tensors(arrays)}, key_digest(key))
+    return arrays
+
+
+def sample_observables(
+    root, index: int, spec: ObservableSpec | None = None, device: str = DEFAULT_DEVICE
+) -> SampleObservables:
+    """The observables of every sample of setting `index` (`SampleObservables`), computed in
+    float64 on `device` and cached in SETTING/analysis/sample_observables.pt.
+    UnfinishedSettingError unless the setting is done; StaleCacheError for a cache computed
+    under another train hash, `spec`, schedule, dtype, held-out seed or observable
+    definition."""
+    spec = ObservableSpec() if spec is None else spec
+    setting = _done_setting(root, index)
+    path = cache_paths(setting.directory).analysis / CACHE_FILE
+    arrays = _cached(
+        path,
+        cache_key(setting, spec),
+        partial(_compute_observables, setting, spec, torch.device(device)),
+    )
+    return SampleObservables(arrays["meta"]["epochs"], arrays["observables"], arrays["initial"])
+
+
+def setting_phi_summaries(root, index: int, device: str = DEFAULT_DEVICE) -> dict[str, np.ndarray]:
+    """The `fct.large_data.phi_summary` statistics of Phi (on the training inputs) at every
+    chain and sample of setting `index`, each (B, S), computed from the features without forming
+    Phi (`fct.large_data.phi_summary_from_features`) in float64 and cached in
+    SETTING/analysis/phi_summaries.pt, apart from the observables (they do not share a key)."""
+    setting = _done_setting(root, index)
+    path = cache_paths(setting.directory).analysis / PHI_CACHE_FILE
+    arrays = _cached(
+        path, phi_cache_key(setting), partial(_compute_phi, setting, torch.device(device))
+    )
+    return arrays["phi"]
+
+
+def phi_by_setting(
+    root, device: str = DEFAULT_DEVICE
+) -> tuple[np.ndarray, list[dict[str, np.ndarray]]]:
+    """(N, summaries): the widths of the settings and each one's `setting_phi_summaries`.
+    UnfinishedSettingError if any setting is not done."""
+    settings = large_data_settings(root)
+    summaries = [setting_phi_summaries(root, s.index, device) for s in settings]
+    return np.array([s.N for s in settings], dtype=float), summaries
+
+
+def phi_scaling(root, weighted: bool = False, device: str = DEFAULT_DEVICE) -> ld.PhiScaling:
+    """`fct.large_data.phi_scaling_from_summaries` over the settings of the experiment: each
+    statistic's mean over the chains and samples of each width, its SE over the B chains (the
+    samples of a chain are autocorrelated: they are not pooled as independent draws) and the
+    log-log slopes against N (needs >= 3 widths)."""
+    widths, summaries = phi_by_setting(root, device)
+    return ld.phi_scaling_from_summaries(widths, summaries, weighted)
+
+
+# --------------------------------------------------------------------------- mixing
+
+
+def scalar_observables(obs: SampleObservables) -> tuple[list[str], np.ndarray, np.ndarray]:
+    """(names, theta (B, S, k), theta0 (B, k)): every observable, a vector one (B, S, d) as d
+    components named "name[j]". ValueError unless every value is finite."""
+    names, columns, initial = [], [], []
+    for name, value in obs.observables.items():
+        theta = as_float64(value, name, (2, 3))
+        theta0 = as_float64(obs.initial[name], f"initial {name}", (1, 2))
+        if theta.ndim == 2:
+            theta, theta0 = theta[..., None], theta0[..., None]
+            names.append(name)
+        else:
+            names.extend(f"{name}[{j}]" for j in range(theta.shape[-1]))
+        columns.append(theta)
+        initial.append(theta0)
+    return names, np.concatenate(columns, axis=-1), np.concatenate(initial, axis=-1)
+
+
+@contextmanager
+def _recorded_warnings():
+    """Yields a list that, on exit, holds the messages of the `ShortChainWarning`s raised in the
+    block (which are not shown). Every other warning is re-issued: it is not ours to hide."""
+    short: list[str] = []
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        yield short
+    for w in caught:
+        if issubclass(w.category, ShortChainWarning):
+            short.append(str(w.message))
+        else:
+            warnings.warn_explicit(w.message, w.category, w.filename, w.lineno)
+
+
+@dataclass(frozen=True)
+class MixingRow:
+    """The mixing measures of one scalar observable (`fct.mixing`). A measure that is undefined
+    (too few samples or chains, a constant observable) is None, with the reason in
+    `undefined[measure]`; `warnings` holds the messages of the `ShortChainWarning`s raised
+    while computing the row (the estimates are then unreliable: see `fct.mixing`).
+
+    tau_int and ess are (B,) per chain; multichain_ess is the split rank-normalised one."""
+
+    name: str
+    tau_int: np.ndarray | None
+    ess: np.ndarray | None
+    multichain_ess: float | None
+    rhat: RHat | None
+    cross_chain: CrossChainCorrelation | None
+    initial: InitialCorrelation | None
+    undefined: dict[str, str]
+    warnings: tuple[str, ...]
+
+
+def _attempt(undefined: dict[str, str], measure: str, compute: Callable):
+    """compute(), or None with the reason recorded when `fct.mixing` says the measure is
+    undefined for these arrays (`UndefinedMeasureError`: too few draws or chains, a constant).
+    Any other error (a shape mismatch, non-finite values) is a bug or bad input and
+    propagates."""
+    try:
+        return compute()
+    except UndefinedMeasureError as err:
+        undefined[measure] = str(err)
+        return None
+
+
+def _mixing_row(name: str, theta: np.ndarray, theta0: np.ndarray) -> MixingRow:
+    undefined: dict[str, str] = {}
+    with _recorded_warnings() as short:
+        tau = _attempt(undefined, "tau_int", partial(integrated_autocorr_time, theta))
+        ess = None if tau is None else theta.shape[1] / tau
+        mc_ess = _attempt(undefined, "multichain_ess", partial(multichain_ess, theta))
+        r_hat = _attempt(undefined, "rhat", partial(rhat, theta))
+        cross = _attempt(undefined, "cross_chain", partial(cross_chain_correlation, theta))
+        init = _attempt(undefined, "initial", partial(initial_state_correlation, theta, theta0))
+    return MixingRow(name, tau, ess, mc_ess, r_hat, cross, init, undefined, tuple(short))
+
+
+def mixing_summary(obs: SampleObservables) -> list[MixingRow]:
+    """One `MixingRow` per scalar observable (`scalar_observables`): tau_int and ESS per chain,
+    the split multi-chain ESS, rank-normalised R-hat, the cross-chain correlation and the
+    initial-state correlation, each exactly as `fct.mixing` gives it for that observable's
+    (B, S) array. At small N and few samples most are undefined and say why."""
+    names, theta, theta0 = scalar_observables(obs)
+    return [_mixing_row(name, theta[..., j], theta0[:, j]) for j, name in enumerate(names)]
+
+
+# Fewest points per chain, after thinning, that the energy test is run on. The automatic thin is
+# ceil(2 tau_hat), tau_hat from the same samples, and S / tau_hat is biased low when it is
+# small; the test then runs only on chains whose tau was underestimated, and rejects equal
+# distributions too often (0.06 to 0.10 at the 5% level, at tau = 16 and S = 101). Requiring
+# 6 points, S > 5 thin, that is S / tau_hat above 10, removes that selection: tau = 16 at S = 101
+# is then undefined, tau = 8 stays defined with the nominal size (0.053).
+MIN_POINTS_PER_CHAIN = 6
+
+
+@dataclass(frozen=True)
+class PairwiseEnergy:
+    """The pairwise energy tests of `energy_pvalues`. `undefined` is None when they ran; else
+    the reason they did not, and everything below it but `names` and `warnings` is None.
+    `thin` is the stride between the samples used and `n_points` how many per chain that
+    leaves."""
+
+    names: list[str]  # the observables the distances are taken over
+    thin: int | None
+    n_points: int | None
+    pairs: np.ndarray | None  # (n, 2) chain indices b < c
+    pvalues: np.ndarray | None  # (n,) permutation p-value of each pair
+    qq_uniform: np.ndarray | None  # (n,) uniform quantiles (i + 1/2) / n
+    qq_observed: np.ndarray | None  # (n,) the sorted p-values, to plot against qq_uniform
+    undefined: str | None
+    warnings: tuple[str, ...]
+
+
+def _pairs(B: int, max_pairs: int | None, rng: np.random.Generator) -> np.ndarray:
+    every = np.array(list(itertools.combinations(range(B), 2)))
+    if max_pairs is None or max_pairs >= len(every):
+        return every
+    chosen = np.sort(rng.choice(len(every), size=max_pairs, replace=False))
+    return every[chosen]
+
+
+def auto_thin(theta: np.ndarray) -> int:
+    """ceil(2 tau) for theta (B, S, k): tau the largest, over the k observables, of the mean
+    over chains of the integrated autocorrelation time (`fct.mixing`). Two tau between kept
+    samples leaves them correlated by about exp(-4) for an AR(1) chain (rho^(2 tau) with
+    tau = (1 + rho) / (1 - rho)), near enough to independent for the energy test's
+    exchangeability. `UndefinedMeasureError` where tau is (S < 5
+    or a constant observable)."""
+    tau = max(integrated_autocorr_time(theta[..., j]).mean() for j in range(theta.shape[-1]))
+    return math.ceil(2 * tau)
+
+
+def _thin_of(theta: np.ndarray, thin: int | str) -> int:
+    if thin == "auto":
+        return auto_thin(theta)
+    if not isinstance(thin, int) or isinstance(thin, bool) or thin < 1:
+        raise ValueError(f"thin must be 'auto' or an int >= 1, got {thin!r}")
+    return thin
+
+
+def energy_pvalues(
+    obs: SampleObservables,
+    rng: np.random.Generator,
+    n_permutations: int = 999,
+    max_pairs: int | None = None,
+    thin: int | str = "auto",
+) -> PairwiseEnergy:
+    """The energy-distance permutation p-value (`fct.mixing.energy_test`) of each pair of
+    chains b < c, over all scalar observables at once (standardised within the pair). Under
+    equal distributions the p-values are uniform: a QQ plot of `qq_observed` against
+    `qq_uniform` shows departures. With `max_pairs` a random subset (drawn with `rng`, kept in
+    row-major pair order) of that many pairs, since the cost is that of B (B - 1) / 2 tests;
+    None: all.
+
+    The test needs exchangeable points, and samples of one chain are autocorrelated, which
+    makes it reject equal distributions far too often (99% of pairs at the 5% level at
+    tau_int = 19). So every `thin`-th sample (from the first) is used: "auto" (default)
+    takes `auto_thin` (ceil(2 tau_int)); an int is the stride. If fewer than
+    `MIN_POINTS_PER_CHAIN` (6) points per chain remain, or tau is undefined for "auto", the
+    result is `undefined` with the reason, and no p-values: the samples cannot support the test
+    (at S = 101: tau_int of about 16 or more). Six points is S > 5 thin, that is S / tau_hat
+    above 10: with fewer the test would run only where tau happened to be underestimated, and
+    reject too often (see `MIN_POINTS_PER_CHAIN`). The
+    p-values of the pairs share chains, so they are not independent. ValueError for a constant
+    observable (explicit `thin`) or a bad `thin`."""
+    names, theta, _ = scalar_observables(obs)
+    step, no_tau = None, None
+    with _recorded_warnings() as short:
+        try:
+            step = _thin_of(theta, thin)
+        except UndefinedMeasureError as err:
+            no_tau = f"thin='auto' needs tau_int: {err}"
+    if step is None:
+        return PairwiseEnergy(names, None, None, None, None, None, None, no_tau, tuple(short))
+    kept = theta[:, ::step]
+    n_points = kept.shape[1]
+    if n_points < MIN_POINTS_PER_CHAIN:
+        reason = (
+            f"thinning by {step} leaves {n_points} points per chain, fewer than the "
+            f"{MIN_POINTS_PER_CHAIN} the energy test needs (S = {theta.shape[1]} samples per "
+            "chain); the chains are too short for their autocorrelation time"
+        )
+        return PairwiseEnergy(names, step, n_points, None, None, None, None, reason, tuple(short))
+    pairs = _pairs(kept.shape[0], max_pairs, rng)
+    pvalues = np.array([energy_test(kept[list(p)], rng, n_permutations).pvalues[0] for p in pairs])
+    n = len(pvalues)
+    qq_uniform, qq_observed = (np.arange(n) + 0.5) / n, np.sort(pvalues)
+    return PairwiseEnergy(
+        names, step, n_points, pairs, pvalues, qq_uniform, qq_observed, None, tuple(short)
+    )

@@ -27,6 +27,14 @@ from typing import NamedTuple
 import numpy as np
 from scipy import stats
 
+
+class UndefinedMeasureError(ValueError):
+    """A measure is undefined for these samples: too few draws or chains for it, or a constant
+    chain or observable. A ValueError subclass, so callers that do not care catch ValueError;
+    one that reports undefined measures catches this and lets shape and finiteness errors
+    (plain ValueError: bad input) propagate."""
+
+
 # --- array validation -----------------------------------------------------------------------
 
 
@@ -53,16 +61,16 @@ def _chains(theta, name: str = "theta") -> np.ndarray:
 
 def _require_samples(S: int, minimum: int, what: str) -> None:
     if S == 1:
-        raise ValueError(
+        raise UndefinedMeasureError(
             f"{what} is a within-chain measure and is undefined for S = 1 sample per chain"
         )
     if S < minimum:
-        raise ValueError(f"{what} needs S >= {minimum} samples per chain, got S = {S}")
+        raise UndefinedMeasureError(f"{what} needs S >= {minimum} samples per chain, got S = {S}")
 
 
 def _require_chains(B: int, minimum: int, what: str) -> None:
     if B < minimum:
-        raise ValueError(f"{what} needs B >= {minimum} chains, got B = {B}")
+        raise UndefinedMeasureError(f"{what} needs B >= {minimum} chains, got B = {B}")
 
 
 # --- 1. autocorrelation, integrated autocorrelation time, ESS -------------------------------
@@ -147,7 +155,9 @@ def _stan_rho(chains: np.ndarray) -> np.ndarray:
     if M > 1:
         var_plus += chains.mean(axis=1).var(ddof=1)
     if not (np.isfinite(var_plus) and var_plus > 0):
-        raise ValueError(f"theta: var_plus = {var_plus} (constant chains?), so tau is undefined")
+        raise UndefinedMeasureError(
+            f"theta: var_plus = {var_plus} (constant chains?), so tau is undefined"
+        )
     rho = 1.0 - (W - gamma.mean(axis=0)) / var_plus
     rho[0] = 1.0
     return rho
@@ -186,7 +196,9 @@ def _check_not_constant(chains: np.ndarray, name: str = "theta") -> None:
     undefined). The range is exactly 0 then; gamma_0 can be lifted off 0 by rounding."""
     constant = np.flatnonzero(np.ptp(chains, axis=-1) == 0)
     if constant.size:
-        raise ValueError(f"{name}: chain {constant[0]} is constant, so rho_t is undefined")
+        raise UndefinedMeasureError(
+            f"{name}: chain {constant[0]} is constant, so rho_t is undefined"
+        )
 
 
 def integrated_autocorr_time(theta) -> np.ndarray | float:
@@ -255,7 +267,7 @@ def multichain_ess(theta, split: bool = True, rank_normalise: bool = True) -> fl
     if rank_normalise:
         arr = normal_scores(arr)
     if np.ptp(arr) == 0:
-        raise ValueError("theta is constant over every chain, so the ESS is undefined")
+        raise UndefinedMeasureError("theta is constant over every chain, so the ESS is undefined")
     tau = _geyer_tau(_stan_rho(arr), arr.size)
     _warn_if_short(arr.shape[1], np.array([tau]), arr.size, "the multi-chain ESS")
     return arr.size / tau
@@ -342,7 +354,9 @@ def _rhat_of_split(halves: np.ndarray) -> float:
     """sqrt(var_plus / W) of chains that are already split (`_variances`)."""
     W, var_plus = _variances(halves)
     if W == 0:
-        raise ValueError("theta is constant within every half-chain, so R-hat is undefined")
+        raise UndefinedMeasureError(
+            "theta is constant within every half-chain, so R-hat is undefined"
+        )
     return math.sqrt(var_plus / W)
 
 
@@ -501,7 +515,9 @@ def cross_chain_correlation(theta) -> CrossChainCorrelation:
     _require_chains(arr.shape[0], 3, "the cross-chain correlation")
     constant = np.flatnonzero(arr.std(axis=1) == 0)
     if constant.size:
-        raise ValueError(f"theta: chain {constant[0]} is constant, so its correlation is undefined")
+        raise UndefinedMeasureError(
+            f"theta: chain {constant[0]} is constant, so its correlation is undefined"
+        )
     upper = np.triu_indices(arr.shape[0], k=1)
     pairs = np.corrcoef(arr)[upper]
     return CrossChainCorrelation(
@@ -538,10 +554,12 @@ def initial_state_correlation(theta, theta0) -> InitialCorrelation:
         raise ValueError(f"theta0 must have shape (B,) = ({B},), got {init.shape}")
     _require_chains(B, 3, "the initial-state correlation")
     if init.std() == 0:
-        raise ValueError("theta0 is the same for every chain, so its correlation is undefined")
+        raise UndefinedMeasureError(
+            "theta0 is the same for every chain, so its correlation is undefined"
+        )
     spread = arr.std(axis=0)
     if np.any(spread == 0):
-        raise ValueError(
+        raise UndefinedMeasureError(
             f"theta: samples {np.flatnonzero(spread == 0).tolist()} are equal over the chains"
         )
     centred = arr - arr.mean(axis=0)
