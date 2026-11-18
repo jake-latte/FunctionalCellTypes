@@ -36,3 +36,20 @@ ratios and fixed K. N is the main axis, and nu and alpha stay fixed.
 - Hashes and directory names of every existing preset are unchanged (`tests/test_exp_hashes.py`).
 - `large_data_tiny` trains end to end through `fct exp run ROOT --index i` in a test.
 - A SLURM script for the full preset is written under `jobs/` and NOT submitted.
+
+## Fix round 1
+Review fixes (tests in `tests/test_large_data_exp.py`):
+- `large_data` with `axes: null` (which stands for the modularity axes, with a `data.task` axis) is refused at load, naming `large_data`.
+- The size checks use only the N values that run (the `net.N` axis, else the base N), so a base N that is never run no longer refuses an experiment (`large_data_run_Ns`).
+- A non-integer `net.N` axis value is a ValidationError naming `net.N`.
+- Rounding is Python `round` (nearest, ties to even); stated in the docstring and `docs/design.md`, pinned by tie tests with hard-coded values (nu = 0.5 at N = 3, 5, 7, 9 gives P = 2, 2, 4, 4).
+- The end-to-end test asserts each setting `done`, hard-coded (P, D) = (16, 8), (32, 16), and finite training losses.
+- `large_data_tiny` says it is training-only (P < meanfield n_points) and names the right test file; the `large_data` description no longer claims N = 1024 is the largest one-GPU size; README re-wrapped.
+
+PI decision (2026-11-18): `large_data` uses float32.
+- Preset: `dtype` float32, description updated with the reason; only the `large_data` train and solve pins changed (`exp_hash` does not include dtype by design). `large_data_tiny` stays float64 (a CPU pipeline check).
+- TF32: nothing in fct sets `allow_tf32` or `set_float32_matmul_precision`, so matmul TF32 stays off; `test_float32_training_does_not_enable_tf32` holds it (CPU-readable global flags, not vacuous).
+- Check (N = 64, P = 128, D = 64, B = 8, 20000 epochs, CPU, same data and initial net cast from float64, SGLD noise differs by dtype, summaries computed in float64, mean of the second half of the chain per member, |diff| / SE over the 8 members): loss 1.28, mse 1.70, test output power 0.24, phi_trace 1.48, top Phi eigenvalues 1.48 / 0.25 / 0.98, Phi projections 1.50 / 0.68 / 1.31; max 1.70, none above 2. Pathwise the chains do not stay together (the noise draws differ by dtype): training loss up to 6% apart at recorded epochs, final parameters O(1) apart; so only the distribution is comparable, and it agrees.
+- Time per epoch on CPU (N = 64): float64 0.0037 to 0.0056 s (machine load varied), float32 0.0017 s.
+- GPU (local RTX 4500 Ada, 24 GB, no job submitted), N = 1024, P = 2048, D = 1024, B = 8, no monitor: float32 0.018 s/epoch (about 6 min for 20000 epochs, 0.7 GB), float64 0.32 s/epoch (about 108 min).
+- `jobs/large_data.sh` resources and its float64 CPU-timing comment are left for the PI.
