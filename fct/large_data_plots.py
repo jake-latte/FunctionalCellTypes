@@ -22,7 +22,6 @@ import numpy as np
 from matplotlib.axes import Axes
 from matplotlib.figure import Figure
 
-from fct.samples import sample_epochs
 from fct.large_data import POSITIVE_STATISTICS, SIGNED_STATISTICS, DataSpectra, PhiScaling
 from fct.large_data_view import (
     LargeDataSetting,
@@ -33,6 +32,7 @@ from fct.large_data_view import (
     SampleObservables,
     sampling_window_relaxations,
 )
+from fct.samples import sample_epochs
 
 TRAIN_COLOUR, TEST_COLOUR, WARN_COLOUR, GREY = "#1f6fb4", "#d9620c", "#b3261e", "#6b6b6b"
 RHAT_CRITERION = 1.01  # Vehtari et al. 2021: pass if below
@@ -53,7 +53,11 @@ def _grid(axes, n_rows: int, n_cols: int, panel: tuple[float, float]) -> tuple[F
     grid of panels of the size `panel` (inches)."""
     if axes is None:
         fig, grid = plt.subplots(
-            n_rows, n_cols, figsize=(panel[0] * n_cols, panel[1] * n_rows), squeeze=False
+            n_rows,
+            n_cols,
+            figsize=(panel[0] * n_cols, panel[1] * n_rows),
+            squeeze=False,
+            layout="constrained",
         )
         return fig, grid.ravel()
     flat = np.atleast_1d(np.asarray(axes, dtype=object)).ravel()
@@ -64,7 +68,7 @@ def _grid(axes, n_rows: int, n_cols: int, panel: tuple[float, float]) -> tuple[F
 
 def _single(ax: Axes | None, size: tuple[float, float] = (6.0, 3.8)) -> tuple[Figure, Axes]:
     if ax is None:
-        return plt.subplots(figsize=size)
+        return plt.subplots(figsize=size, layout="constrained")
     return ax.figure, ax
 
 
@@ -91,7 +95,7 @@ def spread_dims(n_out: int, n: int) -> list[int]:
     """`n` output dimensions evenly spaced over 0..n_out-1 (fewer when n_out < n)."""
     if n_out < 1 or n < 1:
         raise ValueError(f"need n_out >= 1 and n >= 1, got {n_out} and {n}")
-    return sorted({int(round(v)) for v in np.linspace(0, n_out - 1, min(n, n_out))})
+    return sorted({round(v) for v in np.linspace(0, n_out - 1, min(n, n_out))})
 
 
 # --------------------------------------------------------------------------- the settings
@@ -120,8 +124,16 @@ def settings_table(settings: Sequence[LargeDataSetting]) -> str:
         n_samples = len(sample_epochs(tc))
         window = f"{sampling_window_relaxations(s.cfg):.3g}" if n_samples else "-"
         cells = [
-            s.index, s.N, s.P, s.D, f"{s.nu:.3g}", f"{s.alpha:.3g}", s.cfg.net.B,
-            n_samples or "-", window, s.status,
+            s.index,
+            s.N,
+            s.P,
+            s.D,
+            f"{s.nu:.3g}",
+            f"{s.alpha:.3g}",
+            s.cfg.net.B,
+            n_samples or "-",
+            window,
+            s.status,
         ]
         lines.append("| " + " | ".join(str(c) for c in cells) + " |")
     return "\n".join(lines)
@@ -156,7 +168,9 @@ def plot_data_spectra(spectra: DataSpectra, axes=None) -> Figure:
     index, shown, dropped = _positive(np.asarray(spectra.commutator_eigs))
     right.plot(index, shown, "o", ms=3, color=GREY)
     right.set(xscale="log", yscale="log", xlabel="index (descending)", ylabel="|omega|")
-    right.set_title(f"commutator [XX^T, YY^T]: {spectra.commutator_eigs.size} magnitudes", fontsize=9)
+    right.set_title(
+        f"commutator [XX^T, YY^T]: {spectra.commutator_eigs.size} magnitudes", fontsize=9
+    )
     zeros = f"\n{dropped} zero not drawn" if dropped else ""
     right.text(
         0.97,
@@ -179,14 +193,23 @@ def plot_loss_curves(curves: LossCurves, ax: Axes | None = None) -> Figure:
     fig, ax = _single(ax)
     mean = curves.loss.mean(axis=0)
     ax.fill_between(
-        curves.epochs, curves.loss.min(axis=0), curves.loss.max(axis=0), alpha=0.25,
-        color=TRAIN_COLOUR, lw=0, label=f"range over {curves.loss.shape[0]} chains",
+        curves.epochs,
+        curves.loss.min(axis=0),
+        curves.loss.max(axis=0),
+        alpha=0.25,
+        color=TRAIN_COLOUR,
+        lw=0,
+        label=f"range over {curves.loss.shape[0]} chains",
     )
     ax.plot(curves.epochs, mean, color=TRAIN_COLOUR, lw=1.4, label="mean over chains")
     if curves.sample_epochs.size:
         first, last = curves.sample_epochs[0], curves.sample_epochs[-1]
         ax.axvspan(
-            first, last, color=GREY, alpha=0.15, lw=0,
+            first,
+            last,
+            color=GREY,
+            alpha=0.15,
+            lw=0,
             label=f"samples: {curves.sample_epochs.size} per chain, epochs {first} to {last}",
         )
     ax.set(xlabel="epoch", ylabel="loss", yscale="log")
@@ -227,7 +250,10 @@ def plot_predictions(pred: Predictions, dims: Sequence[int], axes=None) -> Figur
             ax = flat[row * len(dims) + col]
             for chain, colour in enumerate(colours[: out.shape[0]]):
                 ax.scatter(true[:, d], out[chain, :, d], s=3, alpha=0.5, color=colour, lw=0)
-            lim = [min(true[:, d].min(), out[..., d].min()), max(true[:, d].max(), out[..., d].max())]
+            lim = [
+                min(true[:, d].min(), out[..., d].min()),
+                max(true[:, d].max(), out[..., d].max()),
+            ]
             ax.plot(lim, lim, color="k", lw=0.8)
             ax.set_xlabel(f"true y[{d}]", fontsize=8)
             ax.set_ylabel(f"predicted ({name})", fontsize=8)
@@ -260,8 +286,13 @@ def plot_autocorrelation(
             ax.plot(lags[: top + 1], row.acf[:, : top + 1].mean(axis=0), color="k", lw=1.5)
             ax.axhline(0, color=GREY, lw=0.6)
             ax.text(
-                0.97, 0.95, f"tau_int = {row.tau_int.mean():.3g}", transform=ax.transAxes,
-                ha="right", va="top", fontsize=8,
+                0.97,
+                0.95,
+                f"tau_int = {row.tau_int.mean():.3g}",
+                transform=ax.transAxes,
+                ha="right",
+                va="top",
+                fontsize=8,
             )
             ax.set_ylim(-1, 1)
         ax.set_title(
@@ -271,7 +302,6 @@ def plot_autocorrelation(
         )
         ax.set_xlabel("lag (samples)", fontsize=8)
     _hide_rest(flat, len(rows))
-    fig.tight_layout()
     return fig
 
 
@@ -301,7 +331,6 @@ def plot_ess(rows: Sequence[MixingRow], S: int, ax: Axes | None = None) -> Figur
         plt.Line2D([], [], ls="--", color=GREY, label=f"S = {S} draws per chain"),
     ]
     ax.legend(handles=handles, frameon=False, fontsize=7, loc="best")
-    fig.tight_layout()
     return fig
 
 
@@ -357,14 +386,21 @@ def plot_qq(energy: PairwiseEnergy, ax: Axes | None = None) -> Figure:
     ax.plot([0, 1], [0, 1], color=GREY, lw=0.8)
     ax.plot(energy.qq_uniform, energy.qq_observed, "o", ms=3.5, color=TRAIN_COLOUR)
     ax.set(
-        xlabel="uniform quantile", ylabel="observed p-value", xlim=(0, 1), ylim=(0, 1),
+        xlabel="uniform quantile",
+        ylabel="observed p-value",
+        xlim=(0, 1),
+        ylim=(0, 1),
         aspect="equal",
     )
     ax.text(
-        0.03, 0.97,
+        0.03,
+        0.97,
         f"{energy.pvalues.size} chain pairs (not independent: they share chains)\n"
         f"every {energy.thin}-th sample, {energy.n_points} points per chain",
-        transform=ax.transAxes, ha="left", va="top", fontsize=7,
+        transform=ax.transAxes,
+        ha="left",
+        va="top",
+        fontsize=7,
     )
     return fig
 
@@ -378,7 +414,9 @@ def plot_cross_chain(rows: Sequence[MixingRow], ax: Axes | None = None) -> Figur
     for j, row in enumerate(rows):
         cc = row.cross_chain
         if cc is None:
-            ax.text(j, 0, "undefined", rotation=90, ha="center", va="center", fontsize=7, color=GREY)
+            ax.text(
+                j, 0, "undefined", rotation=90, ha="center", va="center", fontsize=7, color=GREY
+            )
             continue
         ax.plot(j + rng.uniform(-0.15, 0.15, cc.pairs.size), cc.pairs, ".", color=GREY, alpha=0.5)
         ax.errorbar(j, cc.mean, 2 * cc.se, fmt="o", color=TRAIN_COLOUR, capsize=3, ms=5)
@@ -386,7 +424,6 @@ def plot_cross_chain(rows: Sequence[MixingRow], ax: Axes | None = None) -> Figur
     ax.set_xticks(range(len(rows)), [r.name for r in rows], rotation=60, ha="right", fontsize=8)
     ax.set(ylabel="correlation between chains", ylim=(-1, 1))
     ax.set_title("cross-chain correlation: mean +- 2 SE, and every pair", fontsize=9)
-    fig.tight_layout()
     return fig
 
 
@@ -409,7 +446,6 @@ def plot_initial_forgetting(
     ax.axhline(0, color="k", lw=0.6)
     ax.set(xlabel="sample epoch", ylabel="correlation with the initial state", ylim=(-1.05, 1.05))
     ax.legend(frameon=False, fontsize=7, loc="center left", bbox_to_anchor=(1.01, 0.5))
-    fig.tight_layout()
     return fig
 
 
@@ -451,7 +487,6 @@ def plot_phi_scaling(scaling: PhiScaling, axes=None) -> Figure:
             ax.axhline(0, color=GREY, lw=0.8)
             ax.set_title(f"{STAT_LABELS[name]}\n(linear axis)", fontsize=8)
     flat[0].legend(frameon=False, fontsize=7)
-    fig.tight_layout()
     return fig
 
 
@@ -468,7 +503,12 @@ def slope_table(scaling: PhiScaling) -> str:
         lo, hi = scaling.slope_intervals[name]
         inside = ["yes" if lo <= b <= hi else "no" for b in SLOPES_SHOWN]
         lines.append(
-            f"| {name} | {slope:+.3f} | {se:.3f} | [{lo:+.3f}, {hi:+.3f}] | " + " | ".join(inside) + " |"
+            f"| {name} | {slope:+.3f} | {se:.3f} | [{lo:+.3f}, {hi:+.3f}] | "
+            + " | ".join(inside)
+            + " |"
         )
-    lines += ["", f"Student t quantile {scaling.t_quantile:.2f} ({scaling.N.size - 2} degrees of freedom)."]
+    lines += [
+        "",
+        f"Student t quantile {scaling.t_quantile:.2f} ({scaling.N.size - 2} degrees of freedom).",
+    ]
     return "\n".join(lines)

@@ -740,7 +740,9 @@ def test_phi_scaling_ses_are_the_true_se_for_autocorrelated_chains(root, monkeyp
     for r in range(R):
         summary = {n: 5.0 + x[r] for n in names}
         monkeypatch.setattr(
-            lv, "phi_by_setting", lambda root, d="cpu", indices=None, s=summary: ([8, 16, 32], [s] * 3)
+            lv,
+            "phi_by_setting",
+            lambda root, d="cpu", indices=None, s=summary: ([8, 16, 32], [s] * 3),
         )
         ses.append(lv.phi_scaling(root).ses["diag_mean"][0])
     assert np.sqrt(np.mean(np.square(ses))) == pytest.approx(np.sqrt(true_var), rel=0.1)

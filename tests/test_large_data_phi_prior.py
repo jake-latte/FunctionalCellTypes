@@ -31,7 +31,7 @@ def _prior_summaries_and_expected(N: int, seed: int):
     cfg = cfg.model_copy(update={"dtype": "float64"})
     assert cfg.net.N == N
     X = make_dataset(cfg.data, torch.device("cpu"), torch.float64).x
-    P, D = X.shape
+    D = X.shape[1]
     gen = torch.Generator().manual_seed(seed)
     U = torch.randn(B, S, N, D, generator=gen, dtype=torch.float64)
     F = torch.einsum("bsid,pd->bspi", U, X) / np.sqrt(D)  # phi = id

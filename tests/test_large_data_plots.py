@@ -128,7 +128,9 @@ def test_predictions_have_a_train_row_and_a_held_out_row_with_the_identity_line(
     assert top_left.get_ylabel() == "predicted (train)"
     assert bottom_left.get_ylabel() == "predicted (held-out)"
     assert [c.get_offsets().shape[0] for c in bottom_left.collections] == [7, 7, 7]
-    np.testing.assert_array_equal(bottom_left.lines[0].get_xdata(), bottom_left.lines[0].get_ydata())
+    np.testing.assert_array_equal(
+        bottom_left.lines[0].get_xdata(), bottom_left.lines[0].get_ydata()
+    )
     assert "epoch 300" in fig._suptitle.get_text()
 
 
@@ -298,7 +300,7 @@ def test_the_settings_table_lists_sizes_ratios_status_and_the_window_in_relaxati
 ):
     settings = lv.large_data_settings(large_data_three_widths_root)
     table = lp.settings_table(settings)
-    rows = [r for r in table.splitlines() if r.startswith("| 0 |") or r.startswith("| 2 |")]
+    rows = [r for r in table.splitlines() if r.startswith(("| 0 |", "| 2 |"))]
     assert len(rows) == 2
     first = [c.strip() for c in rows[0].split("|")[1:-1]]
     assert first[:6] == ["0", "8", "16", "8", "2", "2"] and first[-1] == "done"
