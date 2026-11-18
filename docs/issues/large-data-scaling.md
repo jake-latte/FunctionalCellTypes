@@ -1,7 +1,7 @@
 ---
 type: infrastructure
 complexity: complex
-status: in review
+status: done
 ---
 
 <!-- status: todo | in progress | in review | done | blocked |
@@ -55,3 +55,9 @@ PI decision (2026-11-18): `large_data` uses float32.
 - Time per epoch on CPU (N = 64): float64 0.0037 to 0.0056 s (machine load varied), float32 0.0017 s.
 - GPU (local RTX 4500 Ada, 24 GB, no job submitted), N = 1024, P = 2048, D = 1024, B = 8, no monitor: float32 0.018 s/epoch (about 6 min for 20000 epochs, 0.7 GB), float64 0.32 s/epoch (about 108 min).
 - `jobs/large_data.sh` (PI-approved, default gpu partition, any GPU except the excluded sm_61 (P5000) nodes): monitor cost at N = 1024 in float32 on the local GPU is 0.27 s for the first call (8 members) then about 0.015 s, 20 calls; checkpoints a few seconds; total about 6 min (356 s of epochs plus about 10 s). Time limit 1 h (3x, rounded up to a whole hour), 4 CPUs, 8 GB; the header comment gives these timings and points at the TF32 test. Nothing submitted.
+
+## Review record
+- Review 1 (fresh reviewer, 81393f9): 1 high (axes null accepted, failed at run time), 6 low/medium; SLURM sizing raised for the PI.
+- Fix round 1 + PI float32 decision (d008689, 71ff0d5): all findings fixed; regression tests confirmed red on 81393f9.
+- Confirmation review (fresh reviewer, d008689): all first-round findings fixed; flagged the uncoupled dtype check as underpowered for the top Phi mode, which led to the coupled check above; doc staleness fixed in 71ff0d5 (checked by the PM).
+- Full suite at 71ff0d5: 2914 passed.
