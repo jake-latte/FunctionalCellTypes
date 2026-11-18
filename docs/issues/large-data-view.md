@@ -1,7 +1,7 @@
 ---
 type: infrastructure
 complexity: complex
-status: in review
+status: done
 ---
 
 <!-- status: todo | in progress | in review | done | blocked |
@@ -83,3 +83,8 @@ A reviewer found two wrong statistical outputs at small N, a cost problem and so
 
 ## Notes
 - tests/conftest.py gains the session fixture `large_data_tiny_root` (trained once through `fct exp run`).
+
+## Review record
+- Review 1 (fresh reviewer, 6c9fbd7): HIGH Phi SEs pooled autocorrelated draws (0.23x true SE); HIGH energy test unthinned (99% false rejections at tau 19); spec-coupled Phi cache; f_test 424 MB unread; 26 min/setting P x P Phi; float32 analysis; cache-key gaps. Fixed in round 1 (d964f36).
+- Confirmation review (fresh reviewer, d964f36): auto thinning anticonservative at N = 64 (selection effect); bare-Phi regression in phi_across_settings; weighted slope coverage 0.31-0.89; ast pin not version-stable. Fixed in round 2 (561e91d), diff checked by the PM (scipy already a dependency).
+- Full suite at 561e91d: 3103 passed.
