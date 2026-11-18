@@ -174,11 +174,11 @@ def test_the_slurm_script_sizes_one_gpu_task_per_setting_and_a_dry_run_submits_n
     assert "#SBATCH --gres=gpu:1" in header and "#SBATCH -J large-data" in header
 
 
-# ------------------------------------------------------------------------ fix round 1
+# ------------------------------------------------------------------------ axes, run Ns, rounding
 def test_null_axes_are_refused_naming_large_data():
     # axes None means the built-in modularity axes, which vary data.task over all three tasks.
     with pytest.raises(ValidationError, match=r"large_data.*axes"):
-        _exp(axes=None, monitor_kind="mir")
+        _exp(axes=None)
 
 
 def test_only_the_N_values_that_run_must_give_valid_sizes():

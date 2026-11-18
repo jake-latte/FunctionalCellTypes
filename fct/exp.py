@@ -399,7 +399,7 @@ def _validate_large_data(exp: ExpConfig, large_data: LargeData) -> None:
             "large_data needs explicit axes (e.g. {'net.N': [...]}): axes = null stands for the "
             f"modularity axes, which vary {TASK_AXIS!r}"
         )
-    _validate_large_data_axes(exp, exp.axes)
+    _validate_large_data_axes(exp)
     for N in large_data_run_Ns(exp):
         P, D = large_data_sizes(large_data, N)
         if exp.P is not None and exp.P != P:
@@ -415,7 +415,12 @@ def _validate_large_data(exp: ExpConfig, large_data: LargeData) -> None:
             )
 
 
-def _validate_large_data_axes(exp: ExpConfig, axes: Mapping[str, list]) -> None:
+def _validate_large_data_axes(exp: ExpConfig) -> None:
+    """Refuse, naming the field, a task other than linear_teacher (the base task or a data.task
+    axis), an axis on data.P or data.D_in (derived from net.N), and a non-integer net.N value.
+    `exp.axes` is set."""
+    axes = exp.axes
+    assert axes is not None
     if exp.task != "linear_teacher" or TASK_AXIS in axes:
         raise ValueError(
             f"large_data needs the linear_teacher task alone, but task is {exp.task!r}"
