@@ -208,9 +208,10 @@ class LargeData(StrictModel):
 
 
 def large_data_sizes(large_data: LargeData, N: int) -> tuple[int, int]:
-    """`(P, D)` of a net of N hidden units: P = round(nu N), D = round(P / alpha), the nearest
-    integers (the realised ratios differ from nu and alpha by the rounding and are recorded in
-    setting.json). ValueError if either rounds to 0."""
+    """`(P, D)` of a net of N hidden units: P = round(nu N), D = round(P / alpha), each the
+    nearest integer, ties to even (Python `round`: 2.5 -> 2, 3.5 -> 4). The realised ratios
+    differ from nu and alpha by the rounding and are recorded in setting.json. ValueError if
+    either rounds to 0."""
     P = round(large_data.nu * N)
     D = round(P / large_data.alpha)
     if P < 1 or D < 1:
@@ -389,20 +390,17 @@ class ExpConfig(StrictModel):
 
 
 def _validate_large_data(exp: ExpConfig, large_data: LargeData) -> None:
-    """Refuse what contradicts `large_data`, naming the field: a task other than linear_teacher,
-    an axis on a size it derives (or on the task), an explicit P or n_features that disagrees with
-    the derived value at any N the experiment runs."""
-    axes = exp.axes or {}
-    if exp.task != "linear_teacher" or TASK_AXIS in axes:
+    """Refuse what contradicts `large_data`, naming the field: no explicit axes, a task other
+    than linear_teacher, an axis on a size it derives (or on the task), a non-integer net.N, an
+    explicit P or n_features that disagrees with the derived value at any N the experiment runs."""
+    if exp.axes is None:
+        # The built-in axes vary data.task over all three tasks, which large_data refuses.
         raise ValueError(
-            f"large_data needs the linear_teacher task alone, but task is {exp.task!r}"
-            + (f" and {TASK_AXIS!r} is an axis" if TASK_AXIS in axes else "")
+            "large_data needs explicit axes (e.g. {'net.N': [...]}): axes = null stands for the "
+            f"modularity axes, which vary {TASK_AXIS!r}"
         )
-    for owned in ("data.P", "data.D_in"):
-        if owned in axes:
-            raise ValueError(f"axis {owned!r} is derived from net.N by large_data; do not vary it")
-    n_values = axes.get("net.N", [exp.N])
-    for N in (n for n in n_values if isinstance(n, int) and n >= 1):
+    _validate_large_data_axes(exp, exp.axes)
+    for N in large_data_run_Ns(exp):
         P, D = large_data_sizes(large_data, N)
         if exp.P is not None and exp.P != P:
             raise ValueError(
@@ -415,6 +413,26 @@ def _validate_large_data(exp: ExpConfig, large_data: LargeData) -> None:
                 f"large_data (alpha={large_data.alpha:g}), which gives D = {D} at N = {N}; "
                 "omit n_features"
             )
+
+
+def _validate_large_data_axes(exp: ExpConfig, axes: Mapping[str, list]) -> None:
+    if exp.task != "linear_teacher" or TASK_AXIS in axes:
+        raise ValueError(
+            f"large_data needs the linear_teacher task alone, but task is {exp.task!r}"
+            + (f" and {TASK_AXIS!r} is an axis" if TASK_AXIS in axes else "")
+        )
+    for owned in ("data.P", "data.D_in"):
+        if owned in axes:
+            raise ValueError(f"axis {owned!r} is derived from net.N by large_data; do not vary it")
+    for N in axes.get("net.N", []):
+        if isinstance(N, bool) or not isinstance(N, int):
+            raise ValueError(f"axis 'net.N' must hold integers under large_data, got {N!r}")
+
+
+def large_data_run_Ns(exp: ExpConfig) -> list[int]:
+    """The N of every setting that runs: the net.N axis values, else the base N alone (the base
+    N is not run when net.N is an axis)."""
+    return list((exp.axes or {}).get("net.N") or [exp.N])
 
 
 def trains_sgld(tree: Mapping[str, Any]) -> bool:
@@ -451,10 +469,11 @@ def _task_fields(exp: ExpConfig, task: str) -> dict:
 
 
 def _base_sizes(exp: ExpConfig) -> tuple[int, int]:
-    """`(P, D)` the experiment's own fields give: `large_data` at the base N, else the explicit
-    P and n_features. A setting whose net.N is an axis value gets its own (`_config_from`)."""
+    """`(P, D)` the experiment's own fields give: `large_data` at the first N that runs, else the
+    explicit P and n_features. A setting whose net.N is an axis value gets its own
+    (`_config_from`)."""
     if exp.large_data is not None:
-        return large_data_sizes(exp.large_data, exp.N)
+        return large_data_sizes(exp.large_data, large_data_run_Ns(exp)[0])
     assert exp.P is not None and exp.linear_teacher.n_features is not None  # validated at load
     return exp.P, exp.linear_teacher.n_features
 

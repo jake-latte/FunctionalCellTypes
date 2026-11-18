@@ -9,10 +9,22 @@ import sys
 from pathlib import Path
 
 import pytest
+import torch
 from pydantic import ValidationError
 
 from fct.cli import main
-from fct.exp import ExpConfig, exp_text, expand, preset, setting_config, with_axes
+from fct.cache import cache_paths, read_field
+from fct.exp import (
+    ExpConfig,
+    LargeData,
+    exp_text,
+    expand,
+    large_data_sizes,
+    preset,
+    setting_config,
+    setting_statuses,
+    with_axes,
+)
 
 NU, ALPHA = 2.5, 3.0
 N_VALUES = [8, 12, 16, 21]
@@ -112,27 +124,34 @@ def test_with_axes_keeps_the_large_data_block():
 
 # ------------------------------------------------------------------------ end to end
 @pytest.mark.slow
-def test_large_data_tiny_trains_through_the_cli_and_records_the_realised_ratios(tmp_path, capsys):
+def test_large_data_tiny_trains_through_the_cli_and_records_the_realised_ratios(tmp_path):
+    # large_data_tiny: nu = alpha = 2, so (P, D) = (2 N, N) at each N on the axis.
+    expected = {8: (16, 8), 16: (32, 16)}
     exp = preset("large_data_tiny")
     root = tmp_path / "ld"
     assert main(["exp", "init", str(root), "--preset", "large_data_tiny"]) == 0
-    n_settings = len(expand(exp))
-    for index in range(n_settings):
+    settings = expand(exp)
+    assert [s.axes["net.N"] for s in settings] == list(expected)
+    for index in range(len(settings)):
         assert main(["exp", "run", str(root), "--index", str(index)]) == 0
-    capsys.readouterr()
-    assert main(["exp", "status", str(root)]) == 0
-    assert capsys.readouterr().out.count("done") >= n_settings
-    for setting in expand(exp):
+    assert [(i, s.axes["net.N"], status) for i, s, status in setting_statuses(root, exp)] == [
+        (0, 8, "done"),
+        (1, 16, "done"),
+    ]
+    for setting in settings:
         directory = root / setting.relpath
+        n = setting.axes["net.N"]
+        P, D = expected[n]
         record = json.loads((directory / "setting.json").read_text())
         data = json.loads((directory / "config.json").read_text())["data"]
-        n = setting.axes["net.N"]
         block = record["large_data"]
-        assert (block["P"], block["D"]) == (data["P"], data["D_in"])
-        assert block["P"] == round(exp.large_data.nu * n)
-        assert block["P_over_N"] == pytest.approx(block["P"] / n)
-        assert block["P_over_D"] == pytest.approx(block["P"] / block["D"])
-        assert (block["nu"], block["alpha"]) == (exp.large_data.nu, exp.large_data.alpha)
+        assert (data["P"], data["D_in"]) == (P, D)
+        assert (block["P"], block["D"]) == (P, D)
+        assert block["P_over_N"] == pytest.approx(P / n)
+        assert block["P_over_D"] == pytest.approx(P / D)
+        assert (block["nu"], block["alpha"]) == (2.0, 2.0)
+        history = read_field(cache_paths(directory).train / "final.pt", "history")
+        assert torch.isfinite(torch.tensor(history["loss"])).all()
 
 
 # ------------------------------------------------------------------------ the SLURM script
@@ -153,3 +172,50 @@ def test_the_slurm_script_sizes_one_gpu_task_per_setting_and_a_dry_run_submits_n
     assert f"{script}  {root}" in run.stdout.replace("\\", "")
     header = [x for x in script.read_text().splitlines() if x.startswith("#SBATCH")]
     assert "#SBATCH --gres=gpu:1" in header and "#SBATCH -J large-data" in header
+
+
+# ------------------------------------------------------------------------ fix round 1
+def test_null_axes_are_refused_naming_large_data():
+    # axes None means the built-in modularity axes, which vary data.task over all three tasks.
+    with pytest.raises(ValidationError, match=r"large_data.*axes"):
+        _exp(axes=None, monitor_kind="mir")
+
+
+def test_only_the_N_values_that_run_must_give_valid_sizes():
+    # N = 1 would give P = 0 at nu = 0.4, but net.N is an axis, so the base N never runs.
+    exp = _exp(N=1, axes={"net.N": [8, 16]}, large_data={"nu": 0.4, "alpha": 1.0})
+    assert [setting_config(exp, s).data.P for s in expand(exp)] == [3, 6]
+
+
+def test_an_axis_value_that_rounds_to_zero_is_refused():
+    with pytest.raises(ValidationError, match="P=0"):
+        _exp(axes={"net.N": [1, 8]}, large_data={"nu": 0.4, "alpha": 1.0})
+
+
+def test_the_base_N_is_used_when_net_N_is_not_an_axis():
+    with pytest.raises(ValidationError, match="P=0"):
+        _exp(N=1, axes={"train.lr": [1e-4]}, large_data={"nu": 0.4, "alpha": 1.0})
+
+
+@pytest.mark.parametrize("bad", ["8", 8.0, True])
+def test_a_non_integer_N_axis_value_is_refused_naming_the_field(bad):
+    with pytest.raises(ValidationError, match="net.N"):
+        _exp(axes={"net.N": [bad]})
+
+
+# Ties round to the even integer (Python round); expected values are written out so that a change
+# of rule is caught.
+@pytest.mark.parametrize(
+    "nu, alpha, N, expected",
+    [
+        (0.5, 1.0, 3, (2, 2)),  # P = 1.5 -> 2
+        (0.5, 1.0, 5, (2, 2)),  # 2.5 -> 2
+        (0.5, 1.0, 7, (4, 4)),  # 3.5 -> 4
+        (0.5, 1.0, 9, (4, 4)),  # 4.5 -> 4
+        (1.0, 2.0, 3, (3, 2)),  # D = 1.5 -> 2
+        (1.0, 2.0, 5, (5, 2)),  # D = 2.5 -> 2
+        (1.0, 2.0, 7, (7, 4)),  # D = 3.5 -> 4
+    ],
+)
+def test_ties_round_to_even(nu, alpha, N, expected):
+    assert large_data_sizes(LargeData(nu=nu, alpha=alpha), N) == expected
