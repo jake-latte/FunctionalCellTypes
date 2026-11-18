@@ -12,7 +12,7 @@
 #    bash jobs/large_data.sh ROOT --submit [--index X]       # X = N (one setting) or A:B (A .. B-1)
 #    bash jobs/large_data.sh ROOT --list | --status
 #
-#  Resources. One GPU of any type on the default gpu partition (no GPU constraint). The cost of
+#  Resources. One GPU on the default gpu partition: any GPU except the excluded sm_61 (Quadro P5000) nodes. The cost of
 #  a setting grows like N^3 (the forward and backward passes are P x D x N products, with P and
 #  D proportional to N), so N = 1024 sets the limit and the smaller settings finish in a fraction
 #  of it. The preset trains in float32 (see its description for why that is safe). Measured on
@@ -23,7 +23,9 @@
 #    - checkpoints (save_int 5000) and final.pt: a few seconds in all;
 #    - so 20000 epochs take about 6 minutes (356 s of epochs plus about 10 s of the rest).
 #  The limit is 1 h, three times that rounded up to a whole hour, one limit for every task (the
-#  smaller N take minutes). If a task does not finish, `exp run` resumes from its latest
+#  smaller N take minutes). Margin on the slowest eligible card: a Quadro RTX 5000 (sm_75, about
+#  11 TFLOPS float32) is about 3.5 times slower than the 4500 Ada, roughly 20 min at N = 1024,
+#  so 1 h is still about 3 times. If a task does not finish, `exp run` resumes from its latest
 #  checkpoint: resubmit with `--index 4`. float32 matrix products must not run as TF32 (about
 #  1e-3 precision on Ampere and newer): nothing in fct enables it, and
 #  tests/test_large_data_exp.py::test_float32_training_does_not_enable_tf32 guards that.
