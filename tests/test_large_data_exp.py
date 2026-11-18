@@ -14,6 +14,8 @@ from pydantic import ValidationError
 
 from fct.cli import main
 from fct.cache import cache_paths, read_field
+from fct.samples import sample_epochs
+from fct.train import load_samples
 from fct.exp import (
     ExpConfig,
     LargeData,
@@ -122,6 +124,20 @@ def test_with_axes_keeps_the_large_data_block():
     assert [setting_config(exp, s).data.P for s in expand(exp)] == [20, 40]
 
 
+# ------------------------------------------------------------------------ sampling schedule
+def test_large_data_draws_101_samples_per_chain_after_a_burn_in_of_10000_epochs():
+    exp = preset("large_data")
+    assert (exp.sample_start, exp.sample_int, exp.member_noise) == (10000, 100, True)
+    train = setting_config(exp, expand(exp)[0]).train
+    assert sample_epochs(train) == list(range(10000, 20001, 100))
+
+
+def test_large_data_tiny_samples_within_its_epochs_with_member_noise():
+    exp = preset("large_data_tiny")
+    assert exp.member_noise
+    assert sample_epochs(setting_config(exp, expand(exp)[0]).train) == [100, 200, 300]
+
+
 # ------------------------------------------------------------------------ end to end
 @pytest.mark.slow
 def test_large_data_tiny_trains_through_the_cli_and_records_the_realised_ratios(tmp_path):
@@ -152,6 +168,16 @@ def test_large_data_tiny_trains_through_the_cli_and_records_the_realised_ratios(
         assert (block["nu"], block["alpha"]) == (2.0, 2.0)
         history = read_field(cache_paths(directory).train / "final.pt", "history")
         assert torch.isfinite(torch.tensor(history["loss"])).all()
+        # the pipeline check draws samples: epochs 100, 200, 300, each holding all B = 4 members
+        samples = load_samples(directory)
+        assert samples.epochs == (100, 200, 300)
+        assert all(sample.members == (0, 1, 2, 3) for sample in samples)
+        # the last sample is the final net, cast to float32
+        final = read_field(cache_paths(directory).train / "final.pt", "net_state_dict")
+        last = samples[-1].params
+        assert set(last) == set(final)
+        for name, value in final.items():
+            assert torch.equal(last[name], value.to(torch.float32)), name
 
 
 # ------------------------------------------------------------------------ the SLURM script
@@ -227,7 +253,13 @@ def test_float32_training_does_not_enable_tf32(tmp_path):
     fct sets it, so PyTorch's defaults hold: matmul TF32 off, matmul precision "highest". The
     flags are process-wide state readable on a CPU, so this holds the line without a GPU."""
     exp = _exp(
-        dtype="float32", n_epochs=2, log_int=1, save_int=2, monitor_int=1, axes={"net.N": [8]}
+        dtype="float32",
+        n_epochs=2,
+        log_int=1,
+        save_int=2,
+        monitor_int=1,
+        sample_start=1,
+        axes={"net.N": [8]},
     )
     root = tmp_path / "f32"
     root.mkdir()

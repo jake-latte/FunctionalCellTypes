@@ -21,6 +21,8 @@
 #    - the spectrum monitor, 8 members: 0.27 s on the first call, then about 0.015 s, 20 calls
 #      (monitor_int 1000);
 #    - checkpoints (save_int 5000) and final.pt: a few seconds in all;
+#    - the 101 posterior samples (sample_int 100) are 101 file writes per task: 67 MB each, 6.8 GB
+#      at N = 1024 and about 9 GB per experiment on ROOT's disk, negligible against the 1 h limit;
 #    - so 20000 epochs take about 6 minutes (356 s of epochs plus about 10 s of the rest).
 #  The limit is 1 h, three times that rounded up to a whole hour, one limit for every task (the
 #  smaller N take minutes). Margin on the slowest eligible card: a Quadro RTX 5000 (sm_75, about
