@@ -1121,10 +1121,10 @@ class ExpConfig(StrictModel)   # description: str | None = None (what the experi
     # its n_points must not exceed P, checked when a setting is solved (ExpError), not at load, so a train-only experiment with a small P still loads;
     # it is read by the solve stage only (a meanfield.* path is also valid as an axis, as any Config field)
     # large_data: LargeData(nu, alpha) | None = None, the large-data limit P, N, D -> infinity at fixed nu = P/N and alpha = P/D (K fixed). Each
-    # setting derives data.P = round(nu N) and data.D_in = round(P / alpha) from ITS OWN net.N (`large_data_sizes`; the net.N axis value, else the base N),
+    # setting derives data.P = round(nu N) and data.D_in = round(P / alpha) (each the nearest integer, ties to even: Python round, 2.5 -> 2, 3.5 -> 4) from ITS OWN net.N (`large_data_sizes`; the net.N axis value, else the base N),
     # so N is the axis and nu, alpha, K, the latent bounds, the teacher, weight_lambda, beta, lr, phi, L and B are shared. P and linear_teacher.n_features
     # are then optional and omitted from exp.json (they are required, and refused as None, without large_data); an explicit value is accepted
-    # only where it equals the derived one at every N the experiment runs. Refused at load, naming the field: a task other than linear_teacher (the base
+    # only where it equals the derived one at every N the experiment runs. Refused at load, naming the field: axes = null (the built-in modularity axes vary data.task), a task other than linear_teacher (the base
     # task or a data.task axis), an axis on data.P or data.D_in, a P or n_features that disagrees. The derived sizes are in each setting's config.json
     # as plain data.P and data.D_in, and setting.json gains {"large_data": {"nu", "alpha", "P", "D", "P_over_N", "P_over_D"}}: the realised ratios, which
     # differ from nu and alpha by the rounding, are what to plot against. An exp.json without the block keeps every hash and directory name (the

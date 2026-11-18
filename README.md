@@ -93,14 +93,15 @@ hash. The mean-field solver knows only the iid prior, so `exp run --stage solve`
 one-line message. `net.phi` is one of `tanh`, `relu`, `sigmoid` or `id` (phi(h) = h: a linear network);
 the presets keep their activations, and a variant with `id` is `--axis 'net.phi=["tanh","relu","id"]'`.
 
-**Presets.** A preset is a base experiment stored as data: one JSON file per preset in `fct/presets/`, writing out
-every `ExpConfig` field (`tiny`, `full`, `modularity`, `lambda_exp`, `spatial_tiny`, `spatial_n_scan`, `spatial_exp`,
+**Presets.** A preset is a base experiment stored as data: one JSON file per preset in `fct/presets/`, writing out every
+`ExpConfig` field (`tiny`, `full`, `modularity`, `lambda_exp`, `spatial_tiny`, `spatial_n_scan`, `spatial_exp`,
 `phase_transition`, `large_data_tiny`, `large_data`: the last two take `large_data: {nu, alpha}` instead of `P` and
-`n_features`, deriving each setting's P and D from its N; `jobs/large_data.sh` is the full preset's array). The file's `description` says what the experiment is and keeps its caveats; read the JSON file
-for it rather than a copy here. `exp init ROOT --preset NAME` copies the file into `ROOT/exp.json`; with any `--set`
-or `--axis` it replaces the description with a derived one that lists the overrides (`Preset 'tiny' with overrides:
---set N=16`). The description is documentation only: it never enters a hash, a directory name or any check that two
-experiments are the same, so editing it never makes results stale.
+`n_features`, deriving each setting's P and D from its N; `jobs/large_data.sh` is the full preset's array). The file's
+`description` says what the experiment is and keeps its caveats; read the JSON file for it rather than a copy here.
+`exp init ROOT --preset NAME` copies the file into `ROOT/exp.json`; with any `--set` or `--axis` it replaces the description
+with a derived one that lists the overrides (`Preset 'tiny' with overrides: --set N=16`). The description is
+documentation only: it never enters a hash, a directory name or any check that two experiments are the same, so editing
+it never makes results stale.
 To change a preset, edit its JSON file. To add one, put a new `<name>.json` there (a complete experiment, no
 inheritance and no comments); the name before `.json` must match `[A-Za-z_][A-Za-z0-9_]*`. Other files (a README,
 hidden files, folders) are ignored, and a `*.json` file with a name that breaks the rule is listed as ignored when a
