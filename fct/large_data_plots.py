@@ -22,13 +22,16 @@ import numpy as np
 from matplotlib.axes import Axes
 from matplotlib.figure import Figure
 
+from fct.samples import sample_epochs
 from fct.large_data import POSITIVE_STATISTICS, SIGNED_STATISTICS, DataSpectra, PhiScaling
 from fct.large_data_view import (
+    LargeDataSetting,
     LossCurves,
     MixingRow,
     PairwiseEnergy,
     Predictions,
     SampleObservables,
+    sampling_window_relaxations,
 )
 
 TRAIN_COLOUR, TEST_COLOUR, WARN_COLOUR, GREY = "#1f6fb4", "#d9620c", "#b3261e", "#6b6b6b"
@@ -89,6 +92,39 @@ def spread_dims(n_out: int, n: int) -> list[int]:
     if n_out < 1 or n < 1:
         raise ValueError(f"need n_out >= 1 and n >= 1, got {n_out} and {n}")
     return sorted({int(round(v)) for v in np.linspace(0, n_out - 1, min(n, n_out))})
+
+
+# --------------------------------------------------------------------------- the settings
+
+
+def setting_title(setting: LargeDataSetting) -> str:
+    """'N = 64  (P = 128, D = 64, P/N = 2, P/D = 2)': the width, the sizes and the realised
+    ratios, to head each setting's figures."""
+    return (
+        f"N = {setting.N}  (P = {setting.P}, D = {setting.D}, "
+        f"P/N = {setting.nu:.3g}, P/D = {setting.alpha:.3g})"
+    )
+
+
+def settings_table(settings: Sequence[LargeDataSetting]) -> str:
+    """A markdown table of the settings: index, N, P, D, the realised ratios, chains B, samples
+    per chain, the sampling window in relaxation times of the slowest prior mode, and the state
+    of training. A config that draws no samples shows '-' for the last two numbers."""
+    head = (
+        "| index | N | P | D | P/N | P/D | B | samples per chain | window (relaxation times) "
+        "| status |\n|---|---|---|---|---|---|---|---|---|---|"
+    )
+    lines = [head]
+    for s in settings:
+        tc = s.cfg.train
+        n_samples = len(sample_epochs(tc))
+        window = f"{sampling_window_relaxations(s.cfg):.3g}" if n_samples else "-"
+        cells = [
+            s.index, s.N, s.P, s.D, f"{s.nu:.3g}", f"{s.alpha:.3g}", s.cfg.net.B,
+            n_samples or "-", window, s.status,
+        ]
+        lines.append("| " + " | ".join(str(c) for c in cells) + " |")
+    return "\n".join(lines)
 
 
 # --------------------------------------------------------------------------- (a) data spectra

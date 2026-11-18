@@ -131,3 +131,29 @@ def test_phi_scaling_over_a_subset_needs_three_widths_and_says_so(three):
     with pytest.raises(ValueError, match=">= 3 points"):
         lv.phi_scaling(three, indices=[0, 1])
     assert lv.phi_scaling(three).N.tolist() == [8, 12, 16]
+
+
+# --------------------------------------------------------------------------- the settings
+
+
+def test_relaxation_time_and_window_follow_the_preset_description():
+    """The slowest prior mode relaxes in beta / (N lr weight_lambda) = 10 / 0.0064 = 1562.5
+    epochs at N = 64 (the preset's description rounds it to 1600), so the 10000 epochs from the
+    first sample to the last are 6.4 relaxation times."""
+    from fct.exp import expand, preset, setting_config
+
+    exp = preset("large_data")
+    cfg = setting_config(exp, expand(exp)[0])
+    assert cfg.net.N == 64
+    assert lv.relaxation_epochs(cfg) == pytest.approx(1562.5)
+    assert lv.sampling_window_relaxations(cfg) == pytest.approx(6.4)
+
+
+def test_done_settings_lists_the_done_ones_and_refuses_when_none_is_done(three, tmp_path):
+    assert [s.index for s in lv.done_settings(three)] == [0, 1, 2]
+    copy = tmp_path / "ld"
+    shutil.copytree(three, copy)
+    for s in lv.large_data_settings(copy):
+        (s.directory / "train" / "final.pt").unlink()
+    with pytest.raises(lv.UnfinishedSettingError, match="no setting is done.*statuses"):
+        lv.done_settings(copy)

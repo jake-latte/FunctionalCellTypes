@@ -288,3 +288,24 @@ def test_the_slope_table_contains_the_true_slope_and_excludes_the_others(truth):
     expected = ["yes" if b == truth else "no" for b in lp.SLOPES_SHOWN]
     assert contains == expected
     assert "Student t quantile 3.18 (3 degrees of freedom)" in table
+
+
+# --------------------------------------------------------------------------- the settings
+
+
+def test_the_settings_table_lists_sizes_ratios_status_and_the_window_in_relaxation_times(
+    large_data_three_widths_root,
+):
+    settings = lv.large_data_settings(large_data_three_widths_root)
+    table = lp.settings_table(settings)
+    rows = [r for r in table.splitlines() if r.startswith("| 0 |") or r.startswith("| 2 |")]
+    assert len(rows) == 2
+    first = [c.strip() for c in rows[0].split("|")[1:-1]]
+    assert first[:6] == ["0", "8", "16", "8", "2", "2"] and first[-1] == "done"
+    window = lv.sampling_window_relaxations(settings[0].cfg)
+    assert f"{window:.3g}" in rows[0]
+
+
+def test_the_setting_title_names_the_width_and_the_sizes(large_data_three_widths_root):
+    setting = lv.large_data_settings(large_data_three_widths_root)[1]
+    assert lp.setting_title(setting) == "N = 12  (P = 24, D = 12, P/N = 2, P/D = 2)"

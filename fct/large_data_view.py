@@ -148,6 +148,24 @@ def large_data_settings(root) -> list[LargeDataSetting]:
     return settings
 
 
+def relaxation_epochs(cfg: Config) -> float:
+    """The relaxation time of the slowest prior mode, beta / (N lr weight_lambda) epochs: the
+    SGLD step is N lr, the prior's stiffness weight_lambda and the temperature 1 / beta, so a
+    prior coordinate relaxes at the rate N lr weight_lambda / beta per epoch."""
+    tc = cfg.train
+    return tc.beta / (cfg.net.N * tc.lr * tc.weight_lambda)
+
+
+def sampling_window_relaxations(cfg: Config) -> float:
+    """The span of the sample epochs (first to last) in units of `relaxation_epochs`: how many
+    relaxation times of the slowest mode the chains are sampled over. ValueError for a config
+    that draws no samples."""
+    schedule = sample_epochs(cfg.train)
+    if not schedule:
+        raise ValueError("the config draws no samples (train.sample_int is 0)")
+    return (schedule[-1] - schedule[0]) / relaxation_epochs(cfg)
+
+
 def _setting(root, index: int) -> LargeDataSetting:
     settings = large_data_settings(root)
     if not 0 <= index < len(settings):
@@ -165,6 +183,17 @@ def _done_setting(root, index: int) -> LargeDataSetting:
             f"training status is {setting.status!r}; run it to completion first"
         )
     return setting
+
+
+def done_settings(root) -> list[LargeDataSetting]:
+    """The settings whose training is done, in index order. UnfinishedSettingError, listing
+    every setting's status, if there are none: nothing could be read from the experiment."""
+    settings = large_data_settings(root)
+    done = [s for s in settings if s.done]
+    if not done:
+        statuses = {s.index: s.status for s in settings}
+        raise UnfinishedSettingError(f"no setting is done at {root}; statuses: {statuses}")
+    return done
 
 
 # --------------------------------------------------------------------------- data
