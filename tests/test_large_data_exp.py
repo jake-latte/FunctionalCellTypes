@@ -14,7 +14,7 @@ from pydantic import ValidationError
 
 from fct.cli import main
 from fct.cache import cache_paths, read_field
-from fct.samples import sample_epochs, sample_path, samples_dir
+from fct.samples import sample_epochs
 from fct.train import load_samples
 from fct.exp import (
     ExpConfig,
@@ -171,11 +171,13 @@ def test_large_data_tiny_trains_through_the_cli_and_records_the_realised_ratios(
         # the pipeline check draws samples: epochs 100, 200, 300, each holding all B = 4 members
         samples = load_samples(directory)
         assert samples.epochs == (100, 200, 300)
-        assert all(
-            sample_path(samples_dir(cache_paths(directory).train), e).exists()
-            for e in samples.epochs
-        )
         assert all(sample.members == (0, 1, 2, 3) for sample in samples)
+        # the last sample is the final net, cast to float32
+        final = read_field(cache_paths(directory).train / "final.pt", "net_state_dict")
+        last = samples[-1].params
+        assert set(last) == set(final)
+        for name, value in final.items():
+            assert torch.equal(last[name], value.to(torch.float32)), name
 
 
 # ------------------------------------------------------------------------ the SLURM script
