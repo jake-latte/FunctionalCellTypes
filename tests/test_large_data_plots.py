@@ -112,6 +112,16 @@ def test_sample_errors_draw_every_chain_and_both_means_against_the_sample_epochs
     assert list(ax.lines[0].get_xdata()) == [5, 6, 7] and ax.get_yscale() == "log"
 
 
+def test_the_error_plot_marks_the_error_of_predicting_zero_when_given_it():
+    obs = lv.SampleObservables(
+        np.array([5, 6]), {"mse": np.full((3, 2), 0.1), "test_mse": np.full((3, 2), 0.2)}, {}
+    )
+    ax = lp.plot_sample_errors(obs, lv.Baseline(train=0.5, test=0.6)).axes[0]
+    levels = {ln.get_label(): ln.get_ydata()[0] for ln in ax.lines if ln.get_linestyle() == "--"}
+    assert levels == {"predicting 0 (train)": 0.5, "predicting 0 (held-out)": 0.6}
+    assert not [ln for ln in lp.plot_sample_errors(obs).axes[0].lines if ln.get_linestyle() == "--"]
+
+
 def test_predictions_have_a_train_row_and_a_held_out_row_with_the_identity_line():
     rng = np.random.default_rng(2)
     y_train, y_test = rng.standard_normal((12, 5)), rng.standard_normal((7, 5))

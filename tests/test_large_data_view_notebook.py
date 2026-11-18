@@ -76,6 +76,15 @@ def test_predictions_of_an_unfinished_setting_are_refused(three, tmp_path):
         lv.sample_predictions(copy, 0, 0)
 
 
+def test_the_zero_predictor_mse_is_the_mean_square_of_the_targets(three):
+    got = lv.zero_predictor_mse(three, 1, n_test=16)
+    data = lv.setting_data(three, 1, 16)
+    assert got.train == pytest.approx(float(data.train.y.square().mean()), rel=1e-12)
+    assert got.test == pytest.approx(float(data.test.y.square().mean()), rel=1e-12)
+    # a network that predicts 0 has exactly this error
+    assert got.train > 0 and got.test > 0
+
+
 # --------------------------------------------------------------------------- mixing
 
 

@@ -588,6 +588,23 @@ def sample_predictions(
     )
 
 
+@dataclass(frozen=True)
+class Baseline:
+    """The mean squared error of predicting 0 for every output, on the training set (`train`)
+    and the held-out set (`test`): the mean of y^2. A network that has learned nothing about
+    a zero-mean teacher scores about this, so a sample's error is read against it."""
+
+    train: float
+    test: float
+
+
+def zero_predictor_mse(root, index: int, n_test: int = 128) -> Baseline:
+    """`Baseline` of setting `index`, on its training set and an `n_test`-point held-out set
+    (as `setting_data`; no training needed)."""
+    data = setting_data(root, index, n_test)
+    return Baseline(float(data.train.y.square().mean()), float(data.test.y.square().mean()))
+
+
 # --------------------------------------------------------------------------- mixing
 
 

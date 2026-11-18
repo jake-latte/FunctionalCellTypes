@@ -134,11 +134,13 @@ is drawn against the sample epoch, for the training inputs and for the held-out 
 per chain and the mean over chains thick. The samples are draws from the posterior at inverse
 temperature $\beta$, not minimisers, so the error settles at a small positive level set by the
 prior and $\beta$ rather than at 0; a held-out error well above the training error would mean the
-samples overfit."""
+samples overfit. The dashed lines are the error of **predicting 0** for every output (the mean of $y^2$),
+what a network that has learned nothing about this zero-mean teacher scores: samples that solve the
+task lie well below them."""
 
 SAMPLE_ERRORS = """for s in DONE:
     obs = lv.sample_observables(EXP_ROOT, s.index, device=DEVICE)
-    fig = lp.plot_sample_errors(obs)
+    fig = lp.plot_sample_errors(obs, lv.zero_predictor_mse(EXP_ROOT, s.index))
     fig.suptitle(lp.setting_title(s), fontsize=10)
     plt.show()"""
 

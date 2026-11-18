@@ -24,6 +24,7 @@ from matplotlib.figure import Figure
 
 from fct.large_data import POSITIVE_STATISTICS, SIGNED_STATISTICS, DataSpectra, PhiScaling
 from fct.large_data_view import (
+    Baseline,
     LargeDataSetting,
     LossCurves,
     MixingRow,
@@ -220,18 +221,23 @@ def plot_loss_curves(curves: LossCurves, ax: Axes | None = None) -> Figure:
 # --------------------------------------------------------------------------- (c) task evidence
 
 
-def plot_sample_errors(obs: SampleObservables, ax: Axes | None = None) -> Figure:
+def plot_sample_errors(
+    obs: SampleObservables, baseline: Baseline | None = None, ax: Axes | None = None
+) -> Figure:
     """The train and held-out MSE of every sample of every chain, against the teacher's
     noise-free target, over the sample epochs: a thin line per chain and the mean over chains
-    thick (log y)."""
+    thick (log y). With `baseline`, dashed lines at the error of predicting 0, the level of a
+    network that has learned nothing."""
     fig, ax = _single(ax)
-    for name, key, colour in (
-        ("train", "mse", TRAIN_COLOUR),
-        ("held-out", "test_mse", TEST_COLOUR),
+    for name, key, colour, level in (
+        ("train", "mse", TRAIN_COLOUR, None if baseline is None else baseline.train),
+        ("held-out", "test_mse", TEST_COLOUR, None if baseline is None else baseline.test),
     ):
         values = obs.observables[key]
         ax.plot(obs.epochs, values.T, color=colour, lw=0.5, alpha=0.5)
         ax.plot(obs.epochs, values.mean(axis=0), color=colour, lw=2, label=f"{name} (mean)")
+        if level is not None:
+            ax.axhline(level, color=colour, ls="--", lw=1, label=f"predicting 0 ({name})")
     ax.set(xlabel="sample epoch", ylabel="MSE against the noise-free target", yscale="log")
     ax.legend(frameon=False, fontsize=8)
     return fig
