@@ -112,14 +112,23 @@ def test_sample_errors_draw_every_chain_and_both_means_against_the_sample_epochs
     assert list(ax.lines[0].get_xdata()) == [5, 6, 7] and ax.get_yscale() == "log"
 
 
-def test_the_error_plot_marks_the_error_of_predicting_zero_when_given_it():
+def test_the_error_plot_marks_the_zero_and_training_mean_predictors_when_given_them():
     obs = lv.SampleObservables(
         np.array([5, 6]), {"mse": np.full((3, 2), 0.1), "test_mse": np.full((3, 2), 0.2)}, {}
     )
-    ax = lp.plot_sample_errors(obs, lv.Baseline(train=0.5, test=0.6)).axes[0]
-    levels = {ln.get_label(): ln.get_ydata()[0] for ln in ax.lines if ln.get_linestyle() == "--"}
-    assert levels == {"predicting 0 (train)": 0.5, "predicting 0 (held-out)": 0.6}
-    assert not [ln for ln in lp.plot_sample_errors(obs).axes[0].lines if ln.get_linestyle() == "--"]
+    baseline = lv.Baseline(zero_train=0.5, zero_test=0.6, mean_train=0.3, mean_test=0.4)
+    ax = lp.plot_sample_errors(obs, baseline).axes[0]
+    levels = {
+        ln.get_label(): ln.get_ydata()[0] for ln in ax.lines if ln.get_linestyle() in ("--", ":")
+    }
+    assert levels == {
+        "predicting 0 (train)": 0.5,
+        "predicting 0 (held-out)": 0.6,
+        "predicting the training mean (train)": 0.3,
+        "predicting the training mean (held-out)": 0.4,
+    }
+    plain = lp.plot_sample_errors(obs).axes[0]
+    assert not [ln for ln in plain.lines if ln.get_linestyle() in ("--", ":")]
 
 
 def test_predictions_have_a_train_row_and_a_held_out_row_with_the_identity_line():
@@ -152,7 +161,7 @@ def test_autocorrelation_panels_show_every_chain_the_mean_and_tau():
     fig = lp.plot_autocorrelation(rows, n_cols=2)
     first = fig.axes[0]
     assert len(first.lines) == 6 + 1 + 1  # chains, their mean, the zero line
-    assert f"tau_int = {rows[0].tau_int.mean():.3g}" in _texts(first)
+    assert f"mean tau_int = {rows[0].tau_int.mean():.3g}\n(Stan estimator)" in _texts(first)
     # default range: half the samples
     assert first.lines[0].get_xdata().max() == 50
 
@@ -170,22 +179,34 @@ def test_a_short_chain_row_is_marked_in_the_title_and_the_ess_ticks():
     assert all(r.warnings for r in rows)
     ac = lp.plot_autocorrelation(rows, n_cols=2)
     assert ac.axes[0].get_title() == "a (short chain)"
-    ess = lp.plot_ess(rows, 100)
+    ess = lp.plot_ess(rows, 100, 6)
     assert {t.get_color() for t in ess.axes[0].get_xticklabels()} == {lp.WARN_COLOUR}
 
 
 def test_ess_marks_every_chain_the_multichain_ess_and_the_draw_count():
     rows = _rows(_obs(rho=0.3))
-    ax = lp.plot_ess(rows, 100).axes[0]
+    ax = lp.plot_ess(rows, 100, 6).axes[0]
     chain_points = [ln for ln in ax.lines if ln.get_marker() == "o" and len(ln.get_xdata()) == 6]
     np.testing.assert_array_equal(chain_points[0].get_ydata(), rows[0].ess)
     diamonds = [ln.get_ydata()[0] for ln in ax.lines if ln.get_marker() == "D"]
-    assert diamonds == pytest.approx([r.multichain_ess for r in rows])
-    assert ax.get_yscale() == "log"
+    # the multi-chain ESS is a total over B chains: drawn per chain
+    assert diamonds == pytest.approx([r.multichain_ess / 6 for r in rows])
+    assert ax.get_yscale() == "log" and "per chain" in ax.get_ylabel()
+
+
+def test_a_multichain_ess_that_is_undefined_alone_is_marked_not_dropped():
+    import dataclasses
+
+    rows = _rows(_obs(rho=0.3))
+    rows[0] = dataclasses.replace(rows[0], multichain_ess=None)
+    ax = lp.plot_ess(rows, 100, 6).axes[0]
+    crosses = [ln for ln in ax.lines if ln.get_marker() == "x"]
+    assert [ln.get_xdata()[0] for ln in crosses] == [0]
+    assert len([ln for ln in ax.lines if ln.get_marker() == "D"]) == len(rows) - 1
 
 
 def test_undefined_ess_is_labelled_not_dropped():
-    ax = lp.plot_ess(_rows(_obs(S=3)), 3).axes[0]
+    ax = lp.plot_ess(_rows(_obs(S=3)), 3, 6).axes[0]
     assert _texts(ax).count("undefined") == 2
 
 
@@ -236,13 +257,29 @@ def test_cross_chain_draws_every_pair_and_the_mean_with_two_se():
 def test_initial_forgetting_draws_r_with_its_band_and_names_the_undefined():
     obs = _obs(rho=0.3)
     rows = _rows(obs)
-    ax = lp.plot_initial_forgetting(rows, obs.epochs).axes[0]
+    ax = lp.plot_initial_forgetting(rows, obs.epochs, 6).axes[0]
     np.testing.assert_array_equal(ax.lines[0].get_ydata(), rows[0].initial.r)
-    undefined = lp.plot_initial_forgetting(_rows(_obs(B=2)), obs.epochs).axes[0]
-    assert [t.get_text() for t in undefined.get_legend().get_texts()] == [
+    undefined = lp.plot_initial_forgetting(_rows(_obs(B=2)), obs.epochs, 2).axes[0]
+    assert [t.get_text() for t in undefined.get_legend().get_texts()][1:] == [
         "a (undefined)",
         "b (undefined)",
     ]
+
+
+def test_initial_forgetting_draws_the_two_over_root_b_minus_one_reference_about_zero():
+    obs = _obs(B=6, rho=0.3)
+    ax = lp.plot_initial_forgetting(_rows(obs), obs.epochs, 6).axes[0]
+    (band,) = ax.patches
+    lo, hi = band.get_y(), band.get_y() + band.get_height()
+    assert (lo, hi) == pytest.approx((-2 / np.sqrt(5), 2 / np.sqrt(5)))
+
+
+def test_twelve_observables_get_twelve_distinct_colours():
+    names = tuple(f"o{j}" for j in range(12))
+    obs = _obs(B=6, rho=0.3, names=names)
+    ax = lp.plot_initial_forgetting(_rows(obs), obs.epochs, 6).axes[0]
+    colours = {tuple(ln.get_color()) for ln in ax.lines if len(ln.get_xdata()) > 2}
+    assert len(colours) == 12
 
 
 # --------------------------------------------------------------------------- (e) Phi against N

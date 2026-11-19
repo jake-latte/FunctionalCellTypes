@@ -92,6 +92,12 @@ def _hide_rest(flat: np.ndarray, used: int) -> None:
         ax.set_visible(False)
 
 
+def title_figure(fig: Figure, text: str) -> Figure:
+    """`fig` with `text` as its overall title (small, above the panels); returns `fig`."""
+    fig.suptitle(text, fontsize=10)
+    return fig
+
+
 def spread_dims(n_out: int, n: int) -> list[int]:
     """`n` output dimensions evenly spaced over 0..n_out-1 (fewer when n_out < n)."""
     if n_out < 1 or n < 1:
@@ -168,14 +174,14 @@ def plot_data_spectra(spectra: DataSpectra, axes=None) -> Figure:
     left.legend(frameon=False, fontsize=8)
     index, shown, dropped = _positive(np.asarray(spectra.commutator_eigs))
     right.plot(index, shown, "o", ms=3, color=GREY)
-    right.set(xscale="log", yscale="log", xlabel="index (descending)", ylabel="|omega|")
+    right.set(yscale="log", xlabel="index (descending)", ylabel="|omega|")
     right.set_title(
         f"commutator [XX^T, YY^T]: {spectra.commutator_eigs.size} magnitudes", fontsize=9
     )
     zeros = f"\n{dropped} zero not drawn" if dropped else ""
     right.text(
         0.97,
-        0.97,
+        0.6,
         f"||C||_F / (||XX^T||_F ||YY^T||_F) = {spectra.commutator_size:.3g}{zeros}",
         transform=right.transAxes,
         ha="right",
@@ -226,20 +232,30 @@ def plot_sample_errors(
 ) -> Figure:
     """The train and held-out MSE of every sample of every chain, against the teacher's
     noise-free target, over the sample epochs: a thin line per chain and the mean over chains
-    thick (log y). With `baseline`, dashed lines at the error of predicting 0, the level of a
-    network that has learned nothing."""
+    thick (log y). With `baseline`, two lines per colour: dashed at the error of predicting 0
+    (the prior's mean output) and dotted at that of predicting each output's training mean;
+    samples that have learned the task lie well below them."""
     fig, ax = _single(ax)
-    for name, key, colour, level in (
-        ("train", "mse", TRAIN_COLOUR, None if baseline is None else baseline.train),
-        ("held-out", "test_mse", TEST_COLOUR, None if baseline is None else baseline.test),
+    for name, key, colour, zero, centre in (
+        ("train", "mse", TRAIN_COLOUR, "zero_train", "mean_train"),
+        ("held-out", "test_mse", TEST_COLOUR, "zero_test", "mean_test"),
     ):
         values = obs.observables[key]
         ax.plot(obs.epochs, values.T, color=colour, lw=0.5, alpha=0.5)
         ax.plot(obs.epochs, values.mean(axis=0), color=colour, lw=2, label=f"{name} (mean)")
-        if level is not None:
-            ax.axhline(level, color=colour, ls="--", lw=1, label=f"predicting 0 ({name})")
+        if baseline is not None:
+            ax.axhline(
+                getattr(baseline, zero), color=colour, ls="--", lw=1, label=f"predicting 0 ({name})"
+            )
+            ax.axhline(
+                getattr(baseline, centre),
+                color=colour,
+                ls=":",
+                lw=1.2,
+                label=f"predicting the training mean ({name})",
+            )
     ax.set(xlabel="sample epoch", ylabel="MSE against the noise-free target", yscale="log")
-    ax.legend(frameon=False, fontsize=8)
+    ax.legend(frameon=False, fontsize=7)
     return fig
 
 
@@ -278,8 +294,10 @@ def plot_autocorrelation(
     rows: Sequence[MixingRow], max_lag: int | None = None, axes=None, n_cols: int = 5
 ) -> Figure:
     """One panel per observable: the autocorrelation function of every chain (thin) and their
-    mean (thick) against the lag in samples, with tau_int of the chain mean written in. A row
-    with a short-chain warning has a red title; one whose tau_int is undefined says why."""
+    mean (thick) against the lag in samples, with the mean over chains of the per-chain tau_int
+    written in. The lines are the plain autocorrelation gamma_t / gamma_0; tau_int is computed
+    with Stan's estimator (which shifts rho_t by 1 / (S - 1)), as the label says. A row with a
+    short-chain warning has a red title; one whose tau_int is undefined says why."""
     n_rows = math.ceil(len(rows) / n_cols)
     fig, flat = _grid(axes, n_rows, n_cols, (3.0, 2.4))
     for ax, row in zip(flat, rows):
@@ -294,7 +312,7 @@ def plot_autocorrelation(
             ax.text(
                 0.97,
                 0.95,
-                f"tau_int = {row.tau_int.mean():.3g}",
+                f"mean tau_int = {row.tau_int.mean():.3g}\n(Stan estimator)",
                 transform=ax.transAxes,
                 ha="right",
                 va="top",
@@ -311,29 +329,34 @@ def plot_autocorrelation(
     return fig
 
 
-def plot_ess(rows: Sequence[MixingRow], S: int, ax: Axes | None = None) -> Figure:
-    """The effective sample size of every observable: each chain's S / tau_int (dots) and the
-    split rank-normalised multi-chain ESS (diamond), against the S draws per chain (dashed).
-    Observables with a short-chain warning are red (their ESS is probably too large); an
-    undefined one is marked 'undefined'. Log y."""
+def plot_ess(rows: Sequence[MixingRow], S: int, B: int, ax: Axes | None = None) -> Figure:
+    """The effective sample size per chain of every observable: each chain's S / tau_int (dots)
+    and the split rank-normalised multi-chain ESS divided by the B chains (diamond; the
+    multi-chain ESS is a total over the B S draws), against the S draws per chain (dashed).
+    Observables with a short-chain warning are red (their ESS is probably too large). An
+    observable with nothing defined is marked 'undefined', and one whose multi-chain ESS alone
+    is undefined gets a grey cross at S and the label 'multi-chain undefined'. Log y."""
     fig, ax = _single(ax, (max(6.0, 0.6 * len(rows) + 2), 3.8))
     for j, row in enumerate(rows):
         colour = WARN_COLOUR if _short(row) else TRAIN_COLOUR
         if row.ess is not None:
             ax.plot(np.full(row.ess.size, j), row.ess, "o", ms=3, color=colour, alpha=0.7)
         if row.multichain_ess is not None:
-            ax.plot(j, row.multichain_ess, "D", ms=6, mfc="none", mec="k")
+            ax.plot(j, row.multichain_ess / B, "D", ms=6, mfc="none", mec="k")
+        elif row.ess is not None:
+            ax.plot(j, S, "x", ms=6, color=GREY)
         if row.ess is None and row.multichain_ess is None:
             ax.text(j, S, "undefined", rotation=90, ha="center", va="top", fontsize=7, color=GREY)
     ax.axhline(S, color=GREY, ls="--", lw=0.8)
     ax.set_xticks(range(len(rows)), [r.name for r in rows], rotation=60, ha="right", fontsize=8)
     for tick, row in zip(ax.get_xticklabels(), rows):
         tick.set_color(WARN_COLOUR if _short(row) else "k")
-    ax.set(yscale="log", ylabel="effective sample size")
+    ax.set(yscale="log", ylabel="effective sample size per chain")
     handles = [
         plt.Line2D([], [], marker="o", ls="", color=TRAIN_COLOUR, label="per chain, S / tau_int"),
         plt.Line2D([], [], marker="o", ls="", color=WARN_COLOUR, label="short-chain warning"),
-        plt.Line2D([], [], marker="D", ls="", mfc="none", mec="k", label="multi-chain (split)"),
+        plt.Line2D([], [], marker="D", ls="", mfc="none", mec="k", label="multi-chain (split) / B"),
+        plt.Line2D([], [], marker="x", ls="", color=GREY, label="multi-chain undefined"),
         plt.Line2D([], [], ls="--", color=GREY, label=f"S = {S} draws per chain"),
     ]
     ax.legend(handles=handles, frameon=False, fontsize=7, loc="best")
@@ -433,15 +456,24 @@ def plot_cross_chain(rows: Sequence[MixingRow], ax: Axes | None = None) -> Figur
     return fig
 
 
+def _colours(n: int) -> np.ndarray:
+    """n distinct colours: tab10 up to 10, then a continuous map, so none repeats."""
+    return plt.cm.tab10(np.arange(n)) if n <= 10 else plt.cm.turbo(np.linspace(0, 1, n))
+
+
 def plot_initial_forgetting(
-    rows: Sequence[MixingRow], epochs: np.ndarray, ax: Axes | None = None
+    rows: Sequence[MixingRow], epochs: np.ndarray, B: int, ax: Axes | None = None
 ) -> Figure:
     """The correlation over chains of each observable with its value at the chain's initial
-    state, against the sample epoch, with a band of one standard error: it should fall to 0
-    when the chains forget where they started. Observables with no defined correlation are
-    named in the legend as undefined."""
+    state, against the sample epoch, with a band of one standard error. Only the samples after
+    the burn-in are shown, so a decay from 1 is not visible: the figure checks that the
+    correlation is consistent with 0, the grey band being the +-2 / sqrt(B - 1) a correlation of
+    B independent pairs stays within. Observables with no defined correlation are named in the
+    legend as undefined."""
     fig, ax = _single(ax, (7.5, 3.8))
-    colours = plt.cm.tab10(np.arange(len(rows)) % 10)
+    colours = _colours(len(rows))
+    bound = 2 / math.sqrt(B - 1)
+    ax.axhspan(-bound, bound, color=GREY, alpha=0.15, lw=0, label="+-2 / sqrt(B - 1) about 0")
     for row, colour in zip(rows, colours):
         init = row.initial
         if init is None:

@@ -52,6 +52,50 @@ def test_the_committed_notebook_is_what_the_builder_produces():
     assert all(not c.get("outputs") for c in committed.cells if c.cell_type == "code")
 
 
+ALLOWED_ROOTS = {"lv", "lp", "plt", "mpl"}  # library, plotting layer, pyplot, rcParams
+ALLOWED_NAMES = {"display", "Markdown", "len", "exp_root_from_env"}
+
+
+def _call_root(func: ast.expr) -> str | None:
+    """The leftmost name of a call's target: `lp` for lp.plot_qq, `fig` for fig.suptitle."""
+    while isinstance(func, ast.Attribute):
+        func = func.value
+    return func.id if isinstance(func, ast.Name) else None
+
+
+def _is_text(node: ast.expr) -> bool:
+    return isinstance(node, ast.JoinedStr) or (
+        isinstance(node, ast.Constant) and isinstance(node.value, str)
+    )
+
+
+def _violations(source: str) -> list[str]:
+    """What in a cell is more than library calls: any call that is not to the view (`lv`), the
+    plotting layer (`lp`), pyplot or IPython's display (so no `.mean()`, `sum` or numpy), and any
+    arithmetic other than joining text. Comprehensions and loops are allowed."""
+    found = []
+    for node in ast.walk(ast.parse(source)):
+        if isinstance(node, ast.Call):
+            func = node.func
+            root = _call_root(func)
+            ok = root in ALLOWED_ROOTS or (isinstance(func, ast.Name) and func.id in ALLOWED_NAMES)
+            if not ok:
+                found.append(f"call {ast.unparse(func)}")
+        elif isinstance(node, ast.BinOp) and not (
+            isinstance(node.op, ast.Add) and (_is_text(node.left) or _is_text(node.right))
+        ):
+            found.append(f"arithmetic {ast.unparse(node)}")
+    return found
+
+
+def test_a_statistic_in_a_cell_is_caught_by_the_call_check():
+    for statistic in ("x = obs.mean()", "x = sum(a) / len(a)", "x = np.mean(a)", "x = a * 2"):
+        assert _violations(statistic), statistic
+    assert not _violations("fig = lp.plot_qq(lv.energy_pvalues(o))\nplt.show()")
+    assert not _violations('display(Markdown(f"**{t}**\\n\\n" + lp.mixing_table(rows)))')
+    assert not _violations("ids = [s.index for s in DONE]\nn = len(DONE)")
+
+
 def test_every_code_cell_is_a_few_library_calls():
     """No function or class is defined in a cell, nothing is imported but the library, the
     plotting layer and IPython, and no cell touches numpy or torch: the statistics are the
@@ -62,7 +106,7 @@ def test_every_code_cell_is_a_few_library_calls():
         tree = ast.parse(cell.source)
         kinds = {type(n) for n in ast.walk(tree)}
         assert ast.FunctionDef not in kinds and ast.ClassDef not in kinds, cell.source
-        assert "np." not in cell.source and "torch." not in cell.source, cell.source
+        assert not _violations(cell.source), (_violations(cell.source), cell.source)
         body = [
             ln
             for ln in cell.source.splitlines()
@@ -109,7 +153,8 @@ def test_the_text_says_what_the_small_widths_can_and_cannot_support():
     assert "about 6 relaxation times" in text
     assert "short-chain warnings" in text
     assert "energy test is **undefined**" in text
-    assert "rests on the cross-chain measures" in text
+    assert "rests on the cross-chain correlation and the initialisation check" in text
+    assert "not a cross-chain measure free of them" in text  # R-hat uses half-chains
     assert "no closed form is available" in text  # no theory is claimed for the posterior Phi
     assert "-1/2" in text and "+1/2" in text
 
@@ -178,3 +223,30 @@ def test_an_experiment_with_nothing_trained_stops_with_the_statuses(tmp_path):
     save_exp(preset("large_data_tiny"), root)
     with pytest.raises(CellExecutionError, match="no setting is done"):
         _execute(root)
+
+
+def test_the_text_matches_what_the_code_computes():
+    text = " ".join(_markdown(build_notebook()).split())
+    # tau_int uses Stan's single-chain rho, shifted by 1 / (S - 1)
+    assert r"\rho_t = \frac{\gamma_t}{\gamma_0} - \frac{1}{S - 1}" in text
+    # the normal scores rank the split draws
+    assert r"n = 2B\lfloor S/2 \rfloor" in text
+    # the loss carries the factor N / 2
+    assert r"L = \frac{N}{2} \mathrm{MSE}" in text
+    assert r"E\,\Phi^{\mu\nu} = x^\mu \cdot x^\nu / (D \lambda_w)" in text
+    # the QQ plot says it has no band, and why
+    assert "no confidence band" in text
+
+
+def test_the_text_does_not_assert_whether_the_samples_learn_and_names_both_baselines():
+    text = " ".join(_markdown(build_notebook()).split())
+    assert "zero-mean teacher" not in text and "solve the task" not in text
+    assert "if the samples have learned the task their error lies well below both baselines" in text
+    assert "the teacher is not zero-mean" in text
+    assert "Dashed" in text and "Dotted" in text
+
+
+def test_the_text_says_where_the_short_chain_warnings_stop():
+    text = " ".join(_markdown(build_notebook()).split())
+    assert "warns whenever $\\tau > 2.5$ samples" in text
+    assert "a run that shows them at $N = 256$ is consistent with this" in text

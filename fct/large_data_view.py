@@ -149,10 +149,19 @@ def large_data_settings(root) -> list[LargeDataSetting]:
 
 
 def relaxation_epochs(cfg: Config) -> float:
-    """The relaxation time of the slowest prior mode, beta / (N lr weight_lambda) epochs: the
-    SGLD step is N lr, the prior's stiffness weight_lambda and the temperature 1 / beta, so a
-    prior coordinate relaxes at the rate N lr weight_lambda / beta per epoch."""
+    """The e-folding time 1 / r of a weight coordinate under the prior, beta / (N lr
+    weight_lambda) epochs: the SGLD step is N lr, the prior's stiffness weight_lambda and the
+    temperature 1 / beta, so a prior coordinate relaxes at the rate r = N lr weight_lambda /
+    beta per epoch. It is the slowest prior mode. The integrated autocorrelation time of an
+    observable is about 2 / r for one linear in a coordinate and about 1 / r for a quadratic
+    one (kernels, |W|^2). ValueError unless the optimiser is SGLD with weight_lambda > 0,
+    where the rate is not defined."""
     tc = cfg.train
+    if tc.optimizer != "sgld" or tc.weight_lambda <= 0:
+        raise ValueError(
+            "the relaxation time needs SGLD with weight_lambda > 0, got optimizer "
+            f"{tc.optimizer!r} and weight_lambda {tc.weight_lambda}"
+        )
     return tc.beta / (cfg.net.N * tc.lr * tc.weight_lambda)
 
 
@@ -258,9 +267,12 @@ def setting_data(root, index: int, n_test: int = 128, device: str = DEFAULT_DEVI
 def setting_spectra(root, index: int) -> ld.DataSpectra:
     """`fct.large_data.data_spectra` of the setting's training set: the singular values of X
     and Y and the commutator [XX^T, YY^T]. The data are a pure function of the config, so this
-    needs no training and works for a setting that has not run."""
-    train = setting_data(root, index, n_test=1).train
-    return ld.data_spectra(train.x, train.y)
+    needs no training and works for a setting that has not run. The data are generated in the
+    run's dtype and only then cast to float64, so singular values at that dtype's round-off
+    are not rank: the rank tolerance uses the eps of the run's dtype."""
+    setting = _setting(root, index)
+    train = _data_of(setting, 1, torch.device(DEFAULT_DEVICE)).train
+    return ld.data_spectra(train.x, train.y, eps=torch.finfo(resolve_dtype(setting.cfg.dtype)).eps)
 
 
 # --------------------------------------------------------------------------- loss curves
@@ -516,15 +528,9 @@ def phi_by_setting(
     `setting_phi_summaries`. UnfinishedSettingError if one of them is not done, ExpError for an
     index out of range."""
     settings = large_data_settings(root)
-    chosen = settings if indices is None else [_pick(settings, i) for i in indices]
+    chosen = settings if indices is None else [_setting(root, i) for i in indices]
     summaries = [setting_phi_summaries(root, s.index, device) for s in chosen]
     return np.array([s.N for s in chosen], dtype=float), summaries
-
-
-def _pick(settings: list[LargeDataSetting], index: int) -> LargeDataSetting:
-    if not 0 <= index < len(settings):
-        raise ExpError(f"index {index} is out of range; valid indices are 0..{len(settings) - 1}")
-    return settings[index]
 
 
 def phi_scaling(
@@ -590,19 +596,37 @@ def sample_predictions(
 
 @dataclass(frozen=True)
 class Baseline:
-    """The mean squared error of predicting 0 for every output, on the training set (`train`)
-    and the held-out set (`test`): the mean of y^2. A network that has learned nothing about
-    a zero-mean teacher scores about this, so a sample's error is read against it."""
+    """The errors of two predictors that ignore the inputs, on the training set and on the
+    held-out set (mean squared error against the noise-free targets):
 
-    train: float
-    test: float
+    - zero_*: predict 0 for every output, the mean of y^2: what the prior's mean output scores
+      (the weight prior is symmetric, so a net drawn from it predicts 0 on average);
+    - mean_*: predict each output's mean over the training set. The teacher is not zero-mean
+      (its latents are positive), so this is lower than zero_*; the held-out score is the
+      error of the best constant a fit could have learned from the data alone.
+
+    A sample that has learned the task scores well below both; at them it has not."""
+
+    zero_train: float
+    zero_test: float
+    mean_train: float
+    mean_test: float
 
 
-def zero_predictor_mse(root, index: int, n_test: int = 128) -> Baseline:
-    """`Baseline` of setting `index`, on its training set and an `n_test`-point held-out set
-    (as `setting_data`; no training needed)."""
-    data = setting_data(root, index, n_test)
-    return Baseline(float(data.train.y.square().mean()), float(data.test.y.square().mean()))
+def baseline_mse(root, index: int, spec: ObservableSpec | None = None) -> Baseline:
+    """`Baseline` of setting `index` on its training set and the held-out set of
+    `spec.n_test` points that `sample_observables` with the same `spec` uses (default spec: the
+    same 128). No training is needed."""
+    spec = ObservableSpec() if spec is None else spec
+    data = setting_data(root, index, spec.n_test)
+    y, y_test = data.train.y, data.test.y
+    centre = y.mean(dim=0)
+    return Baseline(
+        zero_train=float(y.square().mean()),
+        zero_test=float(y_test.square().mean()),
+        mean_train=float((y - centre).square().mean()),
+        mean_test=float((y_test - centre).square().mean()),
+    )
 
 
 # --------------------------------------------------------------------------- mixing

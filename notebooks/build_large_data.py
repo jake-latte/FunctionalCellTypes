@@ -40,8 +40,9 @@ For each trained setting the notebook draws
 
 - **(a)** the singular values of the data $X$ and $Y$ and the spectrum of their commutator;
 - **(b)** the loss curves of every chain, with the window the samples are drawn in;
-- **(c)** evidence that the samples solve the task: their train and held-out error against the
-  teacher's noise-free target, and predicted against true $y$;
+- **(c)** how well the samples fit the teacher: their train and held-out error against the
+  teacher's noise-free target, read against predictors that ignore the inputs, and predicted
+  against true $y$;
 - **(d)** the mixing of the chains: five measures, defined below, on invariant observables;
 
 and across the settings
@@ -59,8 +60,9 @@ $\Phi^{\mu\nu} = \frac{1}{N} \sum_i \phi^\mu_i \phi^\nu_i$, a $P \times P$ matri
 
 **Warnings are never hidden.** An undefined measure is printed with the reason from `fct.mixing`,
 and a short-chain warning marks the observable in red in the figures and is listed under the
-tables. Read them: at the smallest widths the chains are short for their own autocorrelation (see
-the mixing section).
+tables. Read them: the within-chain measures warn wherever the chains are short for their own
+autocorrelation, which in the preset is the small widths, and the multi-chain ESS (which works on
+half-chains) warns at larger widths than the per-chain tau (see the mixing section).
 
 Set `ROOT` below, or `$FCT_EXP_ROOT`."""
 
@@ -88,9 +90,10 @@ SETTINGS_TEXT = """## The experiment's settings
 
 Every setting with its sizes, the realised ratios $P/N$ and $P/D$ (they differ from the nominal
 $\\nu$ and $\\alpha$ by rounding), the number of chains $B$, the samples per chain, the span of the
-samples (first to last epoch) in relaxation times of the slowest prior mode, $\\beta / (N\\, \\mathrm{lr}\\,
-\\lambda_w)$ epochs, and the state of its training. The window is what limits the within-chain
-mixing measures below: about 6 relaxation times at $N = 64$ in the preset."""
+samples (first to last epoch) in relaxation times of the slowest prior mode (its e-folding time
+$1/r = \\beta / (N\\, \\mathrm{lr}\\, \\lambda_w)$ epochs), and the state of its training. The window
+in relaxation times is what limits the within-chain mixing measures below: about 6 at $N = 64$ in
+the preset."""
 
 SETTINGS = """SETTINGS = lv.large_data_settings(EXP_ROOT)
 DONE = lv.done_settings(EXP_ROOT)  # stops here if no setting is trained
@@ -107,22 +110,28 @@ is 0 exactly when $XX^T$ and $YY^T$ share an eigenbasis."""
 
 SPECTRA = """for s in DONE:
     fig = lp.plot_data_spectra(lv.setting_spectra(EXP_ROOT, s.index))
-    fig.suptitle(lp.setting_title(s), fontsize=10)
+    lp.title_figure(fig, lp.setting_title(s))
     plt.show()"""
 
 LOSS_TEXT = r"""## (b) The loss curves
 
-The loss $L = \mathrm{MSE} + $ the weight prior of every chain over training: the mean over the
-$B$ chains, a band from the lowest to the highest chain, on a log axis. The grey span is the
-window in which the samples are drawn. Inside it the chains should have stopped drifting; a
-trend there means the burn-in was too short."""
+The loss of every chain over training, $L = \frac{N}{2} \mathrm{MSE} + \frac{\lambda_w}{2\beta} |W|^2$,
+the data term plus the weight prior: the mean over the $B$ chains, a band from the lowest to the
+highest chain, on a log axis. The grey span is the window in which the samples are drawn. Inside it
+the chains should have stopped drifting; a trend there means the burn-in was too short.
+
+**Reading the level.** With $2N^2$ weights at the prior's scale ($|W|^2 \approx 2N^2/\lambda_w$) the
+penalty is about $N^2 / \beta$, 410 at $N = 64$ for $\beta = 10$, while the data term is at most
+$\frac{N}{2}\,\overline{y^2}$ (the zero predictor of section (c)). A loss near $N^2/\beta$ is
+therefore almost entirely prior: the level of the curve says how much weight the data term has, not
+how well the chains fit."""
 
 LOSS = """for s in DONE:
     fig = lp.plot_loss_curves(lv.loss_curves(EXP_ROOT, s.index))
-    fig.suptitle(lp.setting_title(s), fontsize=10)
+    lp.title_figure(fig, lp.setting_title(s))
     plt.show()"""
 
-TASK_TEXT = r"""## (c) Do the samples solve the task?
+TASK_TEXT = r"""## (c) How well do the samples fit the teacher?
 
 The teacher has no label noise, so the training targets are the noise-free outputs. The held-out
 inputs are new samples of the same teacher (the same $W_X$, $W_Y$, fresh latents). For every
@@ -132,28 +141,35 @@ $$\mathrm{MSE} = \frac{1}{P D_{\text{out}}} \sum_{\mu, k} \big( f_k(x^\mu) - y^\
 
 is drawn against the sample epoch, for the training inputs and for the held-out ones: a thin line
 per chain and the mean over chains thick. The samples are draws from the posterior at inverse
-temperature $\beta$, not minimisers, so the error settles at a small positive level set by the
-prior and $\beta$ rather than at 0; a held-out error well above the training error would mean the
-samples overfit. The dashed lines are the error of **predicting 0** for every output (the mean of $y^2$),
-what a network that has learned nothing about this zero-mean teacher scores: samples that solve the
-task lie well below them."""
+temperature $\beta$, not minimisers, so the error settles at a positive level set by the prior and
+$\beta$ rather than at 0; a held-out error well above the training error would mean the samples
+overfit.
+
+Two predictors that ignore the inputs give the scale to read it against. **Dashed:** predict 0 for
+every output, the mean of $y^2$, which is what the prior's mean output scores (the weight prior
+is symmetric). **Dotted:** predict each output's mean over the training set; the teacher is not
+zero-mean (its latents are uniform on $[0, a_k]$, so $E[y_k] = W_Y[k] \cdot E[z] \neq 0$), so this
+is lower, and its held-out score is the best constant the data alone could give. **What to look
+for:** if the samples have learned the task their error lies well below both baselines; at the
+baselines they have not."""
 
 SAMPLE_ERRORS = """for s in DONE:
     obs = lv.sample_observables(EXP_ROOT, s.index, device=DEVICE)
-    fig = lp.plot_sample_errors(obs, lv.zero_predictor_mse(EXP_ROOT, s.index))
-    fig.suptitle(lp.setting_title(s), fontsize=10)
+    fig = lp.plot_sample_errors(obs, lv.baseline_mse(EXP_ROOT, s.index))
+    lp.title_figure(fig, lp.setting_title(s))
     plt.show()"""
 
 PREDICTIONS_TEXT = r"""The same, sample by sample: the prediction $f_k(x^\mu)$ of every chain (one colour per chain)
 against the true $y^\mu_k$ for `N_OUTPUT_DIMS` output dimensions $k$ evenly spaced over the
-outputs, at the sample `PRED_SAMPLE`. Points on the identity line are exact; the top row is the
-training inputs, the bottom row the held-out ones."""
+outputs, at the sample `PRED_SAMPLE`. Points on the identity line are exact; predictions that
+are flat against $y$ carry no information about it. The top row is the training inputs, the
+bottom row the held-out ones."""
 
 PREDICTIONS = """for s in DONE:
     pred = lv.sample_predictions(EXP_ROOT, s.index, PRED_SAMPLE, device=DEVICE)
     dims = lp.spread_dims(pred.y_test.shape[1], N_OUTPUT_DIMS)
     fig = lp.plot_predictions(pred, dims)
-    fig.suptitle(lp.setting_title(s) + f", sample at epoch {pred.epoch}", fontsize=10)
+    lp.title_figure(fig, lp.setting_title(s) + f", sample at epoch {pred.epoch}")
     plt.show()"""
 
 MIXING_TEXT = r"""## (d) Mixing
@@ -168,11 +184,13 @@ $\theta_{bs}$ is one scalar observable of chain $b = 1..B$ at sample $s = 1..S$.
 **1. Autocorrelation and effective sample size.** With $\bar\theta_b$ the chain mean,
 
 $$\gamma_{t} = \frac{1}{S} \sum_{s=1}^{S-t} (\theta_{bs} - \bar\theta_b)(\theta_{b,s+t} - \bar\theta_b), \qquad
-\rho_t = \gamma_t / \gamma_0, \qquad
+\rho_t = \frac{\gamma_t}{\gamma_0} - \frac{1}{S - 1}, \qquad
 \tau_{\mathrm{int}} = 1 + 2 \sum_{t \ge 1} \rho_t,$$
 
 the sum truncated by Geyer's initial positive and initial monotone sequences as in Stan, and floored
-at $\tau_{\mathrm{int}} \ge 1/\log_{10} S$. The effective sample size of a chain is
+at $\tau_{\mathrm{int}} \ge 1/\log_{10} S$. The shift $1/(S-1)$ is Stan's single-chain form (the bias of
+the variance estimate); the autocorrelation panels below draw the plain $\gamma_t / \gamma_0$ and say in
+their label that $\tau_{\mathrm{int}}$ is the Stan estimator. The effective sample size of a chain is
 $\mathrm{ESS}_b = S / \tau_{\mathrm{int}}$ (in samples: two samples $\tau_{\mathrm{int}}$ apart count as
 independent). The multi-chain ESS (Vehtari et al. 2021) splits every chain in half, replaces the draws
 by their normal scores, and uses the combined autocorrelation of the $M = 2B$ half-chains of
@@ -188,9 +206,11 @@ $V_B = \frac{S'}{M - 1} \sum_m (\bar\theta_m - \bar\theta)^2$, and
 $$\hat R = \sqrt{ \frac{ \frac{S'-1}{S'} W + V_B / S' }{ W } },$$
 
 computed on the normal scores $z = \Phi^{-1}\big((r - 3/8)/(n + 1/4)\big)$ of the draws ($r$ the
-rank among all $n = BS$) for the location (bulk), and on those of $|\theta - \mathrm{median}|$ for
+rank among all $n = 2B\lfloor S/2 \rfloor$ split draws; for odd $S$ the middle sample is dropped) for the location (bulk), and on those of $|\theta - \mathrm{median}|$ for
 the scale (folded); the reported $\hat R$ is the larger. The criterion is $\hat R < 1.01$ for
-every observable. Splitting makes a drift within a chain count against mixing.
+every observable. Splitting makes a drift within a chain count against mixing. $\hat R$ works on
+half-chains of $S'$ draws, so it suffers from the same short chains as the within-chain measures: it
+is not a cross-chain measure free of them.
 
 **3. Between-chain distribution test.** For two chains the energy distance of their samples
 $a_i$, $b_j$ (all observables at once, each standardised over the pooled points) is
@@ -203,7 +223,8 @@ Under equal distributions the $p$-values are uniform, which the QQ plot shows. T
 exchangeable points and the samples of a chain are autocorrelated (unthinned, it rejects equal
 distributions in nearly all pairs), so every $\lceil 2 \tau_{\mathrm{int}} \rceil$-th sample is
 used, and the test is **undefined** when fewer than 6 points per chain remain. The $p$-values of
-pairs that share a chain are not independent.
+pairs that share a chain are not independent, so the QQ plot has no confidence band (the pairwise
+dependence would make any simple band wrong): judge only gross departures from the diagonal.
 
 **4. Cross-chain decorrelation.** For two chains at equal sample index,
 
@@ -219,17 +240,28 @@ $\theta_{bs}$ with the observable at the chain's own initial state,
 
 $$r_s = \mathrm{corr}_b(\theta_{bs}, \theta_{b0}), \qquad \mathrm{SE} = (1 - r_s^2) / \sqrt{B - 1},$$
 
-should decay to 0: a chain that never moves keeps $r_s = 1$. The $r_s$ share chains, so read the
-decay, not the individual wiggles.
+is 1 for a chain that never moves and 0 once the chains have forgotten where they started. The $r_s$
+share chains, so read the trend, not the individual wiggles. The samples start after the burn-in
+(6.4 relaxation times after the initial state at $N = 64$), so no decay from 1 is visible; the figure
+only checks that the correlation is consistent with 0, within $\pm 2/\sqrt{B-1}$.
 
-**At small $N$ the chains are short for their own autocorrelation.** The slowest prior mode relaxes in
-$\beta / (N\, \mathrm{lr}\, \lambda_w)$ epochs, and the samples span only about 6 relaxation times at the
-smallest width (see the settings table), so there are only a handful of draws per autocorrelation
-time. There the within-chain measures (1 and the multi-chain ESS) carry short-chain warnings,
-and their ESS is likely too large; the energy test is **undefined** at the smallest width (after
-thinning by $2 \tau_{\mathrm{int}}$ fewer than 6 points per chain remain). Mixing at small $N$ therefore
-rests on the cross-chain measures: $\hat R$, the cross-chain correlation and the initialisation
-forgetting."""
+**Short chains, and where the warnings stop.** The slowest prior mode has the e-folding time
+$1/r = \beta / (N\, \mathrm{lr}\, \lambda_w)$ epochs, and the integrated autocorrelation time of an
+observable is about $2/r$ if it is linear in a weight coordinate and about $1/r$ if it is quadratic
+(kernels, $|W|^2$). The samples are 100 epochs apart and span about 6 relaxation times at $N = 64$
+(see the settings table), so each chain holds only a few autocorrelation times. The per-chain
+$\tau_{\mathrm{int}}$ warns when $S/\tau_{\mathrm{int}} < 20$, that is when $\tau_{\mathrm{int}}$ is under
+about 5 samples (500 epochs): by that arithmetic from about $N = 256$ for quadratic observables and
+$N = 512$ for linear ones (the preset's note: $N = 512$). The multi-chain ESS works on the
+half-chains of $S' \approx 50$ draws and warns whenever $\tau > 2.5$ samples (250 epochs), so it warns
+up to about $N = 512$ for quadratic and $N = 1024$ for linear observables. Expect short-chain warnings
+at the small widths; a run that shows them at $N = 256$ is consistent with this.
+
+Where the chains are short, the within-chain measures (per-chain $\tau_{\mathrm{int}}$ and ESS, the
+multi-chain ESS) are probably too optimistic, $\hat R$ is affected through its half-chains, and the
+energy test is **undefined** at the smallest width (after thinning by $2 \tau_{\mathrm{int}}$ fewer than 6
+points per chain remain). Mixing at small $N$ then rests on the cross-chain correlation and the
+initialisation check, both weak at $B = 8$, and on the warnings themselves."""
 
 MIXING_COMPUTE = """MIXING = {
     s.index: lv.setting_mixing(EXP_ROOT, s.index, SEED, N_PERMUTATIONS, MAX_PAIRS, DEVICE)
@@ -244,17 +276,19 @@ red title marks a short-chain warning; an undefined panel gives the reason."""
 
 ACF = """for s in DONE:
     fig = lp.plot_autocorrelation(MIXING[s.index].rows, ACF_MAX_LAG)
-    fig.suptitle(lp.setting_title(s), fontsize=10)
+    lp.title_figure(fig, lp.setting_title(s))
     plt.show()"""
 
-ESS_TEXT = r"""The effective sample size of every observable: each chain's $S / \tau_{\mathrm{int}}$ (dots) and the
-split multi-chain ESS (diamond) against the $S$ draws per chain (dashed). **Red** observables carry a
+ESS_TEXT = r"""The effective sample size per chain of every observable: each chain's $S / \tau_{\mathrm{int}}$ (dots)
+and the split multi-chain ESS divided by $B$ (diamond; the multi-chain ESS is a total over the $B S$
+draws) against the $S$ draws per chain (dashed). A grey cross marks a multi-chain ESS that is undefined
+while the per-chain one is. **Red** observables carry a
 short-chain warning, so their ESS is probably too large."""
 
 ESS = """for s in DONE:
     m = MIXING[s.index]
-    fig = lp.plot_ess(m.rows, m.obs.S)
-    fig.suptitle(lp.setting_title(s), fontsize=10)
+    fig = lp.plot_ess(m.rows, m.obs.S, m.obs.B)
+    lp.title_figure(fig, lp.setting_title(s))
     plt.show()"""
 
 RHAT_TEXT = r"""### $\hat R$ per observable
@@ -275,7 +309,7 @@ near 0. A panel that says *undefined* gives the reason (too few points per chain
 
 QQ = """for s in DONE:
     fig = lp.plot_qq(MIXING[s.index].energy)
-    fig.suptitle(lp.setting_title(s), fontsize=10)
+    lp.title_figure(fig, lp.setting_title(s))
     plt.show()"""
 
 CROSS_TEXT = r"""### Cross-chain correlation
@@ -285,18 +319,20 @@ dots) and the mean $\bar r$ with a band of $2\,\mathrm{SE}$. Independent chains 
 
 CROSS = """for s in DONE:
     fig = lp.plot_cross_chain(MIXING[s.index].rows)
-    fig.suptitle(lp.setting_title(s), fontsize=10)
+    lp.title_figure(fig, lp.setting_title(s))
     plt.show()"""
 
 INITIAL_TEXT = r"""### Initialisation forgetting
 
 The correlation $r_s$ over chains of each observable with its value at the chain's initial state,
-against the sample epoch, with a band of one SE. It should fall to 0."""
+against the sample epoch, with a band of one SE per observable and the grey reference band
+$\pm 2/\sqrt{B-1}$ about 0. Only the post-burn-in samples are drawn, so this checks that the
+correlation is consistent with 0, not that it decays."""
 
 INITIAL = """for s in DONE:
     m = MIXING[s.index]
-    fig = lp.plot_initial_forgetting(m.rows, m.obs.epochs)
-    fig.suptitle(lp.setting_title(s), fontsize=10)
+    fig = lp.plot_initial_forgetting(m.rows, m.obs.epochs, m.obs.B)
+    lp.title_figure(fig, lp.setting_title(s))
     plt.show()"""
 
 PHI_TEXT = r"""## (e) The order parameter against $N$
@@ -313,7 +349,7 @@ $\pm\, t\, \mathrm{SE}$ with $t$ for $n - 2$ degrees of freedom ($n$ the number 
 five widths, 12.7 for three, where no slope is excluded).
 
 **What to expect.** In the linear network under its own prior (weights iid $N(0, 1/\lambda_w)$) the
-expectation is exact, $E\,\Phi^{\mu\nu} = x^\mu \cdot x^\nu / D$, which for the preset's teacher
+expectation is exact, $E\,\Phi^{\mu\nu} = x^\mu \cdot x^\nu / (D \lambda_w)$, which for the preset's teacher
 (fixed $K$, Gaussian $W_X$) is order 1 at every $N$: slope 0. The tests recover this on prior
 draws at the preset's five widths (`tests/test_large_data_phi_prior.py`). That check also shows
 the size of the noise to expect: every width has its own random dataset, so a statistic at

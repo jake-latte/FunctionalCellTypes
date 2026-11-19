@@ -422,15 +422,19 @@ class DataSpectra:
     commutator_size: float  # ||C||_F / (||XX^T||_F ||YY^T||_F)
 
 
-def _column_space(A: np.ndarray) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+def _column_space(
+    A: np.ndarray, eps: float | None = None
+) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
     """(U_r, s_r, s): the left singular vectors and values of A above the rank tolerance
-    max(shape) eps s_max, and all thin singular values s."""
+    max(shape) eps s_max (eps the float64 machine epsilon by default), and all thin singular
+    values s."""
+    eps = np.finfo(np.float64).eps if eps is None else eps
     U, s, _ = np.linalg.svd(A, full_matrices=False)
-    keep = s > max(A.shape) * np.finfo(np.float64).eps * s[0]
+    keep = s > max(A.shape) * eps * s[0]
     return U[:, keep], s[keep], s
 
 
-def data_spectra(X, Y) -> DataSpectra:
+def data_spectra(X, Y, eps: float | None = None) -> DataSpectra:
     """The singular values of the data X (P, D_x) and targets Y (P, D_y), and the commutator
 
         C = [XX^T, YY^T] = XX^T YY^T - YY^T XX^T   (P x P),
@@ -450,7 +454,11 @@ def data_spectra(X, Y) -> DataSpectra:
 
     so C's nonzero eigenvalues are those of the m x m matrix c = ab - ba, ||C||_F = ||c||_F,
     and ||XX^T||_F = sqrt(sum s_x^4). c is normal, so its eigenvalue magnitudes are its
-    singular values. The cost is that of the thin SVDs, O(P D^2)."""
+    singular values. The cost is that of the thin SVDs, O(P D^2).
+
+    `eps` is the machine epsilon in the rank tolerance (default float64's): pass that of the
+    dtype the data were generated in when they were cast up afterwards, since their round-off
+    is then about that eps, not float64's, and would otherwise count as rank."""
     Xa = as_float64(X, "X", (2,))
     Ya = as_float64(Y, "Y", (2,))
     if Ya.shape[0] != Xa.shape[0]:
@@ -458,8 +466,8 @@ def data_spectra(X, Y) -> DataSpectra:
     for name, A in (("X", Xa), ("Y", Ya)):
         if not np.any(A):
             raise ValueError(f"{name} is zero, so the commutator's normalised size is undefined")
-    U_x, s_x, sv_x = _column_space(Xa)
-    U_y, s_y, sv_y = _column_space(Ya)
+    U_x, s_x, sv_x = _column_space(Xa, eps)
+    U_y, s_y, sv_y = _column_space(Ya, eps)
     Q, _, _ = _column_space(np.concatenate([U_x, U_y], axis=1))
     M_x, M_y = Q.T @ (U_x * s_x), Q.T @ (U_y * s_y)
     a, b = M_x @ M_x.T, M_y @ M_y.T

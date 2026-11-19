@@ -76,13 +76,25 @@ def test_predictions_of_an_unfinished_setting_are_refused(three, tmp_path):
         lv.sample_predictions(copy, 0, 0)
 
 
-def test_the_zero_predictor_mse_is_the_mean_square_of_the_targets(three):
-    got = lv.zero_predictor_mse(three, 1, n_test=16)
+def test_the_baselines_are_the_errors_of_predicting_zero_and_the_training_mean(three):
+    got = lv.baseline_mse(three, 1, lv.ObservableSpec(n_test=16))
     data = lv.setting_data(three, 1, 16)
-    assert got.train == pytest.approx(float(data.train.y.square().mean()), rel=1e-12)
-    assert got.test == pytest.approx(float(data.test.y.square().mean()), rel=1e-12)
-    # a network that predicts 0 has exactly this error
-    assert got.train > 0 and got.test > 0
+    y, y_test = data.train.y, data.test.y
+    centre = y.mean(0)
+    assert got.zero_train == pytest.approx(float(y.square().mean()), rel=1e-12)
+    assert got.zero_test == pytest.approx(float(y_test.square().mean()), rel=1e-12)
+    assert got.mean_train == pytest.approx(float((y - centre).square().mean()), rel=1e-12)
+    assert got.mean_test == pytest.approx(float((y_test - centre).square().mean()), rel=1e-12)
+    # the latents are positive, so the teacher is not zero-mean and the mean predictor is better
+    assert got.mean_train < got.zero_train and got.mean_test < got.zero_test
+
+
+def test_the_baseline_held_out_set_is_the_one_sample_observables_uses(three):
+    """Both draw `spec.n_test` held-out points with the held-out seed: the default specs agree
+    and an explicit spec moves both."""
+    default = lv.baseline_mse(three, 0)
+    assert default == lv.baseline_mse(three, 0, lv.ObservableSpec())
+    assert default != lv.baseline_mse(three, 0, lv.ObservableSpec(n_test=16))
 
 
 # --------------------------------------------------------------------------- mixing
@@ -166,3 +178,33 @@ def test_done_settings_lists_the_done_ones_and_refuses_when_none_is_done(three, 
         (s.directory / "train" / "final.pt").unlink()
     with pytest.raises(lv.UnfinishedSettingError, match="no setting is done.*statuses"):
         lv.done_settings(copy)
+
+
+def test_relaxation_time_is_refused_without_a_prior_rate():
+    from fct.exp import expand, preset, setting_config
+
+    exp = preset("large_data_tiny")
+    cfg = setting_config(exp, expand(exp)[0])
+    no_prior = cfg.model_copy(update={"train": cfg.train.model_copy(update={"weight_lambda": 0.0})})
+    with pytest.raises(ValueError, match="weight_lambda > 0"):
+        lv.relaxation_epochs(no_prior)
+    adam = cfg.model_copy(update={"train": cfg.train.model_copy(update={"optimizer": "adam"})})
+    with pytest.raises(ValueError, match="SGLD"):
+        lv.relaxation_epochs(adam)
+
+
+def test_the_data_spectra_of_a_float32_run_span_at_most_twice_the_latents(tmp_path):
+    """The data are generated in float32 and cast up: without a tolerance of float32's eps the
+    ~1e-7 round-off counts as rank and the commutator spans all 2P directions, not <= 2K."""
+    from fct.exp import ExpConfig, exp_text, preset
+
+    dump = preset("large_data_tiny").model_dump()
+    dump.update(dtype="float32", axes={"net.N": [32]})
+    root = tmp_path / "ld"
+    root.mkdir()
+    (root / "exp.json").write_text(exp_text(ExpConfig.model_validate(dump)))
+    (setting,) = lv.large_data_settings(root)
+    spectra = lv.setting_spectra(root, 0)
+    K = setting.cfg.data.n_latents
+    assert spectra.commutator_eigs.size <= 2 * K
+    assert (spectra.sv_x > 1e-4 * spectra.sv_x[0]).sum() == K
