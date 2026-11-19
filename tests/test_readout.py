@@ -94,7 +94,7 @@ def test_from_weights_takes_the_gain_and_defaults_to_one():
     U, V = torch.randn(N, D_IN), torch.randn(N, D_OUT)
     plain = MLP.from_weights(U, [], V, 1.0, torch.tanh)
     assert plain.readout_gain == 1.0
-    scaled = MLP.from_weights(U, [], V, 1.0, torch.tanh, readout_gain=2.5)
+    scaled = MLP.from_weights(U, [], V, 1.0, torch.tanh, gain=2.5)
     x = torch.randn(P, D_IN)
     torch.testing.assert_close(scaled(x)[1], 2.5 * plain(x)[1])
 
@@ -109,3 +109,27 @@ def test_the_large_data_presets_set_the_scaled_readout(name):
 def test_an_experiment_states_the_readout_only_when_it_is_not_the_default():
     assert '"readout"' not in exp_text(preset("tiny"))
     assert '"readout": "sqrt_D_over_N"' in exp_text(preset("large_data_tiny"))
+
+
+def test_a_trained_scaled_readout_survives_reloading_and_the_view(large_data_three_widths_root):
+    """The run behind the fixture trained `large_data_tiny` (sqrt_D_over_N); reloading its samples
+    through `sample_net` and reading them through `large_data_view` keeps the gain."""
+    from fct import large_data_view as lv
+    from fct.train import load_samples, sample_net
+
+    root = large_data_three_widths_root
+    setting = lv.large_data_settings(root)[1]
+    cfg = setting.cfg
+    assert cfg.net.readout == "sqrt_D_over_N"
+    sample = load_samples(setting.directory, cfg)[-1]
+    net = sample_net(cfg, sample, device=CPU, dtype=F64)
+    plain_cfg = cfg.model_copy(update={"net": cfg.net.model_copy(update={"readout": "N"})})
+    plain = sample_net(plain_cfg, sample, device=CPU, dtype=F64)
+    D = setting.D
+    assert net.readout_gain == math.sqrt(D) and plain.readout_gain == 1.0
+    data = lv.setting_data(root, setting.index, n_test=8)
+    with torch.no_grad():
+        z, z_plain = net(data.train.x)[1], plain(data.train.x)[1]
+    torch.testing.assert_close(z, math.sqrt(D) * z_plain, rtol=1e-12, atol=0)
+    predictions = lv.sample_predictions(root, setting.index, n_test=8)
+    torch.testing.assert_close(torch.as_tensor(predictions.f_train), z, rtol=1e-12, atol=0)

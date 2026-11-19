@@ -169,8 +169,10 @@ class NetConfig(StrictModel):
 class TrainConfig(StrictModel):
     n_epochs: NonNegInt = 15_000
     # Adam's step size; under SGLD the intensive learning rate, whose step is N * lr with
-    # N = net.N (`sgld_step`): the data term's curvature per weight is O(1 / N), so a fixed lr
-    # gives the data dynamics the same time scale at every N.
+    # N = net.N (`sgld_step`): with the 1/N readout the data term's curvature per weight is
+    # O(1 / N), so a fixed lr gives the data dynamics the same time scale at every N. Under
+    # net.readout "sqrt_D_over_N" it is O(1) (the output scales by sqrt(D_out), the curvature by
+    # D_out), so N * lr * lambda_max grows like N at fixed lr: check it at the widths in use.
     lr: PosFloat = 1e-3
     # The loss carries the weight prior as weight_lambda / (2 beta) * quadratic form and the rate
     # penalty as rate_lambda / (2 beta) * sum phi^2, with beta = `beta` for SGLD and 1 for Adam

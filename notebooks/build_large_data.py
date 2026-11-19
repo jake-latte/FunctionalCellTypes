@@ -61,7 +61,8 @@ $\Phi^{\mu\nu} = \frac{1}{N} \sum_i \phi^\mu_i \phi^\nu_i$, a $P \times P$ matri
 The output is $z^\mu_d = c \sum_i V_{id} \phi^\mu_i / N$ with the readout gain $c$ of
 `net.readout`: $c = \sqrt{D}$ for the preset's `sqrt_D_over_N`, which keeps both the fit and
 $\Phi$ of order one in the large-data limit (`latex/notes/large_data_saddle_point.tex`, Section 6);
-$\Phi$ is built from the hidden layer, so it does not depend on $c$.
+$\Phi$ is defined from the hidden layer alone, so its definition does not change; its
+posterior value does.
 
 **Warnings are never hidden.** An undefined measure is printed with the reason from `fct.mixing`,
 and a short-chain warning marks the observable in red in the figures and is listed under the
@@ -156,7 +157,11 @@ is symmetric). **Dotted:** predict each output's mean over the training set; the
 zero-mean (its latents are uniform on $[0, a_k]$, so $E[y_k] = W_Y[k] \cdot E[z] \neq 0$), so this
 is lower, and its held-out score is the best constant the data alone could give. **What to look
 for:** if the samples have learned the task their error lies well below both baselines; at the
-baselines they have not."""
+baselines they have not. With the preset's strong shrinkage a single sample's held-out MSE sits
+above the training-mean baseline by the posterior's own output noise, about
+$(\gamma / \beta)\,\mathrm{Tr}\,A$ with $\gamma = D / N$ and $A$ the shrinkage of
+the saddle-point note, as the theory predicts, while the posterior mean sits at the baseline: a
+sample worse than a constant is not, by itself, a failure to learn."""
 
 SAMPLE_ERRORS = """for s in DONE:
     obs = lv.sample_observables(EXP_ROOT, s.index, device=DEVICE)

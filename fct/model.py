@@ -125,7 +125,7 @@ class MLP(torch.nn.Module):
         generator: torch.Generator | None = None,
         whitening: Factors | None = None,
         init_std: float = 1.0,
-        readout_gain: float = 1.0,
+        gain: float = 1.0,  # every config path (`make_net`) passes the gain from net.readout
     ):
         """generator: source of the initial weights (must live on `device`); None -> global RNG."""
         super().__init__()
@@ -141,7 +141,7 @@ class MLP(torch.nn.Module):
 
         # Drawn in this order (U, V, then J) so a seed always gives the same weights.
         U, V = init(N, D_in), init(N, D_out)
-        self._set(U, [init(N, N) for _ in range(1, L)], V, g, phi, whitening, readout_gain)
+        self._set(U, [init(N, N) for _ in range(1, L)], V, g, phi, whitening, gain)
 
     def _set(
         self,
@@ -151,13 +151,13 @@ class MLP(torch.nn.Module):
         g: float,
         phi: Activation,
         whitening: Factors | None,
-        readout_gain: float,
+        gain: float,
     ) -> None:
         """Hold U (N, D_in), each J (N, N) and V (N, D_out) as parameters, with g, phi and the
         readout gain, and the whitening factors (checked against the parameters) if any."""
-        if not 0 < readout_gain < math.inf:
-            raise ValueError(f"readout_gain must be positive and finite, got {readout_gain}")
-        self.readout_gain = float(readout_gain)
+        if not 0 < gain < math.inf:
+            raise ValueError(f"the readout gain must be positive and finite, got {gain}")
+        self.readout_gain = float(gain)
         (self.N, self.D_in), self.D_out = U.shape, V.shape[1]
         self.L, self.g, self.phi = len(J) + 1, g, phi
         self.U = torch.nn.Parameter(U)
@@ -177,7 +177,7 @@ class MLP(torch.nn.Module):
         g: float,
         phi: Activation,
         whitening: Factors | None = None,
-        readout_gain: float = 1.0,
+        gain: float = 1.0,  # every config path (`make_net`) passes the gain from net.readout
     ) -> "MLP":
         """An MLP holding the given parameters as they are (no copy, no random draw): U (N, D_in),
         each J (N, N), V (N, D_out), which are xi when `whitening` is given. ValueError for
@@ -188,7 +188,7 @@ class MLP(torch.nn.Module):
             raise ValueError(f"weights of shapes {shapes} do not make an MLP")
         net = cls.__new__(cls)
         torch.nn.Module.__init__(net)
-        net._set(U, list(J), V, g, phi, whitening, readout_gain)
+        net._set(U, list(J), V, g, phi, whitening, gain)
         return net
 
     # Derived from the parameters so they stay correct after net.to(...).
@@ -213,7 +213,9 @@ class MLP(torch.nn.Module):
             h_next = (self.g / math.sqrt(self.N)) * torch.einsum("ij, pj -> pi", J, z_prev)
             H.append(h_next)
 
-        Z = (self.readout_gain / self.N) * torch.einsum("id, pi -> pd", W["V"], self.phi(H[-1]))  # P, D_out
+        Z = (self.readout_gain / self.N) * torch.einsum(
+            "id, pi -> pd", W["V"], self.phi(H[-1])
+        )  # P, D_out
         return torch.stack(H, dim=1), Z
 
     def weight_l2(self) -> torch.Tensor:
@@ -316,7 +318,7 @@ class EnsembleMLP(torch.nn.Module):
                 self.g,
                 self.phi,
                 whitening=factors,
-                readout_gain=self.readout_gain,
+                gain=self.readout_gain,
             )
 
 

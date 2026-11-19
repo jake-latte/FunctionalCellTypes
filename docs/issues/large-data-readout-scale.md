@@ -53,3 +53,8 @@ eq. 6.15).
   - whether Φ/P stays O(1) across N.
   A large disagreement with the theory is reported, not tuned away.
 - The full suite is green.
+
+## Decision (2026-11-19)
+The PI chose to keep lr = 1e-4 under the new readout, knowing the Euler bias on the stiffest mode
+is about 5 to 6% at N = 1024 and about 2.5% at N = 512 over teacher draws, and under 1% at
+N <= 256. The preset description records it.
