@@ -1,0 +1,1038 @@
+\documentclass[11pt,a4paper]{article}
+\usepackage[margin=25mm]{geometry}
+\usepackage{amsmath,amssymb,amsthm,bm,mathtools}
+\usepackage[T1]{fontenc}
+\usepackage{lmodern,microtype}
+\usepackage{booktabs}
+\usepackage[colorlinks=true,linkcolor=blue,urlcolor=blue]{hyperref}
+\newcommand{\D}{\mathcal D}
+\newcommand{\W}{\mathcal W}
+\newcommand{\Zp}{\mathcal Z}
+\newcommand{\Sact}{\mathcal S}
+\newcommand{\Nor}{\mathcal N}
+\newcommand{\E}{\mathbb E}
+\newcommand{\R}{\mathbb R}
+\newcommand{\T}{\mathsf T}
+\newcommand{\dd}{\mathrm d}
+\newcommand{\Tr}{\operatorname{Tr}}
+\newcommand{\bigO}{\mathcal O}
+\newcommand{\nub}{\bar\nu}
+\newcommand{\alb}{\bar\alpha}
+\newcommand{\SigZ}{\Sigma_z}
+\newcommand{\OmX}{\Omega_X}
+\newcommand{\OmY}{\Omega_Y}
+\newcommand{\gm}{\mathbin{\#}}
+\newcommand{\Lam}{\Lambda}
+\newcommand{\Kone}{\mathsf K}
+\newcommand{\Om}{\bar\Omega}
+\theoremstyle{definition}
+\newtheorem{remark}{Remark}
+\newtheorem{lemma}{Lemma}
+\numberwithin{equation}{section}
+\title{The large-data limit with an iid prior:\\
+saddle point, single-site problem and the scaling of the likelihood}
+\author{}
+\date{}
+\begin{document}
+\maketitle
+
+\begin{abstract}
+We derive the saddle-point equations of the one-hidden-layer network of the
+\texttt{large\_data} experiment (linear teacher with $K$ latents, iid Gaussian
+weight prior, SGLD at inverse temperature $\beta$) in the limit
+$N,P,D\to\infty$ at fixed $\nub = P/N$, $\alb = P/D$ and $K$. With an iid prior
+the sites factorise, and because the inputs have rank $K$ a site is a single
+neuron described by $K$ effective input weights $u\in\R^K$. The action is
+$\Sact = \frac{D}{2}\Tr[\OmY Z^\T(\Phi/\lambda+\kappa^{-1})^{-1}Z]
++ \frac{D}{2N}\log\det(I+\kappa\Phi/\lambda) + \frac12\Tr\hat\Phi\Phi - \log\W[\hat\Phi]$,
+with $\kappa = \beta/(PD)$; the second term, which Section~1 drops, is kept
+because the number of outputs is $D\propto N$. The saddle point is
+$\Phi^{\mu\nu} = \langle\phi(z^\mu\!\cdot u)\phi(z^\nu\!\cdot u)\rangle$,
+$\hat\Phi = \lambda^{-1}[\Lam YY^\T\Lam - (D/N)\Lam]$, $\Lam = (\Phi/\lambda+\kappa^{-1})^{-1}$,
+the average being over $p(u)\propto\Nor(u;0,\OmX/\lambda)\exp\{\frac12\phi(Zu)^\T\hat\Phi\,\phi(Zu)\}$.
+For the linear network of the preset the theory closes on the $K\times K$
+matrix $Q = \langle uu^\T\rangle$, $\Phi = ZQZ^\T$, and the density of $Q$ is
+known exactly at finite $N$.
+
+The single control parameter of the likelihood is $\tau = \lambda D/\beta$, the
+ridge in units of the eigenvalues of $\Phi/P$. Counting orders:
+(i)~with the code's loss and $\beta = \bigO(1)$, $\tau\propto N$ and the
+$\Phi$-dependent part of the data term is $\bigO(1)$ against an entropy of
+$\bigO(N)$: the saddle point is the prior, with corrections of relative order
+$1/N$, and the outputs are shrunk to zero by a factor $\bigO(1/N)$.
+(ii)~The data shift $\Phi$ at $\bigO(1)$ when $\beta = b\sqrt D$, \emph{not}
+$\beta\propto N$: then $Q^{-1} = \lambda\OmX^{-1} - (b^2/\lambda)\SigZ\OmY\SigZ$,
+but the outputs are still shrunk by $\bigO(N^{-1/2})$, and the solution exists
+only for $b<b_c$.
+(iii)~For $b>b_c$, and for $\beta\propto N$ or a sum over samples (which are
+the same posterior), the linear network fits the data and its kernel grows
+like $\sqrt D$: $\Phi\simeq\sqrt D\,Z\big(\OmX\gm\OmY-(\lambda/b)\SigZ^{-1}\big)_+Z^\T$
+at $\beta = b\sqrt D$ (positive part, for commuting matrices), which becomes
+$\sqrt D\,Z(\OmX\gm\OmY)Z^\T$ for $\beta\gg\sqrt D$. $\Phi$ is not $\bigO(1)$.
+For $\phi = \mathrm{id}$ no rescaling of the likelihood alone gives both an
+$\bigO(1)$ fit and an $\bigO(1)$ kernel: a fit needs $\tau\lesssim\|Q\|$, and
+$\tau = \bigO(1)$ is where $Q\propto\sqrt D$. Both together need the readout
+scale $\sqrt D/N$ in place of $1/N$ (equivalently a readout prior of variance
+$D/\lambda$), with the code's loss and $\beta = \bigO(1)$; then every term of
+the action is $\bigO(N)$. For a bounded $\phi$ the kernel cannot grow, and
+whether $\beta\propto N$ then gives both is open.
+A \texttt{numpy} script confirms the Gaussian integral, the reduction, the
+exact density and all four regimes.
+\end{abstract}
+
+\section{The model that is simulated}
+\label{sec:model}
+
+\paragraph{Notation.}
+We follow Section~1 (\texttt{sections/01\_setup.tex}): $\mu,\nu = 1,\dots,P$
+index samples, $i,j = 1,\dots,N$ hidden neurons, $a = 1,\dots,D$ inputs. Three
+symbols of Section~1 clash with symbols the experiment fixes, and are renamed:
+the ratios of the brief are written $\nub\equiv P/N$ and $\alb\equiv P/D$
+(Section~1 uses $\nu$ for a sample and $\alpha$ for an output), with
+$\gamma\equiv D/N = \nub/\alb$; outputs are indexed by
+$\alpha,\alpha' = 1,\dots,D$ and $\beta$ is only the inverse temperature; $K$ is
+the number of latents of the teacher, and the prior covariance that Section~1
+calls $K_{i,a,j,b}$ is written $\Kone_{i,a,j,b}$. Section~1's $M$ (prior
+precision) and $G$ (rate kernel) keep their names and appear only below
+\eqref{eq:posterior}; no other object of this note is called $M$ or $G$.
+$\lambda$ is \texttt{weight\_lambda}.
+Repeated indices are \emph{not} summed unless a sum is written.
+
+\paragraph{Network} (\texttt{fct/model.py}, \texttt{MLP.forward}, $L=1$).
+With first-layer weights $U\in\R^{N\times D}$ and readout weights
+$V\in\R^{N\times D}$,
+\begin{equation}
+  h^\mu_i = \frac1{\sqrt D}\sum_{a=1}^D U_{i,a}x^\mu_a,\qquad
+  f^\mu_\alpha = \frac1N\sum_{i=1}^N V_{i,\alpha}\,\phi(h^\mu_i).
+  \label{eq:network}
+\end{equation}
+This is \texttt{eq:ff-network} of Section~1 with $L=1$, $m=n=D$,
+$W^{(0)} = U$, $W^{(1)}_{\alpha,i} = V_{i,\alpha}$ and no input noise
+($\sigma = 0$: the code has no $\eta$). There are no biases, and the gain \texttt{g}
+does not enter at $L=1$. The preset has $\phi = \mathrm{id}$; we keep $\phi$
+general until Section~\ref{sec:linear}.
+
+\paragraph{Data} (\texttt{fct/tasks.py}, \texttt{linear\_teacher}).
+$Z\in\R^{P\times K}$ has independent entries, $z^\mu_k$ uniform on $[0,\ell_k]$
+(the preset: $K=3$, $\ell = (1,0.7,0.4)$); $W_X,W_Y\in\R^{D\times K}$ have iid
+$\Nor(0,1/K)$ entries; and
+\begin{equation}
+  X = ZW_X^\T,\qquad Y = ZW_Y^\T,\qquad\text{i.e.}\quad x^\mu = W_Xz^\mu,\quad y^\mu = W_Yz^\mu .
+  \label{eq:data}
+\end{equation}
+There is no label noise. Sizes: $P = \mathrm{round}(\nub N)$,
+$D = \mathrm{round}(P/\alb)$ (\texttt{large\_data\_sizes}); the preset has
+$\nub=\alb=2$, so $D=N$, $\gamma=1$. We ignore the rounding. Three $K\times K$
+matrices carry everything the theory needs from the data:
+\begin{equation}
+  \SigZ\equiv\frac1PZ^\T Z,\qquad \OmX\equiv\frac1DW_X^\T W_X,\qquad \OmY\equiv\frac1DW_Y^\T W_Y .
+  \label{eq:moments}
+\end{equation}
+As $P,D\to\infty$, $\SigZ\to\E[zz^\T]$, with entries
+$\ell_k\ell_{k'}/4 + \delta_{kk'}\ell_k^2/12$ (the \emph{uncentred} second moment: the
+latents have mean $\ell_k/2$), and $\OmX,\OmY\to I_K/K$, with fluctuations
+$\bigO(P^{-1/2})$ and $\bigO(D^{-1/2})$. All formulae below hold for the
+realised matrices \eqref{eq:moments}; the limits are used only for numbers.
+Entries of $x$, $y$ are $\bigO(1)$:
+$\frac1{PD}\|Y\|_F^2 = \Tr[\OmY\SigZ]$.
+
+\paragraph{Loss and posterior} (\texttt{fct/train.py}, \texttt{compute\_loss},
+\texttt{prior\_coefficient}; \texttt{rate\_lambda} $=0$).
+\begin{equation}
+  \mathcal L[U,V] = \frac N2\cdot\frac1{PD}\sum_{\mu=1}^P\sum_{\alpha=1}^D\big(f^\mu_\alpha - y^\mu_\alpha\big)^2
+   + \frac{\lambda}{2\beta}\Big(\|U\|_F^2 + \|V\|_F^2\Big).
+  \label{eq:loss}
+\end{equation}
+SGLD (\texttt{fct/sgld.py}) has stationary law $e^{-\beta\mathcal L}$ in the
+limit of small step, so the distribution that is sampled is
+\begin{equation}
+  \boxed{\;p(U,V) = \frac1{\Zp}\exp\Big\{-\frac{N\kappa}2\sum_{\mu,\alpha}\big(f^\mu_\alpha - y^\mu_\alpha\big)^2
+   - \frac\lambda2\big(\|U\|_F^2 + \|V\|_F^2\big)\Big\},\qquad \kappa\equiv\frac{\beta}{PD}.\;}
+  \label{eq:posterior}
+\end{equation}
+The prior is $\Nor(0,1/\lambda)$ on each of the $2ND$ weights, independent of
+$\beta$; in Section~1's notation $M = \lambda I$,
+$\Kone_{i,a,j,b} = \delta_{i,j}\delta_{a,b}/\lambda$, $G = 0$, and $\kappa$ is
+Section~1's $\kappa = \beta/(Pn)$ with $n = D$. The preset has $\beta = 10$,
+$\lambda = 1$. We assume the chains sample \eqref{eq:posterior} (step-size bias
+and mixing are outside this note).
+
+\section{Integrating out the weights}
+\label{sec:integrate}
+
+Both integrals of this section are exact at any $N,P,D$.
+
+\subsection{The readout}
+\label{sec:readout}
+
+\begin{lemma}\label{lem:gauss}
+Let $f\sim\Nor(0,C)$ in $\R^P$ with $C\succeq0$ (possibly singular), $w>0$ and
+$y\in\R^P$. Then
+\begin{equation}
+  \E\,\exp\Big(-\frac w2\|f-y\|^2\Big)
+  = \det(I+wC)^{-1/2}\exp\Big(-\frac12y^\T\big(C+w^{-1}I\big)^{-1}y\Big).
+  \label{eq:lemma}
+\end{equation}
+\end{lemma}
+\begin{proof}
+Write $f = C^{1/2}\xi$ with $\xi\sim\Nor(0,I)$. The exponent is
+$-\frac12\xi^\T(I+wC)\xi + w\,y^\T C^{1/2}\xi - \frac w2\|y\|^2$, and the Gaussian
+integral over $\xi$ gives
+$\det(I+wC)^{-1/2}\exp\{\frac{w^2}2y^\T C^{1/2}(I+wC)^{-1}C^{1/2}y - \frac w2\|y\|^2\}$.
+Since $C^{1/2}$ commutes with $(I+wC)^{-1}$,
+$w^2C(I+wC)^{-1} - wI = -w(I+wC)^{-1} = -(C+w^{-1}I)^{-1}$.
+\end{proof}
+
+Fix $U$ and let $F\in\R^{P\times N}$, $F_{\mu,i} = \phi(h^\mu_i)$. For each
+output $\alpha$ the column $V_{\cdot,\alpha}\sim\Nor(0,I_N/\lambda)$ under the
+prior, so $f_\alpha = FV_{\cdot,\alpha}/N\in\R^P$ is Gaussian with mean zero and
+covariance $FF^\T/(\lambda N^2) = \Phi/(\lambda N)$, where
+\begin{equation}
+  \Phi^{\mu\nu}\equiv\frac1N\sum_{i=1}^N\phi(h^\mu_i)\phi(h^\nu_i)
+  \label{eq:Phi}
+\end{equation}
+is the order parameter of the brief and of \texttt{fct.large\_data.order\_parameter}.
+The $D$ outputs are independent given $U$. Lemma~\ref{lem:gauss} with
+$C = \Phi/(\lambda N)$ and $w = N\kappa$, for which $wC = \kappa\Phi/\lambda$ and
+$(C+w^{-1}I)^{-1} = N(\Phi/\lambda+\kappa^{-1}I)^{-1}$, gives
+\begin{equation}
+  \int\!\D V\,e^{-\frac\lambda2\|V\|_F^2-\frac{N\kappa}2\|F V/N-Y\|_F^2}
+  = \Big(\frac{2\pi}\lambda\Big)^{\!ND/2}\det\Big(I_P+\frac\kappa\lambda\Phi\Big)^{\!-D/2}
+    \exp\Big\{-\frac N2\sum_{\alpha=1}^Dy_\alpha^\T\Big(\frac\Phi\lambda+\frac1\kappa I\Big)^{\!-1}y_\alpha\Big\}.
+  \label{eq:readout}
+\end{equation}
+
+\begin{remark}[Section~1: singular $\Phi^{(L)}$]\label{rem:singular-L}
+Section~1 reaches the exponential of \eqref{eq:readout} by integrating
+$\hat f$ and then $f$, through $[\Phi^{(L)}]^{-1}$. Here
+$\Phi^{(L)\mu,\nu}_{\alpha,\alpha'} = \delta_{\alpha,\alpha'}\Phi^{\mu\nu}/\lambda$
+has rank at most $\min(N,P)$ in the sample indices, so it is singular whenever
+$P>N$ (the preset has $P = 2N$; for the linear network the rank is $K$). The
+intermediate step of Section~1 does not exist then, but its result,
+$\exp\{-\frac N2y(\Phi^{(L)}+\kappa^{-1}I)^{-1}y\}$, is correct: the lemma needs
+no inverse of $C$.
+\end{remark}
+
+\begin{remark}[Section~1: the determinant]\label{rem:det}
+Section~1 writes ``$\propto$'' and drops $\det(I+\kappa\Phi^{(L)})^{-1/2}$,
+which in the present notation is $\det(I_P+\kappa\Phi/\lambda)^{-D/2}$.
+\texttt{setup\_backward\_pass.tex} justifies this: it is the determinant of an
+$nP\times nP$ matrix, $\bigO(1)$ in the exponent at fixed $n$, $P$. Here
+$n = D\propto N$, and the exponent $\frac D2\log\det(I_P+\kappa\Phi/\lambda)$
+depends on $\Phi$. It is of the same order as the $\Phi$-dependent part of the
+data term in the code's regime, and of the same order as the entropy in the
+regime of Section~\ref{sec:readout-scale}, so we keep it. It is the cost of
+holding all $D$ outputs near their targets, and it favours a small kernel.
+\end{remark}
+
+\subsection{The first layer: \texorpdfstring{$K$}{K} effective weights per neuron}
+\label{sec:first-layer}
+
+By \eqref{eq:data}, $h^\mu_i = D^{-1/2}\sum_aU_{i,a}\sum_k(W_X)_{a,k}z^\mu_k$, so
+\begin{equation}
+  h^\mu_i = z^\mu\!\cdot u_i,\qquad u_i\equiv\frac1{\sqrt D}W_X^\T U_{i,\cdot}\in\R^K .
+  \label{eq:u}
+\end{equation}
+The integrand \eqref{eq:readout} depends on $U$ only through
+$u = (u_1,\dots,u_N)$. Under the prior the rows $U_{i,\cdot}\sim\Nor(0,I_D/\lambda)$
+are independent, so the $u_i$ are independent Gaussians with covariance
+$W_X^\T W_X/(\lambda D) = \OmX/\lambda$ (we assume $W_X$ has rank $K$, which
+holds almost surely for $D\ge K$). Hence, for any function $\psi$,
+\begin{equation}
+  \int\!\D U\,e^{-\frac\lambda2\|U\|_F^2}\,\psi(u)
+  = \Big(\frac{2\pi}\lambda\Big)^{\!ND/2}\int\prod_{i=1}^N\dd u_i\,\Nor\big(u_i;0,\OmX/\lambda\big)\,\psi(u),
+  \label{eq:U-reduction}
+\end{equation}
+with $\dd u_i$ Lebesgue measure on $\R^K$. The $D-K$ components of each row of
+$U$ orthogonal to the columns of $W_X$ never meet the data and keep their
+prior law.
+
+\begin{remark}[Section~1: singular $\Phi^{(0)}$]\label{rem:singular-0}
+In Section~1's variables the neuron is described by $h_i\in\R^P$ with prior
+covariance $\Phi^{(0)\mu,\nu}_{i,j} = \delta_{i,j}(XX^\T)^{\mu\nu}/(\lambda D)
+= \delta_{i,j}(Z\OmX Z^\T)^{\mu\nu}/\lambda$, of rank $K$. The second line of
+\texttt{eq:single-site}, with $\det(2\pi\Phi)^{-1/2}$ and $\Phi^{-1}$, does not
+exist at $\sigma=0$ (and already fails for any data with $P>m$); the first
+line, with $\hat h$, is well defined and is the measure \eqref{eq:U-reduction}
+written on the $K$-dimensional range of $Z$. Section~1's input noise would
+regularise this, but the code has none, so we work with $u$.
+\end{remark}
+
+\subsection{The data in latent coordinates}
+
+By \eqref{eq:data} and \eqref{eq:moments},
+$\sum_\alpha y_\alpha y_\alpha^\T = YY^\T = ZW_Y^\T W_YZ^\T = D\,Z\OmY Z^\T$, so for
+any $P\times P$ matrix $H$,
+$\sum_\alpha y_\alpha^\T Hy_\alpha = D\Tr[\OmY Z^\T HZ]$. Combining
+\eqref{eq:readout} and \eqref{eq:U-reduction},
+\begin{equation}
+  \Zp = \Big(\frac{2\pi}\lambda\Big)^{\!ND}\!\int\prod_i\dd u_i\,\Nor\big(u_i;0,\tfrac{\OmX}\lambda\big)
+  \exp\Big\{-\frac D2\log\det\Big(I_P+\frac\kappa\lambda\Phi\Big)
+   - \frac{ND}2\Tr\Big[\OmY Z^\T\Big(\frac\Phi\lambda+\frac1\kappa I\Big)^{\!-1}\!Z\Big]\Big\},
+  \label{eq:Z-u}
+\end{equation}
+with $\Phi^{\mu\nu} = \frac1N\sum_i\phi(z^\mu\!\cdot u_i)\phi(z^\nu\!\cdot u_i)$.
+No approximation has been made.
+
+\section{Order parameter, factorisation over sites, action}
+\label{sec:action}
+
+As in Section~1 we multiply by unity,
+\begin{equation}
+  1\propto\int\!\D\Phi\,\D\hat\Phi\,\exp\Big(-\frac{iN}2\sum_{\mu,\nu}\hat\Phi^{\mu\nu}
+  \Big[\Phi^{\mu\nu}-\frac1N\sum_i\phi(z^\mu\!\cdot u_i)\phi(z^\nu\!\cdot u_i)\Big]\Big),
+\end{equation}
+over symmetric $P\times P$ matrices. The exponent of \eqref{eq:Z-u} then depends
+on $u$ only through $\sum_i\frac i2\phi(Zu_i)^\T\hat\Phi\,\phi(Zu_i)$, where
+$\phi(Zu)\in\R^P$ has components $\phi(z^\mu\!\cdot u)$, and the prior is a
+product over $i$. So the integral over $u$ is the $N$-th power of one integral
+over $\R^K$. Rotating the contour, $\hat\Phi\to-i\hat\Phi$, once and explicitly
+as in \texttt{setup\_conjugate\_rotation.tex} (the saddle lies on the imaginary
+axis; every $\hat\Phi$ below is the rotated, real one),
+\begin{align}
+  \Zp &\propto\int\!\D\Phi\,\D\hat\Phi\,\exp\big(-N\Sact[\Phi,\hat\Phi]\big),\nonumber\\
+  \Sact &= \underbrace{\frac D2\Tr\Big[\OmY Z^\T\Big(\frac\Phi\lambda+\frac1\kappa I\Big)^{\!-1}\!Z\Big]}_{\Sact_{\rm data}}
+   + \underbrace{\frac D{2N}\log\det\Big(I_P+\frac\kappa\lambda\Phi\Big)}_{\Sact_{\rm det}}
+   + \underbrace{\frac12\Tr\big[\hat\Phi\Phi\big]-\log\W[\hat\Phi]}_{\Sact_{\rm site}},
+  \label{eq:action}\\
+  \W[\hat\Phi] &= \int\!\dd u\;\Nor\big(u;0,\OmX/\lambda\big)\,
+   \exp\Big\{\frac12\sum_{\mu,\nu}\phi(z^\mu\!\cdot u)\,\hat\Phi^{\mu\nu}\,\phi(z^\nu\!\cdot u)\Big\}.
+  \label{eq:single-site}
+\end{align}
+$\Sact_{\rm data}$ is Section~1's $\frac12y(\Phi^{(L)}+\kappa^{-1}I)^{-1}y$ and
+$\Sact_{\rm site}$ its $\frac12\hat\Phi\cdot\Phi-\frac1N\log\W$ with the layer
+integral equal to $\W^N$; $\Sact_{\rm det}$ is new (Remark~\ref{rem:det}).
+
+\begin{remark}[Why the sites factorise here]\label{rem:factorise}
+\texttt{setup\_site\_factorisation.tex} shows that in the spatial theory the
+layer integral is not a product over neurons, because the neurons are coupled
+through $[\Phi^{(0)}]^{-1}_{i,j}$ and through the tilt
+$B_{i,j} = \hat\Phi_{\alpha,\alpha'}\Kone_{\alpha,i,\alpha',j}$, and it names the one
+exception: $\Phi^{-1}_{i,j}\propto\delta_{i,j}$ and $B_{i,j}\propto\delta_{i,j}$.
+The iid prior $\Kone_{i,a,j,b} = \delta_{i,j}\delta_{a,b}/\lambda$ is that exception:
+$\Phi^{(0)}_{i,j}\propto\delta_{i,j}$ (Remark~\ref{rem:singular-0}) and
+$B^{\mu\nu}_{i,j} = \delta_{i,j}\hat\Phi^{\mu\nu}$. So here
+$\mathcal F = -\frac1N\log\W_{\rm layer} = -\log\W$ exactly, a ``single site''
+is one neuron, and $\langle\cdot\rangle$ below is an average over one neuron's
+$u\in\R^K$, not over a layer.
+\end{remark}
+
+\begin{remark}[One kernel, not $n^2$]\label{rem:one-kernel}
+Section~1 constrains $\Phi^{(L)\mu,\nu}_{\alpha,\alpha'}$ for every pair of
+outputs. With the iid prior this is
+$\delta_{\alpha,\alpha'}\Phi^{\mu\nu}/\lambda$: the $D^2$ constraints are $D$
+copies of one, plus $D(D-1)$ constraints that fix a kernel to zero. We
+constrain $\Phi^{\mu\nu}$ once. The map to Section~1 is
+$\hat\Phi^{\mu\nu} = \lambda^{-1}\sum_\alpha\hat\Phi^{(L)\mu,\nu}_{\alpha,\alpha}$.
+\end{remark}
+
+\paragraph{Intensive variables.}
+An entry of $\Phi$ is $\bigO(1)$ when $u = \bigO(1)$, so the $P\times P$ matrix
+$\Phi$ has eigenvalues of order $P$ (for $\phi = \mathrm{id}$, $K$ of them, the
+rest zero). Define
+\begin{equation}
+  T\equiv\frac\Phi P,\qquad \boxed{\;\tau\equiv\frac{\lambda}{\kappa P} = \frac{\lambda D}{\beta}\;}
+  \qquad\Longrightarrow\qquad \Big(\frac\Phi\lambda+\frac1\kappa I\Big)^{\!-1} = \frac\lambda P\,(T+\tau I)^{-1}.
+  \label{eq:tau}
+\end{equation}
+$T$ has $\bigO(1)$ eigenvalues and $\Tr T = \frac1P\Tr\Phi = \bigO(1)$; as
+$P\to\infty$ it is the integral operator with kernel
+$\Phi(z,z') = \langle\phi(z\!\cdot\!u)\phi(z'\!\cdot\!u)\rangle$ on functions of
+the latent, $\frac1P\sum_\mu\to\E_z$. The likelihood enters only through the
+dimensionless ridge $\tau$. The total exponent $N\Sact$ is
+\begin{equation}
+  N\Sact = \underbrace{\frac{\lambda ND}2\Tr\Big[\OmY\,\frac1PZ^\T(T+\tau I)^{-1}Z\Big]}_{E_{\rm data}}
+  + \underbrace{\frac D2\Tr\log\Big(I+\frac T\tau\Big)}_{E_{\rm det}}
+  + \underbrace{N\Big(\frac12\Tr[\hat\Phi\Phi]-\log\W[\hat\Phi]\Big)}_{E_{\rm site}} .
+  \label{eq:exponent}
+\end{equation}
+
+\section{Saddle-point equations and the single-site problem}
+\label{sec:saddle}
+
+\paragraph{Forward equation.} $\partial\Sact/\partial\hat\Phi^{\mu\nu} = 0$ with
+\eqref{eq:single-site}:
+\begin{equation}
+  \boxed{\;\Phi^{\mu\nu} = \big\langle\phi(z^\mu\!\cdot u)\,\phi(z^\nu\!\cdot u)\big\rangle,\;}
+  \label{eq:forward}
+\end{equation}
+$\langle\cdot\rangle$ being the average over the single-site density
+\eqref{eq:site-density} below. This is the kernel definition \eqref{eq:Phi} with
+the neuron average replaced by its expectation, and is Section~1's forward
+equation for $\Kone = \delta\delta/\lambda$ (up to the factor $1/\lambda$ of
+Remark~\ref{rem:singular-L}).
+
+\paragraph{Backward equation.} Write
+$\Lam\equiv(\Phi/\lambda+\kappa^{-1}I)^{-1}$ (not Section~1's $M$, which is the
+prior precision). Using, for a constant symmetric $H$,
+$\partial_\Phi\Tr[H(\Phi/\lambda+\kappa^{-1}I)^{-1}] = -\lambda^{-1}\Lam H\Lam$ and
+$\partial_\Phi\log\det(I+\kappa\Phi/\lambda) = (\kappa/\lambda)(I+\kappa\Phi/\lambda)^{-1} = \Lam/\lambda$
+(treating $\Phi$ as symmetric, the same convention on both sides),
+$0 = \partial\Sact/\partial\Phi = -\frac D{2\lambda}\Lam Z\OmY Z^\T\Lam + \frac D{2N\lambda}\Lam + \frac12\hat\Phi$,
+so
+\begin{equation}
+  \boxed{\;\hat\Phi = \frac1\lambda\Big[\Lam\,YY^\T\Lam - \frac DN\,\Lam\Big],\qquad
+  \Lam = \Big(\frac\Phi\lambda+\frac1\kappa I\Big)^{\!-1} = \frac\lambda P(T+\tau I)^{-1}.\;}
+  \label{eq:backward}
+\end{equation}
+The first term is Section~1's
+$\hat\Phi^{(L)} = (\Phi^{(L)}+\kappa^{-1}I)^{-1}\,\mathbb Y\,(\Phi^{(L)}+\kappa^{-1}I)^{-1}$
+summed over the outputs (Remark~\ref{rem:one-kernel}). The second, from
+$\Sact_{\rm det}$, is negative definite and of relative order $n/N$; it is the
+readout analogue of the $-\Phi^{-1}$ that \texttt{setup\_backward\_pass.tex}
+restores in the hidden layers. With $L=1$ there is no hidden-layer backward
+equation.
+
+\paragraph{Single-site problem.} With \eqref{eq:backward} in
+\eqref{eq:single-site}, and $\phi(Zu)^\T\Lam Z = \lambda\,r(u)^\T$,
+\begin{align}
+  p(u) &= \frac1{\W}\,\Nor\big(u;0,\OmX/\lambda\big)\,e^{v(u)},\qquad u\in\R^K,\nonumber\\
+  v(u) &\equiv\frac12\phi(Zu)^\T\hat\Phi\,\phi(Zu)
+   = \frac{\lambda D}2\,r(u)^\T\OmY\,r(u) - \frac\gamma2\,\chi(u),
+  \label{eq:site-density}\\
+  r(u) &\equiv\frac1PZ^\T(T+\tau I)^{-1}\phi(Zu)\in\R^K,\qquad
+  \chi(u)\equiv\frac1P\phi(Zu)^\T(T+\tau I)^{-1}\phi(Zu)\ge0 ,\nonumber
+\end{align}
+closed by \eqref{eq:forward}, $T = \frac1P\langle\phi(Zu)\phi(Zu)^\T\rangle$.
+A neuron is one draw of $K$ effective input weights; the first term of $v$
+rewards a response $\phi(Zu)$ whose ridge-regularised projection on the latents
+is large along the target directions $\OmY$, and the second penalises response
+power. The prior $\Nor(0,\OmX/\lambda)$ is the $\sigma\to0$ limit of
+Section~1's $\exp(-\frac12h\Phi^{-1}h)$.
+
+\paragraph{Predictor.} At fixed $\Phi$ the outputs are a Gaussian process
+regression, as in Section~1: for the training inputs, the posterior mean and
+the covariance of each output $\alpha$ are
+\begin{equation}
+  \bar f_\alpha = \frac\Phi\lambda\Lam y_\alpha = T(T+\tau I)^{-1}y_\alpha,\qquad
+  \mathrm{Cov}(f_\alpha) = \frac1N\Big[\frac\Phi\lambda-\frac\Phi\lambda\Lam\frac\Phi\lambda\Big]
+   = \frac{P\tau}{\lambda N}\,T(T+\tau I)^{-1}.
+  \label{eq:predictor}
+\end{equation}
+The network reproduces a target component along an eigenvector of $T$ with
+eigenvalue $t$ shrunk by $t/(t+\tau)$.
+
+\begin{remark}[What controls the saddle point]\label{rem:control}
+$\Phi$ and $\hat\Phi$ have $P^2\propto N^2$ entries against an exponent of
+order $N$, so the usual justification (a fixed number of order parameters) is
+not available. What saves it is \eqref{eq:u}: $\Phi$ is a functional of the
+empirical measure $\rho_N(u) = \frac1N\sum_i\delta(u-u_i)$ on $\R^K$ with $K$
+fixed, and the $u_i$ are iid under the prior, so $\rho_N$ obeys a large-deviation
+principle with speed $N$ and rate $\mathrm{KL}(\rho\,\|\,\Nor(0,\OmX/\lambda))$;
+$\Sact_{\rm site}$ at the solution of \eqref{eq:forward} is that rate, and
+\eqref{eq:forward}--\eqref{eq:site-density} is the stationarity condition of
+$\mathrm{KL}(\rho\|\rho_0)+\Sact_{\rm data}[\rho]+\Sact_{\rm det}[\rho]$ over
+$\rho$. For nonlinear $\phi$ we do not prove this (it needs the data terms to
+be continuous in $\rho$ at order $N$). For $\phi = \mathrm{id}$ the order
+parameter is a $K\times K$ matrix and the statement is exact
+(Section~\ref{sec:linear}).
+\end{remark}
+
+\section{The linear network: an exact \texorpdfstring{$K\times K$}{K x K} theory}
+\label{sec:linear}
+
+For $\phi = \mathrm{id}$ (the preset), $\phi(Zu) = Zu$ and
+\begin{equation}
+  \Phi = ZQZ^\T,\qquad Q\equiv\frac1N\sum_{i=1}^Nu_iu_i^\T\in\R^{K\times K}.
+  \label{eq:Q}
+\end{equation}
+The observables of \texttt{fct.large\_data} are then
+$\frac1P\Tr\Phi = \Tr[Q\SigZ]$ and the nonzero eigenvalues of $\Phi/P$, which
+are those of $\SigZ^{1/2}Q\SigZ^{1/2}$.
+
+\paragraph{Reduction.} With $T = ZQZ^\T/P$,
+$(T+\tau I)Z = Z(Q\SigZ+\tau I)$, so $(T+\tau I)^{-1}Z = Z(Q\SigZ+\tau I)^{-1}$ and
+\begin{equation}
+  \frac1PZ^\T(T+\tau I)^{-1}Z = \SigZ(Q\SigZ+\tau I)^{-1} = \big(Q+\tau\SigZ^{-1}\big)^{-1}\equiv R,
+  \label{eq:R}
+\end{equation}
+while $\det(I_P+ZQZ^\T/(P\tau)) = \det(I_K+Q\SigZ/\tau)$ (Sylvester). The
+exponent of \eqref{eq:Z-u} is therefore a function of $Q$ alone. For $N\ge K$
+the matrix $Q$ of $N$ iid $\Nor(0,\OmX/\lambda)$ vectors has the Wishart density
+$\propto\det(Q)^{(N-K-1)/2}\exp\{-\frac{N\lambda}2\Tr[\OmX^{-1}Q]\}$ on $Q\succ0$,
+so, \emph{exactly at any $N\ge K$, $P$ and $D$},
+\begin{align}
+  p(Q) &\propto\det(Q)^{-(K+1)/2}\,e^{-N\Sact(Q)},\nonumber\\
+  \Sact(Q) &= \underbrace{\frac\lambda2\Tr\big[\OmX^{-1}Q\big]-\frac12\log\det Q}_{\Sact_{\rm site}\,+\,\text{const}}
+   + \underbrace{\frac\gamma2\log\det\Big(I_K+\frac{Q\SigZ}\tau\Big)}_{\Sact_{\rm det}}
+   + \underbrace{\frac{\lambda D}2\Tr\Big[\OmY\big(Q+\tau\SigZ^{-1}\big)^{-1}\Big]}_{\Sact_{\rm data}} .
+  \label{eq:S-Q}
+\end{align}
+The only approximation of the linear theory is Laplace's method for a
+$K(K+1)/2$-dimensional integral with large parameter $N$; the prefactor
+$\det(Q)^{-(K+1)/2}$ shifts the saddle at relative order $1/N$.
+
+\paragraph{Consistency with Sections~\ref{sec:action}--\ref{sec:saddle}.}
+For $\phi = \mathrm{id}$ the tilt is $\frac12u^\T\hat Qu$ with
+$\hat Q\equiv Z^\T\hat\Phi Z$, so
+$\W = \det(I-\OmX\hat Q/\lambda)^{-1/2}$ (for $\lambda\OmX^{-1}\succ\hat Q$) and
+\eqref{eq:forward} reads $Q = (\lambda\OmX^{-1}-\hat Q)^{-1}$. Eliminating
+$\hat Q = \lambda\OmX^{-1}-Q^{-1}$,
+$\frac12\Tr[\hat QQ]-\log\W = \frac\lambda2\Tr[\OmX^{-1}Q]-\frac12\log\det(\lambda\OmX^{-1}Q)-\frac K2$,
+the first bracket of \eqref{eq:S-Q}: it is
+$\mathrm{KL}(\Nor(0,Q)\,\|\,\Nor(0,\OmX/\lambda))$, as Remark~\ref{rem:control}
+says.
+
+\paragraph{Saddle-point equation.} With
+$\partial_Q\log\det(I+Q\SigZ/\tau) = R$ and
+$\partial_Q\Tr[\OmY R] = -R\,\OmY R$, $\partial\Sact/\partial Q = 0$ is
+\begin{equation}
+  \boxed{\;Q^{-1} = \lambda\,\OmX^{-1} - \lambda D\,R\,\OmY R + \gamma\,R,\qquad
+  R = \big(Q+\tau\SigZ^{-1}\big)^{-1},\quad\tau = \frac{\lambda D}\beta,\quad\gamma = \frac DN.\;}
+  \label{eq:saddle-Q}
+\end{equation}
+This is \eqref{eq:backward} sandwiched between $Z^\T$ and $Z$:
+$\hat Q = \lambda D\,R\OmY R-\gamma R$, since $Z^\T\Lam Z = \lambda R$.
+
+\paragraph{Predictor.} From \eqref{eq:predictor} and
+$T(T+\tau I)^{-1}Z = ZQ\SigZ(Q\SigZ+\tau I)^{-1} = ZA$,
+\begin{equation}
+  \bar f^\mu = W_YA^\T z^\mu,\qquad A\equiv QR = I-\tau\SigZ^{-1}R,
+  \label{eq:shrink}
+\end{equation}
+so $A$ is the shrinkage of the teacher map ($A = I$ is a perfect fit). The
+expected training error of one posterior sample, in the code's normalisation
+(\texttt{mse}), is
+\begin{equation}
+  \E\,\frac1{PD}\|F_{\rm out}-Y\|_F^2 = \Tr\big[\OmY(I-A)^\T\SigZ(I-A)\big] + \frac\tau{\lambda N}\Tr A ,
+  \label{eq:mse}
+\end{equation}
+the second term being $\frac1{PD}\cdot D\Tr\mathrm{Cov}(f_\alpha)$ with
+$\Tr[T(T+\tau)^{-1}] = \Tr A$.
+
+\section{Scaling of the likelihood and the regime of the simulation}
+\label{sec:scaling}
+
+\subsection{The order of every term}
+
+Take $\Phi$ entrywise $\bigO(1)$ ($u = \bigO(1)$, so $\|T\| = \bigO(1)$), and
+$P,D\propto N$. The three terms of \eqref{eq:exponent}:
+
+\emph{Site term.} $E_{\rm site} = N\times\bigO(1)$: $N$ neurons, each with $K$
+effective weights. This is the only scale against which the data compete. The
+raw prior energy $\frac\lambda2(\|U\|^2+\|V\|^2)$ is about $ND = \bigO(N^2)$ (half
+a unit per weight), but all of it except $E_{\rm site}$ has been integrated
+exactly: the $N(D-K)$ components of $U$ that never meet the data
+(Section~\ref{sec:first-layer}) and the readout (Section~\ref{sec:readout}).
+
+\emph{Data and determinant terms.} For $\tau\gg\|T\|$ expand
+$(T+\tau)^{-1} = \tau^{-1}-\tau^{-2}T+\tau^{-3}T^2-\dots$; with
+$\tau = \lambda D/\beta$ and $\frac1PZ^\T TZ = \frac1{P^2}Z^\T\Phi Z$,
+\begin{align}
+  E_{\rm data} &= \frac{\beta N}2\Tr[\OmY\SigZ]
+   - \frac{\beta^2N}{2\lambda D}\Tr\Big[\OmY\frac{Z^\T\Phi Z}{P^2}\Big]
+   + \bigO\Big(\frac{\beta^3N}{\lambda^2D^2}\Big),\label{eq:data-expansion}\\
+  E_{\rm det} &= \frac\beta{2\lambda}\Tr T + \bigO\Big(\frac{\beta^2}{\lambda^2D}\Big).\label{eq:det-expansion}
+\end{align}
+The first term of \eqref{eq:data-expansion} is $\beta\times\frac N2\times$ the
+\texttt{mse} of the zero predictor: it is the whole likelihood energy at
+leading order and it does not depend on the weights. The dependence on $\Phi$
+starts at second order in $\beta/D$.
+
+\begin{center}
+\begin{tabular}{lcccc}
+\toprule
+ & general & $\beta = \bigO(1)$ (code) & $\beta = b\sqrt D$ & $\beta = \tilde\beta D$ \\
+\midrule
+$\tau = \lambda D/\beta$ & & $\bigO(N)$ & $\bigO(N^{1/2})$ & $\bigO(1)$ \\
+$E_{\rm site}$ & $N\,\Sact_{\rm site}$ & $N$ & $N$ & $N$ \\
+$E_{\rm data}$, $\Phi$-independent & $\frac{\beta N}2\Tr[\OmY\SigZ]$ & $N$ & $N^{3/2}$ & (not separable) \\
+$E_{\rm data}$, $\Phi$-dependent & $\sim\beta^2N/D$ & $1$ & $N$ & $N^2$ \\
+$E_{\rm det}$ & $\sim\beta$ if $\tau\gg1$ & $1$ & $N^{1/2}$ & $N$ \\
+\bottomrule
+\end{tabular}
+\end{center}
+
+The $\Phi$-dependent data term balances the site term at $\beta\propto\sqrt D$.
+At $\beta\propto D$ it exceeds it by a factor $N$. For $\phi = \mathrm{id}$
+the data term of \eqref{eq:S-Q} decreases monotonically in $Q$ and has no
+finite minimiser, so no saddle point with $\Phi = \bigO(1)$ exists there: the
+kernel must grow until the prior energy $\frac{\lambda N}2\Tr[\OmX^{-1}Q]$
+inside $E_{\rm site}$ catches up (Section~\ref{sec:fit}). This last step uses
+$\phi = \mathrm{id}$, or more generally an unbounded, asymptotically linear
+$\phi$, for which $\Phi$ grows when $u$ is scaled up. For a bounded $\phi$ the
+$\bigO(N^2)$ term may have minimisers with $\Phi = \bigO(1)$, and the table
+alone excludes nothing. The rest of this section makes the four columns
+explicit for the linear network, from \eqref{eq:saddle-Q}; where it is stated
+for general $\phi$ it follows from \eqref{eq:site-density}.
+
+\subsection{The code's scaling: \texorpdfstring{$\beta = \bigO(1)$}{beta = O(1)}}
+\label{sec:code}
+
+Here $R = \SigZ/\tau+\bigO(\tau^{-2}) = \beta\SigZ/(\lambda D)+\bigO(N^{-2})$, so
+$\lambda D\,R\OmY R = \frac{\beta^2}{\lambda D}\SigZ\OmY\SigZ$ and
+$\gamma R = \frac\beta{\lambda N}\SigZ$ are both $\bigO(1/N)$, and
+\eqref{eq:saddle-Q} gives, with $(H-\epsilon)^{-1} = H^{-1}+H^{-1}\epsilon H^{-1}+\dots$ for $H = \lambda\OmX^{-1}$,
+\begin{equation}
+  Q = \frac{\OmX}\lambda + \frac1{\lambda^3}\OmX\Big[\frac{\beta^2}D\SigZ\OmY\SigZ-\frac\beta N\SigZ\Big]\OmX+\bigO(N^{-2}).
+  \label{eq:code-Q}
+\end{equation}
+\emph{The saddle point is the prior}, $\Phi = Z\OmX Z^\T/\lambda = XX^\T/(\lambda D)$
+(the known answer of \texttt{tests/\allowbreak test\_large\_\allowbreak data\_\allowbreak phi\_\allowbreak prior.py}), with a
+data-driven correction of relative order $1/N$. The Laplace corrections are of
+the same order, but the shift of the \emph{mean} is exactly \eqref{eq:code-Q} at
+this order: under the prior $\E Q = \OmX/\lambda$ exactly, and first-order
+perturbation theory in the $\bigO(1)$ exponent $\Tr[JQ]$,
+$J = \frac{\beta^2N}{2\lambda D}\SigZ\OmY\SigZ-\frac\beta{2\lambda}\SigZ$, with the
+Wishart covariance $\mathrm{Cov}(Q,\Tr[JQ]) = \frac2{N\lambda^2}\OmX J\,\OmX$,
+reproduces it. For general $\phi$ the same expansion in \eqref{eq:site-density}
+gives $r(u) = g(u)/\tau$, $g(u)\equiv\frac1PZ^\T\phi(Zu)$, and a tilt
+\begin{equation}
+  v(u) = \frac{\beta^2}{2\lambda D}\,g(u)^\T\OmY\,g(u) - \frac{\beta}{2\lambda N}\cdot\frac1P\|\phi(Zu)\|^2 + \bigO(N^{-2}) = \bigO(1/N),
+  \label{eq:code-tilt}
+\end{equation}
+so $\Phi(z,z') = \E_{u\sim\Nor(0,\OmX/\lambda)}[\phi(z\!\cdot\!u)\phi(z'\!\cdot\!u)]+\bigO(1/N)$.
+
+The outputs: $A = QR\simeq\beta\,\OmX\SigZ/(\lambda^2D) = \bigO(1/N)$. The
+posterior mean is the zero function up to $\bigO(1/N)$, and by \eqref{eq:mse}
+a sample has
+\begin{equation}
+  \texttt{mse}\simeq\Tr[\OmY\SigZ] + \frac{1}{\lambda^2N}\Tr[\OmX\SigZ] - \bigO(\beta/D),
+\end{equation}
+the error of the zero predictor plus the prior's output noise. The per-output
+training mean has error $\Tr[\OmY\,\mathrm{Cov}(z)]$, which is smaller because
+the latents are not centred. With $\Omega = I/K$ and the preset's widths,
+$\Tr[\OmY\SigZ] = 0.183$ against $0.046$ for the training mean: the samples
+must fit worse than a constant. This agrees with the PM's local run of the
+preset at $N = 64$ (figure~007 of \texttt{notebooks/large\_data.ipynb}, as
+reported to us; we have not rerun it): posterior samples have
+$\texttt{mse}\approx0.15$, the zero predictor $\approx0.16$ and the per-output
+training mean $\approx0.05$. The limit values $0.183$ and $0.046$ are not what
+a finite teacher realises, so the comparison uses the realised teacher of the
+preset (\texttt{fct.tasks.linear\_teacher}, float32, data seed~0): the zero
+predictor and the training mean measured on its $Y$, and a posterior sample
+from \eqref{eq:saddle-Q} and \eqref{eq:mse} with its $\SigZ$, $\OmX$, $\OmY$,
+all computed by \texttt{latex/notes/scripts/large\_data\_realised\_teacher.py}:
+\begin{center}
+\begin{tabular}{rccccc}
+\toprule
+$N$ & 64 & 128 & 256 & 512 & 1024 \\
+\midrule
+posterior sample & $0.158$ & $0.201$ & $0.176$ & $0.183$ & $0.181$ \\
+zero predictor & $0.163$ & $0.203$ & $0.177$ & $0.183$ & $0.182$ \\
+training mean & $0.045$ & $0.052$ & $0.045$ & $0.047$ & $0.044$ \\
+\bottomrule
+\end{tabular}
+\end{center}
+Only the $N = 64$ column has been compared with the run; the others are
+predictions, and they assume the run's data seed is~0. From the script
+(Section~\ref{sec:numerics}; $\beta = 10$, $\lambda = 1$), the saddle point of
+\eqref{eq:saddle-Q} at the preset's five widths:
+\begin{center}
+\begin{tabular}{rcccc}
+\toprule
+$N$ & $\lambda_{\max}(Q)/\lambda_{\max}(Q_{\rm prior})-1$ & largest eigenvalue of $A$ & \texttt{mse} \eqref{eq:mse} & $\beta_c = b_c\sqrt D$ \eqref{eq:bc} \\
+\midrule
+64 & $+1.4\%$ & $0.025$ & $0.178$ & $50$ \\
+128 & $+0.71\%$ & $0.012$ & $0.181$ & $71$ \\
+256 & $+0.36\%$ & $0.0062$ & $0.182$ & $100$ \\
+512 & $+0.18\%$ & $0.0031$ & $0.183$ & $142$ \\
+1024 & $+0.09\%$ & $0.0016$ & $0.183$ & $201$ \\
+\bottomrule
+\end{tabular}
+\end{center}
+These are for $\Omega = I/K$, $\SigZ = \E zz^\T$. The realised $\OmX$, $\OmY$
+and $\SigZ$ scatter about these limits at $\bigO(D^{-1/2})$
+(Section~\ref{sec:model}), and $b_c$ of \eqref{eq:bc} with them. Over $40$ data
+seeds of the preset's float32 teacher (the same script), the standard deviation
+of the realised $b_c$, relative to its limit $6.28$, and its range are:
+\begin{center}
+\begin{tabular}{rccccc}
+\toprule
+$N$ & 64 & 128 & 256 & 512 & 1024 \\
+\midrule
+sd of $b_c$ / $6.28$ & $15.6\%$ & $10.9\%$ & $6.6\%$ & $4.8\%$ & $3.9\%$ \\
+range of $b_c$ & $5.23$--$8.94$ & $5.32$--$8.02$ & $5.27$--$7.13$ & $5.64$--$7.04$ & $5.88$--$6.86$ \\
+\bottomrule
+\end{tabular}
+\end{center}
+The scatter falls as $D^{-1/2}$ (a factor $4.0$ from $N = 64$ to $1024$), so it
+matters most at the small widths; a comparison with a run should use that
+run's realised matrices \eqref{eq:moments}. In the limit,
+$\frac1P\Tr\Phi\to\Tr[\OmX\SigZ]/\lambda = 0.183$ and
+$\lambda_{\max}(\Phi)/P\to0.159$.
+
+\subsection{The marginal scaling: \texorpdfstring{$\beta = b\sqrt D$}{beta = b sqrt(D)}}
+\label{sec:marginal}
+
+Now $\tau = (\lambda/b)\sqrt D$. While $Q = \bigO(1)$,
+$R = \SigZ/\tau+\bigO(1/D)$, so
+$\lambda D\,R\OmY R = (b^2/\lambda)\SigZ\OmY\SigZ+\bigO(D^{-1/2})$ and
+$\gamma R = \bigO(D^{-1/2})$. Equation \eqref{eq:saddle-Q} becomes
+\begin{equation}
+  \boxed{\;Q^{-1} = \lambda\,\OmX^{-1}-\frac{b^2}\lambda\,\SigZ\OmY\SigZ + \bigO(N^{-1/2}),\qquad b = \frac\beta{\sqrt D}.\;}
+  \label{eq:marginal-Q}
+\end{equation}
+\emph{This is the scaling at which the data move $\Phi$ away from the prior at
+$\bigO(1)$ with $\Phi = \bigO(1)$}: every term kept is $\bigO(N)$ in the
+exponent, the determinant is dropped at $\bigO(N^{1/2})$ and the third-order
+term of \eqref{eq:data-expansion} at $\bigO(N^{1/2})$. The kernel is enhanced
+along the target directions. For general $\phi$ the tilt is explicit and does
+not depend on $\Phi$,
+\begin{equation}
+  p(u)\propto\Nor\big(u;0,\OmX/\lambda\big)\exp\Big\{\frac{b^2}{2\lambda}\,g(u)^\T\OmY\,g(u)\Big\},\qquad
+  g(u) = \frac1P\sum_\mu z^\mu\phi(z^\mu\!\cdot u)\to\E_z\big[z\,\phi(z\!\cdot\!u)\big],
+  \label{eq:marginal-site}
+\end{equation}
+so there is no self-consistency to solve: the neurons are independent draws
+from a fixed density that favours responses correlated with the latents along
+$\OmY$. ($\hat\Phi = \frac{b^2}{\lambda P^2D}YY^\T$: the second-order term of
+\eqref{eq:data-expansion} is linear in $\Phi$.)
+
+Two limits of this regime matter.
+
+\emph{The outputs still do not fit.} $A = QR\simeq(b/\lambda)Q\SigZ/\sqrt D\to0$:
+the predictor is shrunk by $\bigO(N^{-1/2})$ and the \texttt{mse} falls below
+that of the zero predictor only by a relative $\bigO(N^{-1/2})$. The kernel
+moves because $D$ outputs each gain a little: the collective gain is
+$\bigO(N)$.
+
+\emph{It ends at a threshold.} \eqref{eq:marginal-Q} has a positive-definite
+solution if and only if
+\begin{equation}
+  b<b_c,\qquad b_c^2 = \frac{\lambda^2}{\lambda_{\max}\big(\OmX^{1/2}\SigZ\OmY\SigZ\OmX^{1/2}\big)}
+  \;\xrightarrow{\;\Omega = I/K\;}\;b_c = \frac{\lambda K}{s_1},
+  \label{eq:bc}
+\end{equation}
+$s_1\ge\dots\ge s_K$ the eigenvalues of $\SigZ$. As $b\to b_c^-$ the kernel
+diverges along the top direction, $Q\propto(1-b^2/b_c^2)^{-1}$. For the preset's
+teacher $s = (0.478,0.055,0.017)$ (the top direction is essentially the mean of
+the latents) and $b_c = 6.28\lambda$: $\beta_c = 50$ at $N = 64$ and $201$ at
+$N = 1024$. The simulation's $\beta = 10$ is below $\beta_c$ at every width,
+and by \eqref{eq:marginal-Q} the top eigenvalue of $Q$ exceeds its prior value
+by $(\beta/\beta_c)^2/(1-(\beta/\beta_c)^2)$, of order $\beta^2/D$: the first
+term of \eqref{eq:code-Q}. (At fixed $\beta$ the determinant term of
+\eqref{eq:code-Q}, a relative $-\beta s_1/(\lambda^2KN)$, is of the same order;
+the table of Section~\ref{sec:code} includes both, $+4.1\%-2.5\%$ at $N=64$.) 
+
+For general $\phi$ the same question is whether \eqref{eq:marginal-site} is
+normalisable, and the answer depends on the growth of $\phi$ through
+$g(u) = \E_z[z\,\phi(z\!\cdot\!u)]$. If $\phi$ is asymptotically linear
+($\phi(h)/h$ tends to constants, not both zero, as $h\to\pm\infty$: the
+identity, ReLU), $|g(u)|$ grows linearly, the tilt is asymptotically quadratic
+and competes with the Gaussian prior: there is a finite $b_c$. If $\phi$ grows
+sublinearly (in particular if it is bounded), the tilt is $o(|u|^2)$ and
+\eqref{eq:marginal-site} is normalisable at every $b$. If $\phi$ grows
+superlinearly the tilt beats the prior at every $b>0$, and there is no
+$\bigO(1)$ solution in this scaling.
+
+\subsection{Beyond the threshold, and \texorpdfstring{$\beta\propto N$}{beta proportional to N}: the network fits and the kernel grows}
+\label{sec:fit}
+
+\paragraph{$\beta = b\sqrt D$, $b>b_c$.} Let $Q = \sqrt D\,\Xi$ and
+$\tau = \sqrt D\,\tilde\tau$, $\tilde\tau = \lambda/b$. In \eqref{eq:S-Q},
+\begin{equation}
+  N\Sact = N\sqrt D\,\frac\lambda2\Big\{\Tr\big[\OmX^{-1}\Xi\big]+\Tr\big[\OmY(\Xi+\tilde\tau\SigZ^{-1})^{-1}\big]\Big\}
+   + \bigO(N\log D) + \bigO(D),
+  \label{eq:S-condensed}
+\end{equation}
+the corrections being $-\frac N2\log\det Q$ and the determinant term. The
+bracket is convex on $\Xi\succeq0$, so its minimiser is unique; the entropy has
+dropped out at leading order. Its gradient at $\Xi = 0$ is
+$\OmX^{-1}-\tilde\tau^{-2}\SigZ\OmY\SigZ$, which is positive semi-definite
+exactly when $b\le b_c$ of \eqref{eq:bc}: below the threshold $\Xi = 0$ and
+$Q = \bigO(1)$ is given by \eqref{eq:marginal-Q}; above it $\Xi\ne0$. Where
+$\Xi\succ0$, stationarity is $\tilde R\,\OmY\tilde R = \OmX^{-1}$ with
+$\tilde R = (\Xi+\tilde\tau\SigZ^{-1})^{-1}$, whose solution is
+\begin{equation}
+  \Xi = \Om-\tilde\tau\,\SigZ^{-1},\qquad
+  \Om\equiv\OmX\gm\OmY = \OmX^{1/2}\big(\OmX^{-1/2}\OmY\OmX^{-1/2}\big)^{1/2}\OmX^{1/2},
+  \label{eq:condensed}
+\end{equation}
+the matrix geometric mean (the positive solution of $\Om\,\OmX^{-1}\Om = \OmY$;
+$\Om = I/K$ when $\OmX = \OmY = I/K$),
+valid when $\Om\succ\tilde\tau\SigZ^{-1}$. In between, the directions condense one
+at a time (the conditions are $\Xi\succeq0$,
+$\Gamma\equiv\OmX^{-1}-\tilde R\OmY\tilde R\succeq0$, $\Gamma\Xi = 0$). For
+$\Omega = I/K$ everything is diagonal in the eigenbasis of $\SigZ$:
+\begin{equation}
+  \frac{Q}{\sqrt D}\to\sum_k\Big(\frac1K-\frac\lambda{b\,s_k}\Big)_{\!+}e_ke_k^\T,\qquad
+  A\to\sum_k\Big(1-\frac{b_k}b\Big)_{\!+}e_ke_k^\T,\qquad b_k\equiv\frac{\lambda K}{s_k},
+  \label{eq:thresholds}
+\end{equation}
+so latent direction $k$ is learnt, with residual fraction $b_k/b$, once
+$\beta>b_k\sqrt D$. For the preset's teacher $b_k = (6.3,\,55,\,173)\lambda$.
+
+\paragraph{$\beta = \tilde\beta D$.} Now $\tau = \lambda/\tilde\beta = \bigO(1)$.
+In \eqref{eq:saddle-Q}, $Q^{-1}$ and $\gamma R$ are $\bigO(D^{-1/2})$, so
+$D\,R\OmY R = \OmX^{-1}$ at leading order, i.e.\ $R = D^{-1/2}\Om^{-1}$. At the
+next order $Q^{-1} = R\,(1+\bigO(D^{-1/2}))$, so the right-hand side is
+$\lambda\OmX^{-1}+(\gamma-1)R$; writing $R^{-1} = \sqrt D\,\Om-\Delta$ and using
+$\Om^{-1}\OmY\Om^{-1} = \OmX^{-1}$, the $\bigO(D^{-1/2})$ terms give
+$\lambda(\OmX^{-1}\Delta\,\Om^{-1}+\Om^{-1}\Delta\,\OmX^{-1}) = (\gamma-1)\Om^{-1}$, solved by
+$\Delta = (\gamma-1)\OmX/(2\lambda)$. Hence
+\begin{equation}
+  \boxed{\;\begin{aligned}
+  Q &= \sqrt D\;\OmX\gm\OmY-\tau\SigZ^{-1}-\frac{\gamma-1}{2\lambda}\OmX+\bigO(D^{-1/2}),\\
+  \Phi &\simeq\sqrt D\,Z\,(\OmX\gm\OmY)\,Z^\T,\qquad A = I-\bigO(D^{-1/2}).
+  \end{aligned}\;}
+  \label{eq:interp}
+\end{equation}
+(The last $\bigO(1)$ term vanishes for the preset, $\gamma = 1$.) The network
+interpolates, and \emph{the kernel grows like $\sqrt D\propto\sqrt N$}; it is
+$\Phi/\sqrt D$ that is $\bigO(1)$. At leading order $Q$ depends on neither
+$\tilde\beta$ nor $\lambda$, and the entropy is irrelevant: the posterior
+concentrates on the minimum-norm interpolant. Indeed, fitting $Y$ exactly
+needs $\frac1NV^\T u = W_Y$, the cheapest readout for given $u$ has
+$\|V\|_F^2 = ND\Tr[Q^{-1}\OmY]$, and $\|U\|_F^2\ge N\Tr[\OmX^{-1}Q]$, so the
+prior energy of an interpolant is at least
+\begin{equation}
+  \frac{\lambda N}2\Big\{\Tr\big[\OmX^{-1}Q\big]+D\Tr\big[Q^{-1}\OmY\big]\Big\},
+  \label{eq:balance}
+\end{equation}
+minimised at $Q\,\OmX^{-1}Q = D\,\OmY$: the two layers balance. Only the
+data-coupled parts of the weights change scale: the $K$-dimensional projection
+$u_i$ of each row of $U$ grows as $D^{1/4}$, and the interpolating component of
+the readout, $V = Nu(u^\T u)^{-1}W_Y^\T$, has entries of order $D^{-1/4}$. The
+other $D-K$ components of each row of $U$, and the components of each column
+of $V$ orthogonal to the $K$ columns of $u$, keep their $\bigO(1)$ prior scale,
+so the raw weight norms stay dominated by the prior. The
+cost of fitting is therefore $\bigO(N\sqrt D) = \bigO(N^{3/2})$, not the
+$\bigO(ND)$ it would be at fixed $\Phi$; this is why the threshold sits at
+$\beta\sim\sqrt D$ (likelihood gain $\bigO(\beta N)$ against $\bigO(N\sqrt D)$)
+and not at $\beta\sim D$.
+
+For nonlinear $\phi$ we have not solved this regime. If $\phi$ is unbounded
+and asymptotically linear the same balance is expected, since $\Phi$ can grow
+by scaling $u$. If $\phi$ is bounded, $\Phi$ cannot grow: the $\bigO(N^2)$
+data term must then be minimised over $\rho(u)$ at $\Phi = \bigO(1)$, with the
+entropy selecting among its minimisers. Whether those minimisers fit the data
+at $\bigO(1)$, which would give an $\bigO(1)$ kernel and an $\bigO(1)$ fit
+together at $\beta\propto N$, is open; nothing in this note excludes it.
+
+\subsection{A sum over samples instead of a mean}
+\label{sec:sum}
+
+Replacing the mean over the $P$ samples by a sum multiplies the data term of
+\eqref{eq:loss} by $P$. Because the code divides the prior by $\beta$
+(\texttt{prior\_coefficient}), so that the prior of \eqref{eq:posterior} does
+not depend on $\beta$, this is \emph{the same posterior} as $\beta\to\beta P$:
+$\tau = \lambda/(\alb\beta) = \bigO(1)$, the regime of \eqref{eq:interp}. A sum
+over outputs instead (mean over samples) is $\beta\to\beta D$,
+$\tau = \lambda/\beta$. So ``$\beta\propto N$'' and ``sum, not mean'' are one
+option, not two; they differ by the constant $\alb$ and, in the sampler, by a
+rescaling of time (the drift $\nabla\mathcal L$ is $P$ times larger at the same
+$\beta\mathcal L$, so the step must be $P$ times smaller).
+
+\subsection{What gives an \texorpdfstring{$\bigO(1)$}{O(1)} kernel and an \texorpdfstring{$\bigO(1)$}{O(1)} fit: the readout scale}
+\label{sec:readout-scale}
+
+The growth of $\Phi$ comes from \eqref{eq:balance}: $D$ outputs with
+$\bigO(1)$ targets, read out with $1/N$, cost $D$ times more readout norm than
+one. Let the readout be $f = \frac cN V^\T\phi$. Then $F\to cF$ in
+Section~\ref{sec:readout}, i.e.\ $\Phi\to c^2\Phi$ in the data and determinant
+terms only, and \eqref{eq:S-Q} becomes
+\begin{equation}
+  \Sact^{(c)}(Q) = \frac\lambda2\Tr\big[\OmX^{-1}Q\big]-\frac12\log\det Q
+   + \frac\gamma2\log\det\Big(I+\frac{c^2Q\SigZ}\tau\Big)
+   + \frac{\lambda D}{2c^2}\Tr\Big[\OmY\Big(Q+\frac\tau{c^2}\SigZ^{-1}\Big)^{-1}\Big].
+\end{equation}
+With $c^2 = D$ and the code's loss and $\beta = \bigO(1)$, the ridge is
+$\tau/c^2 = \lambda/\beta$ and
+\begin{equation}
+  \boxed{\;\Sact^{(\sqrt D)}(Q) = \frac\lambda2\Tr\big[\OmX^{-1}Q\big]-\frac12\log\det Q
+   + \frac\gamma2\log\det\Big(I+\frac\beta\lambda Q\SigZ\Big)
+   + \frac\lambda2\Tr\Big[\OmY\Big(Q+\frac\lambda\beta\SigZ^{-1}\Big)^{-1}\Big],\;}
+  \label{eq:S-c}
+\end{equation}
+in which nothing depends on $N$: every term of $N\Sact$ is $\bigO(N)$,
+$Q = \bigO(1)$ solves
+$Q^{-1} = \lambda\OmX^{-1}-\lambda R\,\OmY R+\gamma R$, $R = (Q+\frac\lambda\beta\SigZ^{-1})^{-1}$,
+and the fit $A = QR$ is partial and tuned by $\beta$. The determinant term is
+now of the same order as the others (Remark~\ref{rem:det}). The same posterior
+over the hidden layer is obtained without touching the forward pass by giving
+the readout the prior variance $D/\lambda$, or by training on targets
+$y/\sqrt D$ with a sum over outputs (the outputs are then $1/\sqrt D$ times
+those of the rescaled readout). For the preset's teacher at $\beta = 10$,
+$\lambda = 1$, $\gamma = 1$, the script finds shrinkages $(0.57,0.14,0.05)$
+and eigenvalues of $Q$ at $0.82$--$0.95$ of the prior's.
+
+\subsection{Why no rescaling of the likelihood gives both, for \texorpdfstring{$\phi = \mathrm{id}$}{phi = id}}
+\label{sec:nogo}
+
+Any rescaling of the likelihood (a power of $N$ in $\beta$, sums in place of
+means) changes only $\tau$. Take $\OmX$, $\OmY$ and $\SigZ$ commuting for
+clarity, so that $Q$ has eigenvalues $q_k$ along the eigenvectors of $\SigZ$
+and, by \eqref{eq:shrink}, the fit of latent direction $k$ is
+\begin{equation}
+  A_k = \frac{q_k}{q_k+\tau/s_k}.
+  \label{eq:fit-k}
+\end{equation}
+An $\bigO(1)$ fit, $A_k$ bounded away from zero, needs $\tau\lesssim s_kq_k$.
+With an $\bigO(1)$ kernel, $q_k = \bigO(1)$, this forces $\tau = \bigO(1)$,
+i.e.\ $\beta\gtrsim D$; but at $\tau = \bigO(1)$ the saddle point is
+\eqref{eq:interp}, $q_k\propto\sqrt D$. So the two requirements contradict each
+other at every $\tau$. Explicitly, for $\beta\propto D^\theta$
+($\tau\propto D^{1-\theta}$):
+\begin{itemize}
+  \item $\theta<\frac12$: $\tau\gg\sqrt D$. By the expansion of
+    Section~\ref{sec:code}, $Q = \OmX/\lambda+\bigO(D^{2\theta-1}+D^{\theta-1})$
+    (the data and determinant terms of \eqref{eq:code-Q}; the second dominates
+    for $\theta<0$) and $A = \bigO(D^{\theta-1})\to0$. Kernel $\bigO(1)$, at its
+    prior value; no fit.
+  \item $\theta = \frac12$: Section~\ref{sec:marginal} for $b<b_c$ (kernel
+    $\bigO(1)$ and shifted, $A = \bigO(D^{-1/2})$) and \eqref{eq:thresholds} for
+    $b>b_k$ ($A_k = 1-b_k/b$ and $q_k\propto\sqrt D$).
+  \item $\frac12<\theta<1$: $\tau = \sqrt D\,\tilde\tau$ with
+    $\tilde\tau = \lambda D^{1/2-\theta}\to0$. \eqref{eq:S-condensed} holds as
+    written (its corrections are $\bigO(N\log D)$ and $\bigO(D\log D)$ against
+    $N\sqrt D$), and \eqref{eq:condensed} gives $\Xi = \Om-\tilde\tau\SigZ^{-1}\to\Om$:
+    $Q\simeq\sqrt D\,\Om$ and $A = I-\bigO(D^{1/2-\theta})\to I$.
+  \item $\theta\ge1$: \eqref{eq:interp} (for $\theta>1$, with $\tau\to0$).
+\end{itemize}
+In every case a direction is either not fitted ($A_k\to0$) or has
+$q_k\propto\sqrt D$. This is an argument, not a theorem: the bullets take
+commuting $\OmX$, $\OmY$, $\SigZ$ and a power law for $\beta$, and leave out
+$b = b_k$ exactly, where the kernel is at the crossover between the two scales.
+It uses \eqref{eq:fit-k} and the monotone data term of \eqref{eq:S-Q}, so it is
+a statement about $\phi = \mathrm{id}$ (and, we expect, asymptotically linear
+$\phi$); it does not cover bounded $\phi$ (Section~\ref{sec:fit}).
+
+\subsection{Verdict}
+\label{sec:verdict}
+
+\begin{enumerate}
+  \item \textbf{The simulation.} With the loss \eqref{eq:loss} and
+    $\beta = \bigO(1)$ the saddle point is the prior. The data's share
+    vanishes like $1/N$, as the PM's diagnosis says. The counting behind it is
+    different, though: the likelihood energy is $\bigO(\beta N)$ but at that
+    order it is a constant; its $\Phi$-dependent part is
+    $\bigO(\beta^2N/D) = \bigO(1)$; and it competes with the $\bigO(N)$ entropy
+    of the $NK$ effective weights, not with the $\bigO(N^2)$ raw prior energy.
+    (Any $\phi$.)
+  \item \textbf{Where the data move $\Phi$ at $\bigO(1)$.} At
+    $\beta = b\sqrt D\propto\sqrt N$ (\eqref{eq:marginal-site} for any $\phi$;
+    \eqref{eq:marginal-Q} and $b<b_c$ of \eqref{eq:bc} for $\phi = \mathrm{id}$),
+    not at $\beta\propto N$. There $\Phi = \bigO(1)$, but the outputs do not
+    fit the data.
+  \item \textbf{$\beta\propto N$, or a sum over samples} (the same posterior;
+    $\phi = \mathrm{id}$): the samples solve the task (residual
+    $\bigO(N^{-1/2})$ in amplitude, \texttt{mse} $\bigO(1/N)$), and
+    $\Phi\propto\sqrt N$, \eqref{eq:interp}.
+  \item \textbf{Both at once} ($\Phi = \bigO(1)$ and an $\bigO(1)$ fit): for
+    $\phi = \mathrm{id}$, the preset, it is not reachable by rescaling the
+    likelihood (Section~\ref{sec:nogo}). It needs the readout scale
+    $\sqrt D/N$ (or its equivalents), with the loss and $\beta$ as they are:
+    \eqref{eq:S-c}. For a bounded $\phi$ this is open: $\beta\propto N$ might
+    give both, and we have not derived that regime.
+\end{enumerate}
+For the linear network of the preset the PI's two options are therefore one,
+and it answers ``do the samples solve the task'' while making the answer to
+``is $\Phi$ $\bigO(1)$'' no, with a definite prediction,
+$\Phi/\sqrt D\to Z(\OmX\gm\OmY)Z^\T$. If the experiment is meant to show an
+$\bigO(1)$ kernel shaped by the data in a linear network that solves the task,
+the change the mathematics points to is item~4.
+
+\section{Numerical checks}
+\label{sec:numerics}
+
+\texttt{latex/notes/scripts/check\_large\_data\_saddle\_point.py} (numpy and
+scipy, CPU, about ten seconds) asserts each of the following; the numbers are
+its output.
+\begin{enumerate}
+  \item \eqref{eq:readout} against the Gaussian integral done in weight space,
+    with $P=9>N=5$, $D=4$: agreement to $10^{-12}$.
+  \item The reduction \eqref{eq:R}: the $P\times P$ exponent of \eqref{eq:Z-u}
+    against the $K\times K$ exponent of \eqref{eq:S-Q} for a random $U$,
+    $K=3$: agreement to $10^{-14}$; and \eqref{eq:S-Q}, transcribed term by
+    term, against the site term minus that exponent over $N$.
+  \item The density \eqref{eq:S-Q}, Jacobian included, against the weight
+    posterior: $\langle Q\rangle$ from $2\times10^5$ prior draws of the full
+    $U$ reweighted by \eqref{eq:Z-u}, against quadrature of \eqref{eq:S-Q}, at
+    $N=6$, $D=5$, $P=9$, $\beta=12$. For $K=1$: $0.3360\pm0.0004$ against
+    $0.3362$ (prior mean $0.366$). For $K=2$, the entries
+    $(Q_{11},Q_{12},Q_{22})$: $(0.1958,0.2490,0.5797)\pm(0.0004,0.0006,0.0012)$
+    against $(0.1952,0.2483,0.5794)$ (prior mean $(0.140,0.147,0.392)$), at
+    most $1.4$ standard errors apart; the quadrature returns the prior mean to
+    $10^{-6}$ at $\beta\to0$.
+  \item \eqref{eq:mse} against $10^5$ readouts $V$ drawn from their exact
+    conditional posterior at fixed $U$ ($K=3$, $P=11$, $N=6$, $D=7$,
+    $\beta=60$): $0.19573\pm0.00005$ against $0.19580$ (the posterior mean
+    alone gives $0.19220$).
+  \item The regimes for $K=1$, by quadrature of the exact density up to
+    $N = 10^6$, at $\gamma = D/N = 0.5$, $1$ and $2$:
+    $N(\langle q\rangle-q_{\rm prior})\to0.38507$, $0.09012$, $-0.05735$ as
+    \eqref{eq:code-Q} predicts (reached to five digits);
+    $\langle q\rangle\to0.6010$ of \eqref{eq:marginal-Q} at $b = 0.6\,b_c$
+    ($0.6002$ at $N = 10^6$, prior $0.385$), with shrinkage below $10^{-3}$;
+    $\langle q\rangle/\sqrt D\to0.3795$ and shrinkage $\to0.6$ of
+    \eqref{eq:thresholds} at $b = 2.5\,b_c$ ($0.3794$--$0.3798$, $0.6000$--$0.6002$);
+    and at $\beta = 2D$ the $\bigO(1)$ remainder
+    $\langle q\rangle-\sqrt D\,\Om+\tau/s\to-(\gamma-1)\omega_x/(2\lambda) = 0.0962$,
+    $0$, $-0.1923$ of \eqref{eq:interp} ($0.0966$, $0.0003$, $-0.1920$), with
+    $1-A\le0.003$. The convergence in the last three is as $N^{-1/2}$, as the
+    dropped terms say.
+  \item \eqref{eq:saddle-Q} for $K=3$ with the preset's teacher: every
+    minimiser of \eqref{eq:S-Q} used below satisfies it to $10^{-6}$. At
+    $N = D = 10^6$ it reproduces \eqref{eq:marginal-Q} and \eqref{eq:condensed}
+    to $0.2\%$; at $b = 20$, between $b_1$ and $b_2$, only the top direction
+    condenses, with top eigenvalue of $Q/\sqrt D$ $0.2288$ and top shrinkage
+    $0.6862$ against $0.2287$ and $0.6861$ from \eqref{eq:thresholds}, the other
+    eigenvalues of $Q$ staying $\bigO(1)$; and \eqref{eq:interp} with its
+    $\bigO(1)$ terms holds to $0.014$ at $\gamma = 1$ and $0.010$ at
+    $\gamma = 2$ (those terms are up to $26$ in size). In the code's scaling
+    the shift of $\lambda_{\max}(Q)$ agrees with \eqref{eq:code-Q} to within
+    a relative $8/N$ at the five widths (measured: $4.9/N$). It also gives the tables of
+    Sections~\ref{sec:code} and~\ref{sec:readout-scale}, and checks that
+    \eqref{eq:S-c} does not depend on $N$.
+\end{enumerate}
+A second script, \texttt{latex/notes/scripts/large\_data\_realised\_teacher.py}
+(it needs torch and \texttt{fct}; a few seconds), draws the preset's teacher
+with \texttt{fct.tasks.linear\_teacher} and prints the two realised-teacher
+tables of Section~\ref{sec:code}; it asserts that the scatter of $b_c$ falls
+by a factor between $2.5$ and $6.5$ from $N = 64$ to $1024$.
+None of this compares with an SGLD run; the predictions of
+Section~\ref{sec:code} are the ones a run of the preset can test.
+
+\section{Points of Section~1 flagged, and assumptions}
+\label{sec:flags}
+
+Section~1 is not edited. For this case:
+\begin{itemize}
+  \item $[\Phi^{(L)}]^{-1}$ is used although $\Phi^{(L)}$ is singular for
+    $P>N$; the result stands (Remark~\ref{rem:singular-L}).
+  \item $\det(I+\kappa\Phi^{(L)})^{-1/2}$ is dropped; with $n\propto N$ outputs
+    it must be kept, and it adds $-\frac nN\Lam/\lambda$ to the readout conjugate
+    (Remark~\ref{rem:det}, \eqref{eq:backward}).
+  \item The $h$-form of \texttt{eq:single-site} needs $\Phi^{(0)}$ invertible;
+    it is singular for $P>m$ and here has rank $K$ (Remark~\ref{rem:singular-0}).
+  \item ``As $N\to\infty$'' presumes $P$ and $n$ fixed. With $P\to\infty$ the
+    normalisation $\kappa = \beta/(Pn)$ is right in $P$ (eigenvalues of $\Phi$
+    and $\kappa^{-1}$ both grow like $P$); it is the mean over the $n = D$
+    outputs that sends the ridge $\tau = \lambda n/\beta$ to infinity.
+  \item The count of order parameters ($P^2$ here) against the exponent is
+    not addressed by Section~1's argument (Remark~\ref{rem:control}).
+  \item $\beta$ and $\alpha$ each carry two meanings in Section~1, and $K$ a
+    third here (Section~\ref{sec:model}).
+\end{itemize}
+Assumptions we are unsure of or did not prove:
+\begin{itemize}
+  \item The saddle point for nonlinear $\phi$ rests on the large-deviation
+    argument of Remark~\ref{rem:control}, not on a proof. Everything in
+    Sections~\ref{sec:linear} and \ref{sec:code}--\ref{sec:readout-scale} that
+    is stated for $Q$ is for $\phi = \mathrm{id}$; for nonlinear $\phi$ only
+    \eqref{eq:code-tilt} and \eqref{eq:marginal-site} are derived, and the
+    fitting regime is not. In particular the statement that no likelihood
+    rescaling gives an $\bigO(1)$ kernel and an $\bigO(1)$ fit together is
+    argued for $\phi = \mathrm{id}$ only (for commuting $\OmX$, $\OmY$, $\SigZ$,
+    power-law $\beta$ and $b\neq b_k$; Section~\ref{sec:nogo}), and is open
+    for bounded $\phi$.
+  \item The numbers use $\OmX = \OmY = I/K$ and $\SigZ = \E zz^\T$. The
+    realised matrices scatter about these at $\bigO(D^{-1/2})$: the standard
+    deviation of the realised $b_c$ is $16\%$ of its limit at $N = 64$ and
+    $4\%$ at $N = 1024$ (Section~\ref{sec:code}). \eqref{eq:bc} should be
+    evaluated with the realised matrices when comparing with a run.
+  \item The run cited in Section~\ref{sec:code} was reported to us, not
+    reproduced, and only at $N = 64$; the realised predictions there assume
+    its data seed is~0.
+  \item The chains are assumed to sample \eqref{eq:posterior}; the rounding
+    of $P$ and $D$ is ignored.
+  \item Near $b = b_c$ the kernel is neither $\bigO(1)$ nor $\bigO(\sqrt D)$
+    (a scalar estimate gives $Q\sim D^{1/4}$ at $b = b_c$); the crossover is
+    not worked out.
+  \item Section~\ref{sec:readout-scale} is the substitution $F\to cF$ in an
+    exact formula; no code implements it, and whether the PI wants the
+    parametrisation changed is not for this note to decide.
+\end{itemize}
+
+\end{document}
