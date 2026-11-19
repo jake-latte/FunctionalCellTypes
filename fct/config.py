@@ -138,6 +138,7 @@ class DataConfig(StrictModel):
 
 Phi = Literal["relu", "tanh", "sigmoid", "id"]
 InitLaw = Literal["standard", "prior"]
+Readout = Literal["N", "sqrt_D_over_N"]
 Optimizer = Literal["adam", "sgld"]
 MonitorKind = Literal["mir", "spectrum"]
 
@@ -158,6 +159,11 @@ class NetConfig(StrictModel):
     # from the same standard-normal draw (`fct.train.make_net_from_config`). Hashed only as
     # "prior", so every earlier cache keeps its hash; the whitened parametrisation requires it.
     init: InitLaw = "standard"
+    # Scale of the linear readout, Z = c V^T phi(h^L) / N: "N" has c = 1, "sqrt_D_over_N" has
+    # c = sqrt(D_out) (`fct.model.readout_gain`), which keeps both the fit and the kernel O(1)
+    # in the large-data limit (latex/notes/large_data_saddle_point.tex, Section 6). Hashed only
+    # when it is not "N", so every earlier cache keeps its hash.
+    readout: Readout = "N"
 
 
 class TrainConfig(StrictModel):
@@ -547,6 +553,7 @@ class AnalysisConfig(StrictModel):
 HASH_OMITTED_AT_DEFAULT: dict[str, Any] = {
     "net.B": NetConfig().B,
     "net.init": NetConfig().init,
+    "net.readout": NetConfig().readout,
     "data.teacher": DataConfig().teacher,
     "spatial.lambda_max": SpatialConfig().lambda_max,
     "spatial.parametrisation": SpatialConfig().parametrisation,
