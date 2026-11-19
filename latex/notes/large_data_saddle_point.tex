@@ -65,8 +65,10 @@ $\beta\propto N$: then $Q^{-1} = \lambda\OmX^{-1} - (b^2/\lambda)\SigZ\OmY\SigZ$
 but the outputs are still shrunk by $\bigO(N^{-1/2})$, and the solution exists
 only for $b<b_c$.
 (iii)~For $b>b_c$, and for $\beta\propto N$ or a sum over samples (which are
-the same posterior), the linear network fits the data and its kernel grows,
-$\Phi\simeq\sqrt D\,Z(\OmX\gm\OmY)Z^\T$: $\Phi$ is not $\bigO(1)$.
+the same posterior), the linear network fits the data and its kernel grows
+like $\sqrt D$: $\Phi\simeq\sqrt D\,Z\big(\OmX\gm\OmY-(\lambda/b)\SigZ^{-1}\big)_+Z^\T$
+at $\beta = b\sqrt D$ (positive part, for commuting matrices), which becomes
+$\sqrt D\,Z(\OmX\gm\OmY)Z^\T$ for $\beta\gg\sqrt D$. $\Phi$ is not $\bigO(1)$.
 For $\phi = \mathrm{id}$ no rescaling of the likelihood alone gives both an
 $\bigO(1)$ fit and an $\bigO(1)$ kernel: a fit needs $\tau\lesssim\|Q\|$, and
 $\tau = \bigO(1)$ is where $Q\propto\sqrt D$. Both together need the readout
@@ -111,8 +113,8 @@ does not enter at $L=1$. The preset has $\phi = \mathrm{id}$; we keep $\phi$
 general until Section~\ref{sec:linear}.
 
 \paragraph{Data} (\texttt{fct/tasks.py}, \texttt{linear\_teacher}).
-$Z\in\R^{P\times K}$ has independent entries, $z^\mu_k$ uniform on $[0,a_k]$
-(the preset: $K=3$, $a = (1,0.7,0.4)$); $W_X,W_Y\in\R^{D\times K}$ have iid
+$Z\in\R^{P\times K}$ has independent entries, $z^\mu_k$ uniform on $[0,\ell_k]$
+(the preset: $K=3$, $\ell = (1,0.7,0.4)$); $W_X,W_Y\in\R^{D\times K}$ have iid
 $\Nor(0,1/K)$ entries; and
 \begin{equation}
   X = ZW_X^\T,\qquad Y = ZW_Y^\T,\qquad\text{i.e.}\quad x^\mu = W_Xz^\mu,\quad y^\mu = W_Yz^\mu .
@@ -127,8 +129,8 @@ matrices carry everything the theory needs from the data:
   \label{eq:moments}
 \end{equation}
 As $P,D\to\infty$, $\SigZ\to\E[zz^\T]$, with entries
-$a_ka_l/4 + \delta_{kl}a_k^2/12$ (the \emph{uncentred} second moment: the
-latents have mean $a_k/2$), and $\OmX,\OmY\to I_K/K$, with fluctuations
+$\ell_k\ell_{k'}/4 + \delta_{kk'}\ell_k^2/12$ (the \emph{uncentred} second moment: the
+latents have mean $\ell_k/2$), and $\OmX,\OmY\to I_K/K$, with fluctuations
 $\bigO(P^{-1/2})$ and $\bigO(D^{-1/2})$. All formulae below hold for the
 realised matrices \eqref{eq:moments}; the limits are used only for numbers.
 Entries of $x$, $y$ are $\bigO(1)$:
@@ -592,18 +594,34 @@ training mean has error $\Tr[\OmY\,\mathrm{Cov}(z)]$, which is smaller because
 the latents are not centred. With $\Omega = I/K$ and the preset's widths,
 $\Tr[\OmY\SigZ] = 0.183$ against $0.046$ for the training mean: the samples
 must fit worse than a constant. This agrees with the PM's local run of the
-preset at $N = 64, 128, 256$ (figure~007 of \texttt{notebooks/large\_data.ipynb},
-as reported to us; we have not rerun it): posterior samples have
-$\texttt{mse}\approx0.15$, the per-output training mean $\approx0.05$ and the
-zero predictor $\approx0.16$. With the realised teacher of data seed~0 at
-$N = 64$ (float32, as in the preset), \eqref{eq:saddle-Q} and \eqref{eq:mse}
-give $0.158$, $0.045$ and $0.163$. From the script
+preset at $N = 64$ (figure~007 of \texttt{notebooks/large\_data.ipynb}, as
+reported to us; we have not rerun it): posterior samples have
+$\texttt{mse}\approx0.15$, the zero predictor $\approx0.16$ and the per-output
+training mean $\approx0.05$. The limit values $0.183$ and $0.046$ are not what
+a finite teacher realises, so the comparison uses the realised teacher of the
+preset (\texttt{fct.tasks.linear\_teacher}, float32, data seed~0): the zero
+predictor and the training mean measured on its $Y$, and a posterior sample
+from \eqref{eq:saddle-Q} and \eqref{eq:mse} with its $\SigZ$, $\OmX$, $\OmY$,
+all computed by \texttt{latex/notes/scripts/large\_data\_realised\_teacher.py}:
+\begin{center}
+\begin{tabular}{rccccc}
+\toprule
+$N$ & 64 & 128 & 256 & 512 & 1024 \\
+\midrule
+posterior sample & $0.158$ & $0.201$ & $0.176$ & $0.183$ & $0.181$ \\
+zero predictor & $0.163$ & $0.203$ & $0.177$ & $0.183$ & $0.182$ \\
+training mean & $0.045$ & $0.052$ & $0.045$ & $0.047$ & $0.044$ \\
+\bottomrule
+\end{tabular}
+\end{center}
+Only the $N = 64$ column has been compared with the run; the others are
+predictions, and they assume the run's data seed is~0. From the script
 (Section~\ref{sec:numerics}; $\beta = 10$, $\lambda = 1$), the saddle point of
 \eqref{eq:saddle-Q} at the preset's five widths:
 \begin{center}
 \begin{tabular}{rcccc}
 \toprule
-$N$ & $\lambda_{\max}(Q)/\lambda_{\max}(Q_{\rm prior})-1$ & largest eigenvalue of $A$ & \texttt{mse} \eqref{eq:mse} & $\beta_c = b_1\sqrt D$ \\
+$N$ & $\lambda_{\max}(Q)/\lambda_{\max}(Q_{\rm prior})-1$ & largest eigenvalue of $A$ & \texttt{mse} \eqref{eq:mse} & $\beta_c = b_c\sqrt D$ \eqref{eq:bc} \\
 \midrule
 64 & $+1.4\%$ & $0.025$ & $0.178$ & $50$ \\
 128 & $+0.71\%$ & $0.012$ & $0.181$ & $71$ \\
@@ -614,12 +632,23 @@ $N$ & $\lambda_{\max}(Q)/\lambda_{\max}(Q_{\rm prior})-1$ & largest eigenvalue o
 \end{tabular}
 \end{center}
 These are for $\Omega = I/K$, $\SigZ = \E zz^\T$. The realised $\OmX$, $\OmY$
-and $\SigZ$ scatter about these limits, and the quantities above scatter with
-them at \emph{every} preset width, not only the smallest: over a few data seeds
-the realised $b_c$ of \eqref{eq:bc} ranges over about $5.2$--$7.9$ (limit
-$6.28$), including $5.57$ in one realisation at $N = 1024$, and the realised
-$\Tr[\OmY\SigZ]$ over $0.13$--$0.22$ at $N\le256$. A comparison with a run must
-use the realised matrices \eqref{eq:moments} of that run. In the limit,
+and $\SigZ$ scatter about these limits at $\bigO(D^{-1/2})$
+(Section~\ref{sec:model}), and $b_c$ of \eqref{eq:bc} with them. Over $40$ data
+seeds of the preset's float32 teacher (the same script), the standard deviation
+of the realised $b_c$, relative to its limit $6.28$, and its range are:
+\begin{center}
+\begin{tabular}{rccccc}
+\toprule
+$N$ & 64 & 128 & 256 & 512 & 1024 \\
+\midrule
+sd of $b_c$ / $6.28$ & $15.6\%$ & $10.9\%$ & $6.6\%$ & $4.8\%$ & $3.9\%$ \\
+range of $b_c$ & $5.23$--$8.94$ & $5.32$--$8.02$ & $5.27$--$7.13$ & $5.64$--$7.04$ & $5.88$--$6.86$ \\
+\bottomrule
+\end{tabular}
+\end{center}
+The scatter falls as $D^{-1/2}$ (a factor $4.0$ from $N = 64$ to $1024$), so it
+matters most at the small widths; a comparison with a run should use that
+run's realised matrices \eqref{eq:moments}. In the limit,
 $\frac1P\Tr\Phi\to\Tr[\OmX\SigZ]/\lambda = 0.183$ and
 $\lambda_{\max}(\Phi)/P\to0.159$.
 
@@ -728,10 +757,10 @@ $\beta>b_k\sqrt D$. For the preset's teacher $b_k = (6.3,\,55,\,173)\lambda$.
 In \eqref{eq:saddle-Q}, $Q^{-1}$ and $\gamma R$ are $\bigO(D^{-1/2})$, so
 $D\,R\OmY R = \OmX^{-1}$ at leading order, i.e.\ $R = D^{-1/2}\Om^{-1}$. At the
 next order $Q^{-1} = R\,(1+\bigO(D^{-1/2}))$, so the right-hand side is
-$\lambda\OmX^{-1}+(\gamma-1)R$; writing $R^{-1} = \sqrt D\,\Om-E$ and using
+$\lambda\OmX^{-1}+(\gamma-1)R$; writing $R^{-1} = \sqrt D\,\Om-\Delta$ and using
 $\Om^{-1}\OmY\Om^{-1} = \OmX^{-1}$, the $\bigO(D^{-1/2})$ terms give
-$\lambda(\OmX^{-1}E\,\Om^{-1}+\Om^{-1}E\,\OmX^{-1}) = (\gamma-1)\Om^{-1}$, solved by
-$E = (\gamma-1)\OmX/(2\lambda)$. Hence
+$\lambda(\OmX^{-1}\Delta\,\Om^{-1}+\Om^{-1}\Delta\,\OmX^{-1}) = (\gamma-1)\Om^{-1}$, solved by
+$\Delta = (\gamma-1)\OmX/(2\lambda)$. Hence
 \begin{equation}
   \boxed{\;\begin{aligned}
   Q &= \sqrt D\;\OmX\gm\OmY-\tau\SigZ^{-1}-\frac{\gamma-1}{2\lambda}\OmX+\bigO(D^{-1/2}),\\
@@ -794,14 +823,14 @@ one. Let the readout be $f = \frac cN V^\T\phi$. Then $F\to cF$ in
 Section~\ref{sec:readout}, i.e.\ $\Phi\to c^2\Phi$ in the data and determinant
 terms only, and \eqref{eq:S-Q} becomes
 \begin{equation}
-  \Sact_c(Q) = \frac\lambda2\Tr\big[\OmX^{-1}Q\big]-\frac12\log\det Q
+  \Sact^{(c)}(Q) = \frac\lambda2\Tr\big[\OmX^{-1}Q\big]-\frac12\log\det Q
    + \frac\gamma2\log\det\Big(I+\frac{c^2Q\SigZ}\tau\Big)
    + \frac{\lambda D}{2c^2}\Tr\Big[\OmY\Big(Q+\frac\tau{c^2}\SigZ^{-1}\Big)^{-1}\Big].
 \end{equation}
 With $c^2 = D$ and the code's loss and $\beta = \bigO(1)$, the ridge is
-$\tau_c\equiv\tau/D = \lambda/\beta$ and
+$\tau/c^2 = \lambda/\beta$ and
 \begin{equation}
-  \boxed{\;\Sact_{\sqrt D}(Q) = \frac\lambda2\Tr\big[\OmX^{-1}Q\big]-\frac12\log\det Q
+  \boxed{\;\Sact^{(\sqrt D)}(Q) = \frac\lambda2\Tr\big[\OmX^{-1}Q\big]-\frac12\log\det Q
    + \frac\gamma2\log\det\Big(I+\frac\beta\lambda Q\SigZ\Big)
    + \frac\lambda2\Tr\Big[\OmY\Big(Q+\frac\lambda\beta\SigZ^{-1}\Big)^{-1}\Big],\;}
   \label{eq:S-c}
@@ -833,26 +862,31 @@ An $\bigO(1)$ fit, $A_k$ bounded away from zero, needs $\tau\lesssim s_kq_k$.
 With an $\bigO(1)$ kernel, $q_k = \bigO(1)$, this forces $\tau = \bigO(1)$,
 i.e.\ $\beta\gtrsim D$; but at $\tau = \bigO(1)$ the saddle point is
 \eqref{eq:interp}, $q_k\propto\sqrt D$. So the two requirements contradict each
-other at every $\tau$. Explicitly, for $\beta\propto D^a$ ($\tau\propto D^{1-a}$):
+other at every $\tau$. Explicitly, for $\beta\propto D^\theta$
+($\tau\propto D^{1-\theta}$):
 \begin{itemize}
-  \item $a<\frac12$: $\tau\gg\sqrt D$. By the expansion of
-    Section~\ref{sec:code}, $Q = \OmX/\lambda+\bigO(D^{2a-1})$ and
-    $A = \bigO(D^{a-1})\to0$. Kernel $\bigO(1)$, at its prior value; no fit.
-  \item $a = \frac12$: Section~\ref{sec:marginal} for $b<b_c$ (kernel
+  \item $\theta<\frac12$: $\tau\gg\sqrt D$. By the expansion of
+    Section~\ref{sec:code}, $Q = \OmX/\lambda+\bigO(D^{2\theta-1}+D^{\theta-1})$
+    (the data and determinant terms of \eqref{eq:code-Q}; the second dominates
+    for $\theta<0$) and $A = \bigO(D^{\theta-1})\to0$. Kernel $\bigO(1)$, at its
+    prior value; no fit.
+  \item $\theta = \frac12$: Section~\ref{sec:marginal} for $b<b_c$ (kernel
     $\bigO(1)$ and shifted, $A = \bigO(D^{-1/2})$) and \eqref{eq:thresholds} for
     $b>b_k$ ($A_k = 1-b_k/b$ and $q_k\propto\sqrt D$).
-  \item $\frac12<a<1$: $\tau = \sqrt D\,\tilde\tau$ with
-    $\tilde\tau = \lambda D^{1/2-a}\to0$. \eqref{eq:S-condensed} holds as
+  \item $\frac12<\theta<1$: $\tau = \sqrt D\,\tilde\tau$ with
+    $\tilde\tau = \lambda D^{1/2-\theta}\to0$. \eqref{eq:S-condensed} holds as
     written (its corrections are $\bigO(N\log D)$ and $\bigO(D\log D)$ against
     $N\sqrt D$), and \eqref{eq:condensed} gives $\Xi = \Om-\tilde\tau\SigZ^{-1}\to\Om$:
-    $Q\simeq\sqrt D\,\Om$ and $A = I-\bigO(D^{1/2-a})\to I$.
-  \item $a\ge1$: \eqref{eq:interp} (for $a>1$, with $\tau\to0$).
+    $Q\simeq\sqrt D\,\Om$ and $A = I-\bigO(D^{1/2-\theta})\to I$.
+  \item $\theta\ge1$: \eqref{eq:interp} (for $\theta>1$, with $\tau\to0$).
 \end{itemize}
 In every case a direction is either not fitted ($A_k\to0$) or has
-$q_k\propto\sqrt D$. The argument uses \eqref{eq:fit-k} and the monotone data
-term of \eqref{eq:S-Q}, so it is a statement about $\phi = \mathrm{id}$ (and,
-we expect, asymptotically linear $\phi$); it does not cover bounded $\phi$
-(Section~\ref{sec:fit}).
+$q_k\propto\sqrt D$. This is an argument, not a theorem: the bullets take
+commuting $\OmX$, $\OmY$, $\SigZ$ and a power law for $\beta$, and leave out
+$b = b_k$ exactly, where the kernel is at the crossover between the two scales.
+It uses \eqref{eq:fit-k} and the monotone data term of \eqref{eq:S-Q}, so it is
+a statement about $\phi = \mathrm{id}$ (and, we expect, asymptotically linear
+$\phi$); it does not cover bounded $\phi$ (Section~\ref{sec:fit}).
 
 \subsection{Verdict}
 \label{sec:verdict}
@@ -938,11 +972,16 @@ its output.
     $\bigO(1)$ terms holds to $0.014$ at $\gamma = 1$ and $0.010$ at
     $\gamma = 2$ (those terms are up to $26$ in size). In the code's scaling
     the shift of $\lambda_{\max}(Q)$ agrees with \eqref{eq:code-Q} to within
-    $10/N^2$ at the five widths. It also gives the tables of
+    a relative $8/N$ at the five widths (measured: $4.9/N$). It also gives the tables of
     Sections~\ref{sec:code} and~\ref{sec:readout-scale}, and checks that
     \eqref{eq:S-c} does not depend on $N$.
 \end{enumerate}
-None of these compares with an SGLD run; the predictions of
+A second script, \texttt{latex/notes/scripts/large\_data\_realised\_teacher.py}
+(it needs torch and \texttt{fct}; a few seconds), draws the preset's teacher
+with \texttt{fct.tasks.linear\_teacher} and prints the two realised-teacher
+tables of Section~\ref{sec:code}; it asserts that the scatter of $b_c$ falls
+by a factor between $2.5$ and $6.5$ from $N = 64$ to $1024$.
+None of this compares with an SGLD run; the predictions of
 Section~\ref{sec:code} are the ones a run of the preset can test.
 
 \section{Points of Section~1 flagged, and assumptions}
@@ -975,14 +1014,17 @@ Assumptions we are unsure of or did not prove:
     \eqref{eq:code-tilt} and \eqref{eq:marginal-site} are derived, and the
     fitting regime is not. In particular the statement that no likelihood
     rescaling gives an $\bigO(1)$ kernel and an $\bigO(1)$ fit together is
-    proved for $\phi = \mathrm{id}$ only, and is open for bounded $\phi$.
+    argued for $\phi = \mathrm{id}$ only (for commuting $\OmX$, $\OmY$, $\SigZ$,
+    power-law $\beta$ and $b\neq b_k$; Section~\ref{sec:nogo}), and is open
+    for bounded $\phi$.
   \item The numbers use $\OmX = \OmY = I/K$ and $\SigZ = \E zz^\T$. The
-    realised matrices scatter about these, and $b_c$ with them by roughly
-    $\pm10\%$ at each preset width, $N = 1024$ included
-    (Section~\ref{sec:code}); \eqref{eq:bc} must be evaluated with the realised
-    matrices when comparing with a run.
+    realised matrices scatter about these at $\bigO(D^{-1/2})$: the standard
+    deviation of the realised $b_c$ is $16\%$ of its limit at $N = 64$ and
+    $4\%$ at $N = 1024$ (Section~\ref{sec:code}). \eqref{eq:bc} should be
+    evaluated with the realised matrices when comparing with a run.
   \item The run cited in Section~\ref{sec:code} was reported to us, not
-    reproduced; its data seed and the exact figures are the PM's.
+    reproduced, and only at $N = 64$; the realised predictions there assume
+    its data seed is~0.
   \item The chains are assumed to sample \eqref{eq:posterior}; the rounding
     of $P$ and $D$ is ignored.
   \item Near $b = b_c$ the kernel is neither $\bigO(1)$ nor $\bigO(\sqrt D)$
