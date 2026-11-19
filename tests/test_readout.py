@@ -7,6 +7,7 @@ import pytest
 import torch
 
 from fct.config import Config, NetConfig
+from fct.exp import exp_text, expand, preset, setting_config
 from fct.model import MLP, EnsembleMLP, make_net
 
 P, D_IN, D_OUT, N = 5, 3, 4, 6
@@ -96,3 +97,15 @@ def test_from_weights_takes_the_gain_and_defaults_to_one():
     scaled = MLP.from_weights(U, [], V, 1.0, torch.tanh, readout_gain=2.5)
     x = torch.randn(P, D_IN)
     torch.testing.assert_close(scaled(x)[1], 2.5 * plain(x)[1])
+
+
+@pytest.mark.parametrize("name", ["large_data", "large_data_tiny"])
+def test_the_large_data_presets_set_the_scaled_readout(name):
+    exp = preset(name)
+    assert exp.readout == "sqrt_D_over_N"
+    assert all(setting_config(exp, s).net.readout == "sqrt_D_over_N" for s in expand(exp))
+
+
+def test_an_experiment_states_the_readout_only_when_it_is_not_the_default():
+    assert '"readout"' not in exp_text(preset("tiny"))
+    assert '"readout": "sqrt_D_over_N"' in exp_text(preset("large_data_tiny"))
