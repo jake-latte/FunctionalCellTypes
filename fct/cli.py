@@ -69,6 +69,7 @@ from fct.exp_migrate import MigrationError, migrate_exp
 from fct.exp_migrate_lr import migrate_lr
 from fct.meanfield import (
     InadequateSamplerError,
+    ReadoutUnsupportedError,
     SpatialPriorUnsupportedError,
     UnconvergedSolveError,
     UnhealthySolveError,
@@ -205,6 +206,7 @@ def cmd_train(args: argparse.Namespace) -> int:
 USER_FIXABLE_ERRORS = (
     ExpError,
     InadequateSamplerError,
+    ReadoutUnsupportedError,
     SpatialPriorUnsupportedError,
     UnconvergedSolveError,
     UnhealthySolveError,
