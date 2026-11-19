@@ -58,6 +58,11 @@ output, $N$ hidden units, $h^\mu_i = \sum_d U_{id} x^\mu_d / \sqrt{D}$, hidden a
 $\phi^\mu_i = \phi(h^\mu_i)$ (here $\phi = \mathrm{id}$), and the order parameter
 $\Phi^{\mu\nu} = \frac{1}{N} \sum_i \phi^\mu_i \phi^\nu_i$, a $P \times P$ matrix.
 
+The output is $z^\mu_d = c \sum_i V_{id} \phi^\mu_i / N$ with the readout gain $c$ of
+`net.readout`: $c = \sqrt{D}$ for the preset's `sqrt_D_over_N`, which keeps both the fit and
+$\Phi$ of order one in the large-data limit (`latex/notes/large_data_saddle_point.tex`, Section 6);
+$\Phi$ is built from the hidden layer, so it does not depend on $c$.
+
 **Warnings are never hidden.** An undefined measure is printed with the reason from `fct.mixing`,
 and a short-chain warning marks the observable in red in the figures and is listed under the
 tables. Read them: the within-chain measures warn wherever the chains are short for their own
