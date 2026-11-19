@@ -19,7 +19,9 @@ Every check asserts; the prints are a record of the numbers the note quotes.
    stationarity equation, the regime formulae, partial condensation, the readout scale
    sqrt(D), and the table of the code's scaling.
 
-Run from the git root:  .venv/bin/python latex/notes/scripts/check_large_data_saddle_point.py
+Needs numpy and scipy only. Run from the git root:
+    <venv>/bin/python latex/notes/scripts/check_large_data_saddle_point.py
+with <venv> the repo's environment (.venv of the main checkout; a worktree has none).
 """
 from dataclasses import dataclass
 from typing import Callable
@@ -89,8 +91,8 @@ def exponent_kernel(U, Z, W_X, W_Y, beta, lam):
     H = np.einsum("...id,pd->...pi", U, X) / np.sqrt(D)
     Phi = H @ np.swapaxes(H, -1, -2) / N
     logdet = np.linalg.slogdet(np.eye(P) + kappa * Phi / lam)[1]
-    M = np.linalg.inv(Phi / lam + np.eye(P) / kappa)
-    return -0.5 * D * logdet - 0.5 * N * np.einsum("pa,...pq,qa->...", Y, M, Y)
+    Lam = np.linalg.inv(Phi / lam + np.eye(P) / kappa)
+    return -0.5 * D * logdet - 0.5 * N * np.einsum("pa,...pq,qa->...", Y, Lam, Y)
 
 
 def exponent_latent(Q, Sigma_z, Omega_Y, N, D, beta, lam, c2=1.0):
@@ -306,7 +308,8 @@ class Scalars:
         return self.lam / (self.s * np.sqrt(self.om_x * self.om_y))
 
     @property
-    def G(self):
+    def om_bar(self):
+        """omega_x # omega_y, the note's bar-Omega."""
         return np.sqrt(self.om_x * self.om_y)
 
     def sizes(self, N):
@@ -345,13 +348,13 @@ def regimes(p: Scalars) -> list[Regime]:
                lambda q, N, D, beta, p: q / (q + tau_over_s(D, beta)), lambda p: 0.0, 2e-3),
         Regime("(iii) beta = 2.5 b_c sqrt(D): q / sqrt(D), eq:thresholds",
                lambda D: b_hi * np.sqrt(D), lambda q, N, D, beta, p: q / np.sqrt(D),
-               lambda p: p.G - p.lam / (b_hi * p.s), 1e-3),
+               lambda p: p.om_bar - p.lam / (b_hi * p.s), 1e-3),
         Regime("(iii) the same: output shrinkage A", lambda D: b_hi * np.sqrt(D),
                lambda q, N, D, beta, p: q / (q + tau_over_s(D, beta)),
                lambda p: 1 - p.b_c / b_hi, 1e-3),
         Regime("(iv) beta = 2 D: q - sqrt(D) (omega_x # omega_y) + tau/s, the O(1) term of eq:interp",
                lambda D: bt * D,
-               lambda q, N, D, beta, p: q - np.sqrt(D) * p.G + tau_over_s(D, beta),
+               lambda q, N, D, beta, p: q - np.sqrt(D) * p.om_bar + tau_over_s(D, beta),
                lambda p: -(p.gamma - 1) * p.om_x / (2 * p.lam), 3e-3),
         Regime("(iv) the same: 1 - A", lambda D: bt * D,
                lambda q, N, D, beta, p: 1 - q / (q + tau_over_s(D, beta)), lambda p: 0.0, 3e-3),
@@ -371,7 +374,7 @@ def check_regimes(Ns=(10**2, 10**4, 10**6)):
           "<q> (and from the saddle point) at N = " + ", ".join(f"{N:g}" for N in Ns))
     for gamma in (0.5, 1.0, 2.0):
         p = Scalars(LAM, 0.6, 0.5, 0.8, gamma)
-        print(f"   D/N = {gamma:g}: b_c = {p.b_c:.4f}, omega_x # omega_y = {p.G:.4f}")
+        print(f"   D/N = {gamma:g}: b_c = {p.b_c:.4f}, omega_x # omega_y = {p.om_bar:.4f}")
         for regime in regimes(p):
             values = [regime_values(regime, p, N) for N in Ns]
             limit = regime.limit(p)
@@ -390,7 +393,7 @@ def sym_fun(A, fun):
 
 
 def geometric_mean(A, B):
-    """A # B = A^{1/2} (A^{-1/2} B A^{-1/2})^{1/2} A^{1/2}: the solution G of G A^{-1} G = B."""
+    """A # B = A^{1/2} (A^{-1/2} B A^{-1/2})^{1/2} A^{1/2}: the solution X of X A^{-1} X = B."""
     Ah = sym_fun(A, np.sqrt)
     Ahi = np.linalg.inv(Ah)
     return Ah @ sym_fun(Ahi @ B @ Ahi, np.sqrt) @ Ah
@@ -509,7 +512,9 @@ def check_code_scaling(p: Preset):
     for r in rows:
         print(f"     N={r['N']:>5}: beta_c {r['beta_c']:6.1f}   shift {r['shift']:+.5f}; "
               f"{r['shift_leading']:+.5f}   shrinkage {r['shrinkage']:.4f}   mse {r['mse']:.4f}")
-        assert abs(r["shift"] - r["shift_leading"]) < 10.0 / r["N"]**2    # eq:code-Q, next order
+        # eq:code-Q is first order in 1/N: the neglected term is O(1/N) of the shift itself
+        # (measured: 4.9 / N at every width).
+        assert abs(r["shift"] / r["shift_leading"] - 1) < 8.0 / r["N"]
         assert r["beta_c"] > p.beta and r["shrinkage"] < 0.03
     assert rows[-1]["shift"] < rows[0]["shift"] / 10                     # the shift decays as 1/N
 
@@ -540,7 +545,7 @@ def check_partial_condensation(p: Preset, N=10**6, b=20.0):
     """b_1 < b < b_2: only the top direction of Sigma_z condenses (eq:thresholds)."""
     assert p.b_k[0] < b < p.b_k[1]
     pred_q, pred_A = 1 / p.K - p.lam / (b * p.s[0]), 1 - p.b_k[0] / b
-    w, V = np.linalg.eigh(p.Sigma_z)
+    V = np.linalg.eigh(p.Sigma_z)[1]
     start = p.Q_prior + np.sqrt(N) * pred_q * np.outer(V[:, -1], V[:, -1])
     Q = solve_saddle(N, N, b * np.sqrt(N), *p.data, start)
     eig_q = np.linalg.eigvalsh(Q)[::-1]
@@ -555,16 +560,16 @@ def check_partial_condensation(p: Preset, N=10**6, b=20.0):
 
 def check_interpolation(p: Preset, N=10**6, bt=2.0):
     """beta = bt D: eq:interp with its O(1) terms, at D / N = 1 and 2."""
-    G = geometric_mean(p.Omega_X, p.Omega_Y)
+    Om_bar = geometric_mean(p.Omega_X, p.Omega_Y)
     for gamma in (1.0, 2.0):
         D = int(gamma * N)
-        Q = solve_saddle(N, D, bt * D, *p.data, np.sqrt(D) * G)
+        Q = solve_saddle(N, D, bt * D, *p.data, np.sqrt(D) * Om_bar)
         order_one = (-p.lam / bt * np.linalg.inv(p.Sigma_z)
                      - (gamma - 1) * p.Omega_X / (2 * p.lam))
-        err_leading = np.abs(Q / np.sqrt(D) - G).max() / np.abs(G).max()
-        err = np.abs(Q - np.sqrt(D) * G - order_one).max()
-        print(f"   beta = {bt:g} D, N = {N:g}, D/N = {gamma:g}: max |Q/sqrt(D) - G| / max |G| = "
-              f"{err_leading:.1e}; max |Q - (sqrt(D) G - tau Sigma_z^-1 - (gamma-1) Omega_X / "
+        err_leading = np.abs(Q / np.sqrt(D) - Om_bar).max() / np.abs(Om_bar).max()
+        err = np.abs(Q - np.sqrt(D) * Om_bar - order_one).max()
+        print(f"   beta = {bt:g} D, N = {N:g}, D/N = {gamma:g}: max |Q/sqrt(D) - Om_bar| / max |Om_bar| = "
+              f"{err_leading:.1e}; max |Q - (sqrt(D) Om_bar - tau Sigma_z^-1 - (gamma-1) Omega_X / "
               f"(2 lam))| = {err:.1e} (the O(1) terms are up to {np.abs(order_one).max():.1f})")
         assert err < 0.05          # below the (gamma - 1) Omega_X / (2 lam) = 1/6 term at D/N = 2
 
