@@ -1,7 +1,7 @@
 ---
 type: data-science
 complexity: complex
-status: in review
+status: done
 ---
 
 <!-- status: todo | in progress | in review | done | blocked |
@@ -57,3 +57,8 @@ A fresh reviewer found the library correct; the problems were in the text, the k
 7. Initialisation forgetting: text and figure say only post-burn-in samples are shown and the check is for consistency with 0; a +-2/sqrt(B-1) band about 0 is drawn; more than 10 observables get distinct colours.
 8. QQ text says there is no band and why. The "cells are only library calls" test now walks the AST: every call must be `lv.*`, `lp.*`, `plt.*`, `mpl.*`, `display`, `Markdown`, `len` or `exp_root_from_env`, and arithmetic is allowed only to join text; a test shows `.mean()`, `sum()/len()`, numpy and `a * 2` fail it. Figure titles go through `lp.title_figure`.
 9. Smaller: `phi_by_setting` reuses `_setting`'s range check; the `plot_autocorrelation` docstring says mean of the per-chain tau_int.
+
+## Review record
+- Fresh reviewer (197e30a): no code-path bugs; text contradicted code/run (teacher mean, tau_int equation, warnings at every N, learning presumed, loss form), known-answer test bypassed the pipeline, ESS panel mixed scales, float32 rank tolerance in the commutator, plus smaller items. All fixed in 558ef50; PM checked the diff stat and executed figures.
+- Full suite at 558ef50: 3165 passed.
+- OPEN (PI decision, not this item): in the local run of the full preset the posterior is the prior (data term ~1% of prior energy at beta 10); samples score worse than predicting each output's training mean. The SLURM run waits for the regime decision.
