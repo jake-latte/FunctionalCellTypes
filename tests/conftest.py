@@ -41,3 +41,24 @@ def large_data_tiny_root(tmp_path_factory) -> Path:
     for index in range(len(expand(preset("large_data_tiny")))):
         assert main(["exp", "run", str(root), "--index", str(index)]) == 0
     return root
+
+
+@pytest.fixture(scope="session")
+def large_data_three_widths_root(tmp_path_factory) -> Path:
+    """`large_data_tiny` over three widths (N = 8, 12, 16, so the log-log slopes exist) with
+    1200 epochs and a sample every 20 from epoch 200 (51 per chain): enough samples for the
+    within-chain measures to be defined. Trained once per session; a test that reads it copies
+    it first, since a reader caches into its settings."""
+    from fct.cli import main
+    from fct.exp import ExpConfig, exp_text, preset
+
+    dump = preset("large_data_tiny").model_dump()
+    dump.update(
+        axes={"net.N": [8, 12, 16]}, n_epochs=1200, save_int=1200, sample_start=200, sample_int=20
+    )
+    root = tmp_path_factory.mktemp("large_data_three") / "ld"
+    root.mkdir()
+    (root / "exp.json").write_text(exp_text(ExpConfig.model_validate(dump)))
+    for index in range(3):
+        assert main(["exp", "run", str(root), "--index", str(index)]) == 0
+    return root
