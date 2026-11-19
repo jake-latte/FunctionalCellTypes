@@ -15,7 +15,7 @@ from collections.abc import Iterable, Mapping, Sequence
 import torch
 
 from fct.activations import Activation, get_phi
-from fct.config import NetConfig
+from fct.config import NetConfig, Readout
 
 # (S_rows, S_cols) of every parameter, by parameter name, each in the parameter's stored
 # orientation: W = S_rows xi S_cols.
@@ -90,9 +90,19 @@ def _same_whitening(a: Whitening | None, b: Whitening | None) -> bool:
     return a.equals(b)
 
 
+def readout_gain(readout: Readout, D_out: int) -> float:
+    """The factor c of the readout Z = c V^T phi(h^L) / N: 1 for "N", sqrt(D_out) for
+    "sqrt_D_over_N". ValueError for any other name."""
+    if readout == "N":
+        return 1.0
+    if readout == "sqrt_D_over_N":
+        return math.sqrt(D_out)
+    raise ValueError(f"unknown readout {readout!r}; valid: 'N', 'sqrt_D_over_N'")
+
+
 class MLP(torch.nn.Module):
-    """L-layer network storing pre-activations H, with a 1/N linear readout of the last
-    layer's post-activations, Z = V^T phi(h^L) / N.
+    """L-layer network storing pre-activations H, with a linear readout of the last layer's
+    post-activations, Z = c V^T phi(h^L) / N, whose gain c is `readout_gain` (1 by default).
 
     Parameters are U (N, D_in), J_1..J_{L-1} (N, N) and V (N, D_out), drawn N(0, init_std^2);
     the 1/sqrt(D_in), g/sqrt(N) and 1/N factors live in `forward`. With `whitening` the
@@ -115,6 +125,7 @@ class MLP(torch.nn.Module):
         generator: torch.Generator | None = None,
         whitening: Factors | None = None,
         init_std: float = 1.0,
+        gain: float = 1.0,  # every config path (`make_net`) passes the gain from net.readout
     ):
         """generator: source of the initial weights (must live on `device`); None -> global RNG."""
         super().__init__()
@@ -130,7 +141,7 @@ class MLP(torch.nn.Module):
 
         # Drawn in this order (U, V, then J) so a seed always gives the same weights.
         U, V = init(N, D_in), init(N, D_out)
-        self._set(U, [init(N, N) for _ in range(1, L)], V, g, phi, whitening)
+        self._set(U, [init(N, N) for _ in range(1, L)], V, g, phi, whitening, gain)
 
     def _set(
         self,
@@ -140,9 +151,13 @@ class MLP(torch.nn.Module):
         g: float,
         phi: Activation,
         whitening: Factors | None,
+        gain: float,
     ) -> None:
-        """Hold U (N, D_in), each J (N, N) and V (N, D_out) as parameters, with g and phi, and
-        the whitening factors (checked against the parameters) if any."""
+        """Hold U (N, D_in), each J (N, N) and V (N, D_out) as parameters, with g, phi and the
+        readout gain, and the whitening factors (checked against the parameters) if any."""
+        if not 0 < gain < math.inf:
+            raise ValueError(f"the readout gain must be positive and finite, got {gain}")
+        self.readout_gain = float(gain)
         (self.N, self.D_in), self.D_out = U.shape, V.shape[1]
         self.L, self.g, self.phi = len(J) + 1, g, phi
         self.U = torch.nn.Parameter(U)
@@ -162,6 +177,7 @@ class MLP(torch.nn.Module):
         g: float,
         phi: Activation,
         whitening: Factors | None = None,
+        gain: float = 1.0,  # every config path (`make_net`) passes the gain from net.readout
     ) -> "MLP":
         """An MLP holding the given parameters as they are (no copy, no random draw): U (N, D_in),
         each J (N, N), V (N, D_out), which are xi when `whitening` is given. ValueError for
@@ -172,7 +188,7 @@ class MLP(torch.nn.Module):
             raise ValueError(f"weights of shapes {shapes} do not make an MLP")
         net = cls.__new__(cls)
         torch.nn.Module.__init__(net)
-        net._set(U, list(J), V, g, phi, whitening)
+        net._set(U, list(J), V, g, phi, whitening, gain)
         return net
 
     # Derived from the parameters so they stay correct after net.to(...).
@@ -197,7 +213,9 @@ class MLP(torch.nn.Module):
             h_next = (self.g / math.sqrt(self.N)) * torch.einsum("ij, pj -> pi", J, z_prev)
             H.append(h_next)
 
-        Z = (1 / self.N) * torch.einsum("id, pi -> pd", W["V"], self.phi(H[-1]))  # P, D_out
+        Z = (self.readout_gain / self.N) * torch.einsum(
+            "id, pi -> pd", W["V"], self.phi(H[-1])
+        )  # P, D_out
         return torch.stack(H, dim=1), Z
 
     def weight_l2(self) -> torch.Tensor:
@@ -224,7 +242,7 @@ class EnsembleMLP(torch.nn.Module):
             raise ValueError(f"an ensemble needs at least {least} members, got {len(members)}")
         first = members[0]
         for b, m in enumerate(members[1:], start=1):
-            for name in ("D_in", "D_out", "N", "L", "g", "phi"):
+            for name in ("D_in", "D_out", "N", "L", "g", "phi", "readout_gain"):
                 if getattr(m, name) != getattr(first, name):
                     raise ValueError(
                         f"member {b} has {name}={getattr(m, name)!r}, member 0 "
@@ -239,6 +257,7 @@ class EnsembleMLP(torch.nn.Module):
         self.N, self.g = first.N, first.g
         self.L = first.L
         self.phi = first.phi
+        self.readout_gain = first.readout_gain
 
         def stack(get) -> torch.nn.Parameter:
             return torch.nn.Parameter(torch.stack([get(m).detach() for m in members]))
@@ -277,7 +296,7 @@ class EnsembleMLP(torch.nn.Module):
             J = W[f"J.{layer}"].transpose(1, 2)
             H.append(_scaled_matmul(self.phi(H[-1]), J, self.g / math.sqrt(self.N)))
 
-        Z = _scaled_matmul(self.phi(H[-1]), W["V"], 1 / self.N)
+        Z = _scaled_matmul(self.phi(H[-1]), W["V"], self.readout_gain / self.N)
         return torch.stack(H, dim=2) if self.L > 1 else H[0].unsqueeze(2), Z
 
     def weight_l2(self) -> torch.Tensor:
@@ -293,7 +312,13 @@ class EnsembleMLP(torch.nn.Module):
         with torch.no_grad():
             J = [w[b].clone() for w in self.J]
             return MLP.from_weights(
-                self.U[b].clone(), J, self.V[b].clone(), self.g, self.phi, whitening=factors
+                self.U[b].clone(),
+                J,
+                self.V[b].clone(),
+                self.g,
+                self.phi,
+                whitening=factors,
+                gain=self.readout_gain,
             )
 
 
@@ -344,7 +369,10 @@ def _make_member(
     generator = torch.Generator().manual_seed(member_seed(cfg.seed, b))
     phi = get_phi(cfg.phi)
     cpu = torch.device("cpu")
-    return MLP(D_in, D_out, cfg.N, cfg.L, cfg.g, phi, cpu, dtype, generator, whitening, init_std)
+    gain = readout_gain(cfg.readout, D_out)
+    return MLP(
+        D_in, D_out, cfg.N, cfg.L, cfg.g, phi, cpu, dtype, generator, whitening, init_std, gain
+    )
 
 
 def make_net(

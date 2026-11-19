@@ -25,6 +25,7 @@ from fct.hmc import SingleSiteHMC, project_tilt, relative_fro
 from fct.importance import ImportanceSampler
 from fct.meanfield import (
     HISTORY_KEYS,
+    ReadoutUnsupportedError,
     SpatialPriorUnsupportedError,
     empirical_kernels,
     load_meanfield,
@@ -809,5 +810,14 @@ def test_run_meanfield_refuses_a_spatial_config_before_writing_anything(tmp_path
     cfg = small_config().model_copy(update={"spatial": SpatialConfig()})
     net = make_net(cfg.net, cfg.data.D_in, cfg.data.d, "cpu", torch.float64)
     with pytest.raises(SpatialPriorUnsupportedError, match="no spatial prior"):
+        run_meanfield(cfg, small_dataset(cfg), net, tmp_path, log=silent)
+    assert not (tmp_path / "meanfield").exists()
+
+
+def test_run_meanfield_refuses_a_scaled_readout_before_writing_anything(tmp_path):
+    cfg = small_config()
+    cfg = cfg.model_copy(update={"net": cfg.net.model_copy(update={"readout": "sqrt_D_over_N"})})
+    net = make_net(cfg.net, cfg.data.D_in, cfg.data.d, "cpu", torch.float64)
+    with pytest.raises(ReadoutUnsupportedError, match="net.readout"):
         run_meanfield(cfg, small_dataset(cfg), net, tmp_path, log=silent)
     assert not (tmp_path / "meanfield").exists()

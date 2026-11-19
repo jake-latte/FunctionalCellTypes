@@ -152,8 +152,9 @@ def relaxation_epochs(cfg: Config) -> float:
     """The e-folding time 1 / r of a weight coordinate under the prior, beta / (N lr
     weight_lambda) epochs: the SGLD step is N lr, the prior's stiffness weight_lambda and the
     temperature 1 / beta, so a prior coordinate relaxes at the rate r = N lr weight_lambda /
-    beta per epoch. It is the slowest prior mode. The integrated autocorrelation time of an
-    observable is about 2 / r for one linear in a coordinate and about 1 / r for a quadratic
+    beta per epoch. It is expected to be the slowest mode whatever `net.readout` is: the
+    readout scale stiffens the modes the data constrain, not the ones it leaves to the prior.
+    The integrated autocorrelation time of an observable is about 2 / r for one linear in a coordinate and about 1 / r for a quadratic
     one (kernels, |W|^2). ValueError unless the optimiser is SGLD with weight_lambda > 0,
     where the rate is not defined."""
     tc = cfg.train

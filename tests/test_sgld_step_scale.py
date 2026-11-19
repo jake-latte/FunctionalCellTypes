@@ -258,7 +258,8 @@ def test_an_sgld_hash_records_the_step_rule():
     # The versions folded into this hash today: MODEL_VERSION 2 and, with rate_lambda > 0,
     # LOSS_VERSION 5. Pinned as literals so that a version bump is a visible edit here.
     payload |= {"model_version": 2, "loss_version": 5}
-    del payload["net"]["B"], payload["net"]["init"], payload["data"]["teacher"]
+    del payload["net"]["B"], payload["net"]["init"], payload["net"]["readout"]
+    del payload["data"]["teacher"]
     del payload["train"]["monitor_kind"]
     for field in (
         "sample_start",

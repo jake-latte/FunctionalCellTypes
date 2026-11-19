@@ -122,6 +122,11 @@ class SpatialPriorUnsupportedError(ValueError):
     """The config sets `spatial`, which the solver (iid weight prior only) cannot honour."""
 
 
+class ReadoutUnsupportedError(ValueError):
+    """The config sets `net.readout` to a scale the solver's action (the 1/N readout) does not
+    describe."""
+
+
 class InadequateSamplerError(RuntimeError):
     """Importance sampling from the prior cannot represent the density at an accepted point."""
 
@@ -1511,7 +1516,13 @@ def run_meanfield(
     The constants of the action follow the network (`network_constants`, beta from
     `resolve_beta`) unless `meanfield` sets them.
     `on_outer` is passed to `solve`.
-    Raises SpatialPriorUnsupportedError if cfg.spatial is set (checked before any file access)."""
+    Raises SpatialPriorUnsupportedError if cfg.spatial is set, and ReadoutUnsupportedError if
+    cfg.net.readout is not "N" (both checked before any file access)."""
+    if cfg.net.readout != "N":
+        raise ReadoutUnsupportedError(
+            f"the mean-field solver describes the 1/N readout, but net.readout is "
+            f"{cfg.net.readout!r}; set net.readout to 'N'"
+        )
     if cfg.spatial is not None:
         raise SpatialPriorUnsupportedError(
             "the mean-field solver has no spatial prior; unset `spatial` in the config"

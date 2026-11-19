@@ -62,6 +62,7 @@ from fct.config import (
     Phi,
     PosFloat,
     PosInt,
+    Readout,
     StrictModel,
     Teacher,
     TrainConfig,
@@ -300,6 +301,8 @@ class ExpConfig(StrictModel):
     # and a shared field (`--set init=prior`) because a `spatial.parametrisation` axis value is
     # validated against the experiment's base, which must already start from the prior.
     init: InitLaw = NetConfig().init
+    # The readout scale (`NetConfig.readout`), a shared field like `init`.
+    readout: Readout = NetConfig().readout
     phi: Phi = NetConfig().phi
     weight_lambda: NonNegFloat = TrainConfig().weight_lambda
     rate_lambda: NonNegFloat = TrainConfig().rate_lambda
@@ -651,6 +654,7 @@ EXP_JSON_OMITTED_AT_DEFAULT: dict[str, Any] = {
     "B": NetConfig().B,
     "base_B": None,
     "init": NetConfig().init,
+    "readout": NetConfig().readout,
     "linear_teacher.teacher": LinearTeacherParams.model_fields["teacher"].default,
     "spatial.parametrisation": SpatialConfig().parametrisation,
     "monitor_kind": TrainConfig().monitor_kind,
@@ -792,7 +796,14 @@ def _base_config(exp: ExpConfig, task: str) -> Config:
     return Config(
         data=data_config(exp, task),
         net=NetConfig(
-            N=exp.N, L=exp.L, g=exp.g, phi=exp.phi, B=exp.B, init=exp.init, seed=exp.seeds.net
+            N=exp.N,
+            L=exp.L,
+            g=exp.g,
+            phi=exp.phi,
+            B=exp.B,
+            init=exp.init,
+            readout=exp.readout,
+            seed=exp.seeds.net,
         ),
         train=TrainConfig(
             n_epochs=exp.n_epochs,
