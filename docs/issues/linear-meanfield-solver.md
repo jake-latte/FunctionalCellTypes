@@ -81,3 +81,33 @@ With φ = id the site density is N(0, Σ_l) · exp(-½ hᵀT_l h), so ln Z_l = -
 ## Follow-ups
 - `linear-meanfield-note`: the latex note on this iteration.
 - `relu-tilt-rule`: deferred, still blocked.
+
+## Implementation (branch `linear-meanfield-solver`)
+- `fct/linear_meanfield.py` (pure): (a) as S(I+STS)⁻¹S (Cholesky decides normalisability), (b) as
+  s(I+TΣ)⁻¹T, (c); tilts G(Φ) by a backward Gauss–Seidel pass ((c), then (b) from the tilt just
+  computed), so (b) and (c) hold exactly at (Φ, G(Φ)), which is what is returned.
+- Convergence: max_l ||Φ_l^a − Φ_l||/||Φ_l|| < linear_tol, Φ^a = (a) at G(Φ) and the prior of the
+  returned Φ (∂S/∂Φ̂ = ½(Φ^a − Φ)); η-independent. The Φ̂ fixed-point residual was rejected: at the
+  network's prior scales (s = g²/λ_w in the thousands) the deep sweep map has an eigenvalue near 1
+  along which Φ moves while Φ̂ changes by 1e-8 of its norm.
+- Damping: start linear_eta, halve on loss of normalisability or when the residual exceeds the
+  largest of the last 10 accepted sweeps (non-monotone; a strict comparison with the last sweep
+  hit the floor on converging iterations whose residual falls like 1/k). η does not grow back
+  (regrowth to 2η made several problems oscillate, also at L = 1). Tilts are projected onto
+  range(Φ0) before (a): with P > D_in and small α, (c) is ~ −2cYYᵀ/α² in null(Φ0), whose
+  round-off otherwise floors the residual near 1e-6.
+- Hash: `MeanFieldConfig.hash_payload(phi)`; the exact payload is the problem fields +
+  `EXACT_LINEAR_FIELDS`. Non-id hashes unchanged; 41 linear preset solve pins recomputed.
+  `exp.json` omits the new fields at their defaults.
+- Oracles: L = 1 per-mode bisection 6e-11 (Φ), 1e-12 (Φ̂), σ = 0 modes 1e-15 absolute; autograd
+  stationarity ≤ 5e-11 (∂S/∂Φ̂) and ≤ 1e-16 (∂S/∂Φ) for L = 1, 2, 3 (g 1.3, λ_r 0.2, D_in < P too).
+
+## Limits found (for the PM / PI)
+The damped Picard iteration from the prior is not globally convergent. Synthetic (P 8, L 1–3,
+Y scale 0.2–0.8): 19 of 20 converge (fails: scale 0.8, L 3, D_in 12). Modularity grid with
+phi = id (preset constants, λ_w 2e-4): 12 of 18 converge — every L = 1; L = 3 and 5 at λ_r = 0
+except object_action; L = 3, λ_r = 1e-3 for linear_teacher / what_where (~5000 sweeps, 30 s).
+Fail (damping floor): object_action L 3 / 5, and L 5 with λ_r = 1e-3. At a fixed point the sweep
+Jacobian is benign (e.g. eigenvalues in (−4.6, 0.13)); the failure is global (the flow from the
+prior leaves the basin) or a slow direction. Candidate follow-ups: continuation in the data
+strength (scale YYᵀ from 0 to 1, each stage from the last), or Anderson acceleration / Newton.
