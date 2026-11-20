@@ -67,11 +67,25 @@ not build new machinery.
   `fct/tasks.py` reference.
 - **Fix round 1.** All done (branch `large-data-results-2`). The discriminating step test was
   run locally into the worktree's tmp/ (N = 1024 at half the step; N = 64 at N = 1024's step;
-  N = 1024 at beta = 15 at two steps). At beta = 10 the mse excess halves with the step
-  (ratio 0.51 +- 0.07; Richardson extrapolation +0.1 SE from theory), is the same per unit step
-  at N = 64 and N = 1024, and does not move Phi; the N = 1024 posterior-mean and shrinkage
-  disagreements vanish at half the step. At beta = 15 it is smaller and falls at least as fast
-  as h (ratio 0.32 +- 0.09). Recommendation in the report: lr = 1.25e-5 at N = 1024, a fixed
-  step h = N lr = 0.0128 at every N (bias <= 0.0001, under one SE, at beta = 15). The sample
-  stores of the step-test runs were deleted after their comparisons were saved. Status stays
-  `in review` for a fresh reviewer.
+  N = 1024 at beta = 15 at two steps). The two beta = 10 runs had first been made by the
+  stopped worker of this round; they were rerun from this worktree and give the same numbers
+  to every printed digit. At beta = 10 the mse excess halves with the step (ratio
+  0.51 +- 0.07; Richardson extrapolation +0.1 SE from theory); the N = 1024 posterior-mean and
+  shrinkage disagreements vanish at half the step. The sample stores of the step-test runs
+  were deleted after their comparisons were saved.
+- **Round 2 (confirmation review): fix, then merge.** The step-bias result, the thresholds
+  (44.395 / 10.7027), SEs, Richardson, delta method, cache key and ROOT untouched were
+  reproduced. Fixes required: a false |z| <= 1.6 claim for the single-sample error (it is
+  +2.8 SE at N = 512); the step does move Phi's subleading modes (+2.1 to +2.5 SE on the second
+  and third eigenvalues and projections at N = 1024, back within 0.8 SE at h/2) though not the
+  trace; the beta = 15 bias "<= 0.0001" was too firm (two steps and 8 chains leave first and
+  second order undistinguished; about 0.0001-0.00016, <~ 1 SE); "a function of the step, not
+  of N" overclaimed (N = 64 vs N = 1024 coefficients differ by 2.0 SE); the window to
+  recommend is about 100 prior relaxation times (PM decision), so about 130k epochs, about
+  40 min per N = 1024 task; tests that catch four surviving mutations of the step-bias script;
+  guards for an insignificant coarse excess and a non-positive coefficient; quoted timings
+  marked; "only beta (or gamma, lambda)".
+- **Fix round 2.** All done: report and issue text, `pair_row` factored out of `pair_table`
+  with the two guards, six new tests (each of the four mutations now fails the suite). The
+  recommendation is unchanged: a fixed step h = N lr = 0.0128 at every N (lr = 1.25e-5 at
+  N = 1024). Status stays `in review`.
