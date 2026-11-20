@@ -1,7 +1,7 @@
 ---
 type: infrastructure
 complexity: complex
-status: in progress
+status: in review
 ---
 
 <!-- status: todo | in progress | in review | done | blocked |
@@ -73,3 +73,20 @@ bitwise those of before.
 - "N"-readout results bitwise unchanged; all pinned hashes unchanged; `exp run --stage solve`
   works on a `large_data_tiny`-like config; any other readout value is refused clearly.
 - The full suite passes.
+
+## Result (tests in `tests/test_meanfield_readout_gain.py`)
+- Per-mode oracle (brentq on the note's per-latent saddle equation at large N, orthogonal-column
+  teacher): the solve agrees to better than 1e-8 relative at c² = D for four (P, D, beta, lambda)
+  cases standing for N/D = 1, 2, 8 and 1 (N does not enter the action), and at c² = 1, 4, 9.
+- Large data (`large_data` constants, P = 2N, D = N, beta 10, lambda 1, N = 16, 32, 64, 128, one
+  teacher draw per N): the solve equals the note's saddle point without the determinant term
+  to 3.5e-9, 3.8e-9, 7.4e-9 and 2.0e-8 relative in Phi. Against the full finite-gamma theory of
+  `scripts/large_data_theory.py` (gamma = 1) it is off by 0.63, 0.78, 0.67 and 0.60: tr Phi is
+  1.29 to 1.36 times the prior's in the solve and 0.74 to 0.88 times in the theory. At fixed D = 32
+  the gap to the theory falls with gamma = D/N as 0.78, 0.32, 0.146, 0.070, 0.034 for gamma = 1,
+  1/2, 1/4, 1/8, 1/16 (halving from gamma = 1/2 on).
+- **Consequence for the large_data presets.** The solve now runs on them, but its Phi is not the
+  Phi the large_data runs measure (which agree with the theory including the determinant term):
+  comparing a large_data network with it needs the term `(D/2N) log det(I + kappa Phi / lambda)`
+  in the action. Not done here; it is a follow-up for the PI to decide (it is also what makes
+  the saddle point of the solver and of the note coincide at every gamma).

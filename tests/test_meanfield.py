@@ -867,10 +867,10 @@ def test_run_meanfield_refuses_a_spatial_config_before_writing_anything(tmp_path
     assert not (tmp_path / "meanfield").exists()
 
 
-def test_run_meanfield_refuses_a_scaled_readout_before_writing_anything(tmp_path):
+def test_run_meanfield_refuses_an_unknown_readout_before_writing_anything(tmp_path):
     cfg = linear_config()
-    cfg = cfg.model_copy(update={"net": cfg.net.model_copy(update={"readout": "sqrt_D_over_N"})})
     net = make_net(cfg.net, cfg.data.D_in, cfg.data.d, "cpu", torch.float64)
+    cfg = cfg.model_copy(update={"net": cfg.net.model_copy(update={"readout": "mystery"})})
     with pytest.raises(ReadoutUnsupportedError, match="net.readout"):
         run_meanfield(cfg, small_dataset(cfg), net, tmp_path, log=silent)
     assert not (tmp_path / "meanfield").exists()
