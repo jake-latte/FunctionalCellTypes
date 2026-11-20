@@ -139,7 +139,7 @@ strength (scale YYᵀ from 0 to 1, each stage from the last), or Anderson accele
   `linear-meanfield-convergence`.
 - (7) `kernels` reuses `prior_cov`; long `_solve_sampled(...)` calls in tests formatted.
 
-### Survey after the round (tol 1e-10, cap 10000 sweeps)
+### Survey after the round (tol 1e-10, cap 10000 sweeps; its learned column measured the rate tilt at L ≥ 2, see round 2)
 Modularity grid with phi = id (preset constants, λ_w 2e-4; "learned" = ‖Φ − Φ_prior‖/‖Φ‖ max over
 layers, "res/learned" = residual relative to it):
 
@@ -158,3 +158,46 @@ object_action L3 / L5 (damping floor) were numerical (the null-block leak) and a
 Synthetic (P 8, Y 0.2–0.8, L 1–3, D_in 5 / 12, α 0.4): 19 of 20 converge (Y 0.8, L 3, D_in 12
 raises after 100 sweeps at infinite residual). P 12, α 1e-3: D_in 4, L 2 / 3 converge; D_in 12,
 L 2 / 3 raise after 100 sweeps at infinite residual (no null space there: not a round-off case).
+
+## Review round 2 (fixes, 2026-11-20)
+- (1) The learned part is measured against the saddle point without data, Φ_prior = the same
+  iteration at Y = 0 in the same reduced basis, solved first (`_prior_saddle`). Round 1 used
+  the kernels at Φ̂ = 0, which under a rate tilt are not that point ((b) carries λ_r back:
+  Φ̂_{L−1} = sλ_r(I + λ_rΣ_L)⁻¹ at Y = 0), so its "learned 4e2–6e2" at L3 λ_r 1e-3 was the rate
+  tilt. If the Y = 0 solve does not converge, `exact_prior_converged` is False and the learned
+  part NaN; the data solve returns or raises as before. Tests: against the Y = 0 saddle; Y = 0
+  gives learned = 0 at L 2, 3 with λ_r > 0; the undefined case.
+  The slow convergence at L ≥ 3, λ_r > 0 is the rate-tilt chain: the Y = 0 solve takes exactly
+  as many sweeps as the data solve (5623 / 4459 / 4767 at L3).
+- (2) `exact_resid_learned` is removed (the saddle residual sits far below Φ's round-off, so it
+  counted digits of round-off). The learned part is resolved only above
+  `learned_floor = max(linear_tol, 1e4 eps)` (Φ and Φ_prior are each converged to linear_tol
+  relative to ‖Φ‖; the eps term covers a linear_tol set below round-off, see LEARNED_FLOOR_EPS).
+  Below it: `PriorToWorkingPrecisionWarning` and `exact_learned_resolved` False per layer.
+- (3) design.md describes `_acceptable` as run; the round-0 projection note above is marked
+  superseded.
+- (4) The infinite-residual guard counts 50 of the last 100 accepted sweeps
+  (`_check_infinite_residuals`, names the layers); converging problems have at most 39 in any
+  100, non-converging ones 100. Alternating case tested.
+- (5) The autograd oracle runs in an eigenbasis of Φ0 with exact zero null blocks; the small-α
+  stationarity test holds at 1e-9.
+- (6) The learned-part test reuses its solve; `solve_linear` is split into `_start`,
+  `_iterate`, `_prior_saddle`, `_warn_if_unresolved`.
+
+### Survey after round 2 (modularity grid, phi = id, tol 1e-10)
+Cap 10000 sweeps, except L5 λ_r 1e-3 capped at 3000 (each would take up to ~1.5 h at 10000 now
+that the Y = 0 solve runs too; at 10000 in round 1 the residual was still 3e-6 – 8e-6).
+
+| setting | result | sweeps (Y = 0 solve) | learned (data only, per layer) | resolved |
+|---|---|---|---|---|
+| L1 r0 (lt / oa / ww) | converged | 1 (1) | 2.1e-6 / 2.3e-6 / 1.6e-6 | yes |
+| L1 r1e-3 (lt / oa / ww) | converged | 2 (1) | 1.5e-4 / 4.8e-6 / 4.5e-6 | yes |
+| L3 r0 (all three) | converged | 1 (1) | 6e-14 – 3e-13 | no: warned, the prior to working precision |
+| L3 r1e-3 lt | converged | 5623 (5623) | 3.9e-5, 7.7e-5, 1.5e-4 | yes |
+| L3 r1e-3 oa / ww | converged | 4459 / 4767 (same) | 5e-7 – 1.7e-6 | yes |
+| L5 r0 (all three) | converged | 1 (1) | 1e-22 – 7e-15 | no: warned, the prior to working precision |
+| L5 r1e-3 (all three) | sweep cap (3000) | — (cap) | undefined (Y = 0 solve capped) | no |
+
+So 15 of 18 converge; the data-learned part is resolved in 9 (all L1, and L3 with λ_r 1e-3); 6
+return the prior to working precision (L ≥ 3, λ_r = 0: the data term is below round-off at
+prior scale (g²/λ_w)^L); 3 hit the cap with their Y = 0 reference.
