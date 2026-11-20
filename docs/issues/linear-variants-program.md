@@ -1,7 +1,7 @@
 ---
 type: data-science
 complexity: complex
-status: awaiting your confirmation
+status: in progress
 ---
 
 <!-- status: todo | in progress | in review | done | blocked |
@@ -72,3 +72,18 @@ commutation.
   carries the prior. YYᵀ's is reported as an alternative.]
 - Q5. Same SGLD settings as large_data in both regimes (beta 10, B 8, float32, readout
   sqrt_D_over_N, the sample schedule)? [Yes, unless large-data-results says otherwise.]
+
+## PI decisions (2026-11-20, all as recommended)
+- "Solved" means the posterior mean beats the per-output training-mean baseline. beta = 15
+  (margin over the large-N threshold 10.70; large-data-results). Single samples will not beat it
+  at this beta, and that is expected.
+- SGLD settings as `large_data` in both regimes, except beta: B = 8, float32, readout
+  sqrt_D_over_N. The sample schedule is stretched by the relaxation factor beta/10 = 1.5.
+- Orthonormal teacher maps rescaled by sqrt(D/K), so (i) and (iii) have the feature variance of
+  (ii). This is a new option, hashed only when on; existing orthonormal presets are unchanged.
+- Q1: finite regime P = 256, D_in = D_out = 16, K = 3, N in {128, 256, 512, 1024}.
+- Q2: Z centred exactly (sample mean subtracted); isotropic in distribution.
+- Q3: anisotropic half-widths 1, 0.7, 0.4, centred.
+- Q4: ansatz basis = eigenbasis of XX^T; YY^T's reported as an alternative.
+- The N = 512 mixing flag in large_data is accepted (means match the theory); revisit if the
+  variants show it. lr at N = 1024 waits on the discriminating runs in large-data-results.
