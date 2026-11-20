@@ -169,8 +169,19 @@ def test_a_solve_ending_unconverged_raises_and_writes_no_final(linear_problem, t
     X, Y = linear_problem
     cfg = linear_cfg(n_outer=2, save_int=1, tilt_tripwire_resid=1e-12)
     with pytest.raises(mf.UnconvergedSolveError, match="residual"):
-        _solve_sampled(X, Y, 1, LAMBDA_W, 0.0, identity, 1.0, cfg, log=silent, checkpoint_dir=tmp_path,
-              config_hash="h0")  # fmt: skip
+        _solve_sampled(
+            X,
+            Y,
+            1,
+            LAMBDA_W,
+            0.0,
+            identity,
+            1.0,
+            cfg,
+            log=silent,
+            checkpoint_dir=tmp_path,
+            config_hash="h0",
+        )
     assert not (tmp_path / "final.pt").exists()
     assert list(tmp_path.glob("ckpt_*.pt"))  # kept for inspection
 
@@ -764,8 +775,19 @@ def test_an_accepted_point_below_the_ess_floor_fails_loudly_even_with_one_inner_
     # tanh: a bounded phi needs no tilt projection, so the huge step reaches a tilt the prior
     # proposal cannot represent (the relu certificate would keep the step small enough).
     with pytest.raises(mf.InadequateSamplerError, match="outer step 0"):
-        _solve_sampled(X, Y, 2, 1e-3, 1e-3, torch.tanh, 1.0, cfg, log=silent, checkpoint_dir=tmp_path,
-              config_hash="h0")  # fmt: skip
+        _solve_sampled(
+            X,
+            Y,
+            2,
+            1e-3,
+            1e-3,
+            torch.tanh,
+            1.0,
+            cfg,
+            log=silent,
+            checkpoint_dir=tmp_path,
+            config_hash="h0",
+        )
     assert not (tmp_path / "final.pt").exists()
 
 

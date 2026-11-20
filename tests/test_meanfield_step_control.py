@@ -251,8 +251,18 @@ def weak_cfg(**overrides) -> MeanFieldConfig:
 
 
 def solve_weak(problem: WeakTanh, cfg: MeanFieldConfig, on_outer=None) -> mf.SolveResult:
-    return mf._solve_sampled(problem.X, problem.Y, 1, 1.0, 0.0, torch.tanh, 1.0, cfg, log=lambda _m: None,
-                    on_outer=on_outer)  # fmt: skip
+    return mf._solve_sampled(
+        problem.X,
+        problem.Y,
+        1,
+        1.0,
+        0.0,
+        torch.tanh,
+        1.0,
+        cfg,
+        log=lambda _m: None,
+        on_outer=on_outer,
+    )
 
 
 def test_the_weak_response_reference_is_a_weak_response_fixed_point(weak_tanh):
@@ -310,8 +320,18 @@ def test_a_gaussian_layer_follows_the_legacy_path_to_the_same_saddle():
         def record(snap):
             path.append(relative_fro(snap.Phi[0], Phi_star))
 
-        mf._solve_sampled(X, Y, 1, LAMBDA_W, 0.0, identity, 1.0, linear_cfg(**solver), log=lambda _m: None,
-                 on_outer=record)  # fmt: skip
+        mf._solve_sampled(
+            X,
+            Y,
+            1,
+            LAMBDA_W,
+            0.0,
+            identity,
+            1.0,
+            linear_cfg(**solver),
+            log=lambda _m: None,
+            on_outer=record,
+        )
         return np.array(path)
 
     new, legacy = distances(), distances(**LEGACY_STEP_CONTROL)

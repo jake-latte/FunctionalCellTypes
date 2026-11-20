@@ -49,7 +49,9 @@ With φ = id the site density is N(0, Σ_l) · exp(-½ hᵀT_l h), so ln Z_l = -
   The field enters the result hash only at its non-default value, under the existing
   conventions for hashed fields.
 - The exact result's hash covers the problem constants and the iteration's tolerances, and not
-  the sampler fields. No existing cache can be a linear exact solve, so none goes stale.
+  the sampler fields. No existing cache can be a linear exact solve. (Correction, review round 1:
+  a sampled solve of a phi = id setting cached before this change does go stale: it reads
+  `stale` and `exp run --stage solve` refuses it with a StaleCacheError advising a fresh ROOT.)
 - The sampling code stays in the module, unreachable from the public API. The existing tests of
   the sampled solver call a private entry (for example `_solve_sampled`), the old body of
   `solve`, so that the machinery keeps being tested and does not rot.

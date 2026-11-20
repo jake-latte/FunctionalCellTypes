@@ -835,12 +835,19 @@ class SampledLinearSingleSiteDisabled(NotImplementedError)   # phi = id with mea
 def require_exact_linear(phi: Activation | str, cfg: MeanFieldConfig) -> None   # raises the two above; solve,
     # run_meanfield, `fct solve` (before the net is loaded) and exp.run_setting(stage="solve") (before anything is written) call it first
 EXACT_HISTORY_KEYS = ("outer_step", "time", "exact_resid", "exact_step", "exact_eta", "exact_n_halved",
+                      "exact_learned", "exact_resid_learned",
                       "train_mse_theory", "train_mse_net", "align_net", "dist_net")   # NET_KEYS only with a net
+    # exact_learned = ||Phi - Phi_prior|| / ||Phi|| per layer (Phi_prior: no tilt at all) and exact_resid_learned the
+    # residual relative to ||Phi - Phi_prior||: linear_tol is relative to ||Phi||, so a learned part at round-off level
+    # (e.g. 1e-13) is not resolved by a "converged" solve, which then returns the prior
 def solve(X, Y, L, lambda_w, lambda_r, phi, g, cfg: MeanFieldConfig, net=None, log=print,
           checkpoint_dir: Path | None = None, config_hash: str = "",
           on_outer: Callable[[OuterSnapshot], Any] | None = None) -> SolveResult
     # The exact linear solve: require_exact_linear first, then `linear_meanfield.solve_linear` on the problem
-    # constants (_make_problem). Result: Phi, Phi_hat = G(Phi) (the tilts (b)/(c) of the returned kernels), a history
+    # constants (_make_problem). It iterates on the r x r range block of Phi0 (r = rank, eigenvalues above
+    # linear_meanfield.RANK_RTOL = 1e-12 of the largest) and lifts the result; Phi_hat's null blocks come from the
+    # closed-form block solution of (b), (c) (they affect no kernel). Line search: the saddle residual against the
+    # largest of the last 10 accepted sweeps; infinite residuals rank above finite ones by their margin. Result: Phi, Phi_hat = G(Phi) (the tilts (b)/(c) of the returned kernels), a history
     # of EXACT_HISTORY_KEYS (one entry per sweep), samplers = []. UnconvergedSolveError at the damping floor, the sweep
     # cap, or a prior that is not normalisable. With checkpoint_dir: final.pt if present (logged "loaded finished
     # solve from ... (n sweeps)"), else solve and write final.pt = {"single_site": "exact", "meanfield_config",

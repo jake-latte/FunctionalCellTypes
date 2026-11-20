@@ -95,17 +95,20 @@ HISTORY_KEYS = (
 NET_KEYS = ("align_net", "dist_net")
 # The history of an exact linear solve, one entry per accepted sweep ("outer_step" is the
 # sweep): the saddle-point residual and the kernel change per unit damping, per layer; the
-# damping and how often it was halved before the sweep was accepted; the train MSE of the
-# theory (and of the net). See `fct.linear_meanfield`.
+# damping and how often it was halved before the sweep was accepted; the learned part
+# ||Phi - Phi_prior|| / ||Phi|| and the residual relative to it, per layer (a learned part at
+# round-off level is not resolved by linear_tol); the train MSE of the theory (and of the net).
+# See `fct.linear_meanfield`.
 EXACT_HISTORY_KEYS = (
     "outer_step", "time", "exact_resid", "exact_step", "exact_eta", "exact_n_halved",
-    "train_mse_theory", "train_mse_net", "align_net", "dist_net",
+    "exact_learned", "exact_resid_learned", "train_mse_theory", "train_mse_net", "align_net",
+    "dist_net",
 )  # fmt: skip
 # Keys whose per-step entry is a per-layer numpy array (saved as a list, restored on load).
 _ARRAY_KEYS = frozenset(HISTORY_KEYS) - {
     "outer_step", "time", "inner_steps", "inner_converged", "eta_phi", "n_backtrack_outer",
     "trace_term", "learning_term", "train_mse_theory", "train_mse_net", "picard_resid",
-} | {"exact_resid", "exact_step"}  # fmt: skip
+} | {"exact_resid", "exact_step", "exact_learned", "exact_resid_learned"}  # fmt: skip
 
 History = dict[str, list]
 Log = Callable[[str], Any]
@@ -1514,6 +1517,8 @@ def _exact_record(
         "time": elapsed,
         "exact_resid": sweep.point.resid.copy(),
         "exact_step": sweep.step.copy(),
+        "exact_learned": sweep.learned.copy(),
+        "exact_resid_learned": sweep.resid_learned.copy(),
         "exact_eta": sweep.eta,
         "exact_n_halved": sweep.n_halved,
         "train_mse_theory": _learning_pieces(prob, Phi[-1])[3],

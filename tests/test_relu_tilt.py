@@ -133,8 +133,18 @@ def relu_solve(ex: Exemplar, n_outer: int, **solver) -> list[mf.OuterSnapshot]:
     )  # fmt: skip
     meanfield = cfg.meanfield.model_copy(update={"beta": BETA})
     snapshots = []
-    _solve_sampled(ex.X, ex.Y, 1, WEIGHT_LAMBDA, RATE_LAMBDA, torch.relu, 1.0, meanfield, log=silent,
-          on_outer=snapshots.append)  # fmt: skip
+    _solve_sampled(
+        ex.X,
+        ex.Y,
+        1,
+        WEIGHT_LAMBDA,
+        RATE_LAMBDA,
+        torch.relu,
+        1.0,
+        meanfield,
+        log=silent,
+        on_outer=snapshots.append,
+    )
     return snapshots
 
 

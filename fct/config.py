@@ -418,11 +418,16 @@ class SolverConfig(StrictModel):
     min_ess_frac: Annotated[float, Field(ge=0, le=1)] = 0.01
     # The exact linear solve (phi = id, `meanfield.linear_single_site` "exact"; see
     # `fct.linear_meanfield`): a damped Picard iteration of the saddle-point equations from the
-    # prior. It starts at the damping linear_eta, halves it whenever a sweep loses
-    # normalisability or raises the fixed-point residual, and stops when every layer's
-    # fixed-point residual and kernel change per sweep are below linear_tol; it raises
-    # UnconvergedSolveError below linear_eta_min or after linear_max_sweeps sweeps. Only the
-    # exact solve reads these four, and only its hash holds them (`EXACT_LINEAR_FIELDS`).
+    # prior, on the range of Phi0. Its residual is the saddle-point residual
+    # max_l ||Phi_l^a - Phi_l|| / ||Phi_l|| (Phi^a: the kernels (a) gives at the tilts the
+    # kernels imply). It starts at the damping linear_eta and halves it (it never grows back)
+    # whenever a sweep's new tilts are not normalisable or its residual exceeds both linear_tol
+    # and the largest residual of the last 10 accepted sweeps; it stops when the residual is
+    # below linear_tol, and raises UnconvergedSolveError below linear_eta_min or after
+    # linear_max_sweeps sweeps. linear_tol is relative to ||Phi||: a learned part
+    # ||Phi - Phi_prior|| at round-off level is not resolved (the history's exact_learned and
+    # exact_resid_learned say how much is). Only the exact solve reads these four, and only its
+    # hash holds them (`EXACT_LINEAR_FIELDS`).
     linear_tol: PosFloat = 1e-10
     linear_eta: Annotated[float, Field(gt=0, le=1)] = 1.0
     linear_eta_min: PosFloat = 1e-6

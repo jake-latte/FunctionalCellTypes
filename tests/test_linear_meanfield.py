@@ -16,6 +16,7 @@ import numpy as np
 import pytest
 import torch
 
+import fct.linear_meanfield as lin
 import fct.meanfield as mf
 from fct.activations import identity
 from fct.cli import main
@@ -436,3 +437,85 @@ def test_a_saved_linear_config_round_trips(tmp_path):
         json.loads((tmp_path / "config.json").read_text())["meanfield"]["linear_single_site"]
         == "sampled"
     )
+
+
+# ----------------------------------------------------------------------------- the range basis
+@pytest.mark.parametrize("L", [2, 3])
+def test_a_deep_solve_with_many_more_points_than_inputs_and_a_small_alpha_is_stationary(L):
+    """P = 12 points, rank-4 inputs, alpha = 1e-3: the last layer's tilt in null(Phi0) is about
+    -2c YY^T/alpha^2 and (b) multiplies it by s per layer. Its round-off must not reach the
+    kernels (the iteration runs on the range block), and the null blocks of the returned tilts
+    must still satisfy dS/dPhi = 0 (they are filled from the block form of (b) and (c))."""
+    P, D_in, g, s0, alpha, c, lam = 12, 4, 1.3, 1.5, 1e-3, 0.5, 0.2
+    X = torch.randn(P, D_in, generator=seeded(70 + L), **F64)
+    Y = 0.3 * torch.randn(P, 3, generator=seeded(80 + L), **F64)
+    result = solve_id(X, Y, L, constants(alpha=alpha), g=g)
+    assert result.Phi_hat[-1].norm() > 1e5  # the huge null blocks are there
+    d_Phi, d_Phi_hat = action_gradients(result, X, Y, s0, g, alpha, c, lam)
+    # The oracle works in the full space, so its own round-off is about eps ||Phi_hat_L|| ||Phi||
+    # times the size (3e-8 here, at ||Phi_hat_L|| = 1e6); the solve before the range basis did
+    # not converge on these problems at all (damping floor).
+    for l in range(L):
+        assert d_Phi_hat[l].norm() / result.Phi[l].norm() < 1e-6, l
+        assert d_Phi[l].norm() / result.Phi_hat[l].norm() < 1e-6, l
+
+
+def test_the_rank_tolerance_keeps_eigenvalues_above_it_and_drops_those_at_or_below():
+    """RANK_RTOL is relative to the largest eigenvalue of Phi0."""
+    U, _ = torch.linalg.qr(torch.randn(4, 4, generator=seeded(90), **F64))
+    w = torch.tensor([2.0, 2.0 * 10 * lin.RANK_RTOL, 2.0 * 0.1 * lin.RANK_RTOL, 0.0], **F64)
+    kept, basis = lin.range_basis(U @ torch.diag(w) @ U.T, torch.zeros(4, 1, **F64))
+    assert kept.shape == (2,) and basis.V_r.shape == (4, 2) and basis.V_n.shape == (4, 2)
+    torch.testing.assert_close(kept.sort().values, w[:2].sort().values, rtol=1e-3, atol=0)
+
+
+def test_zero_inputs_fail_loudly():
+    with pytest.raises(ValueError, match="inputs X are all zero"):
+        solve_id(torch.zeros(4, 3, **F64), torch.ones(4, 1, **F64), 1, constants())
+
+
+# ----------------------------------------------------------------------------- the line search
+def _point(resid, margin=float("inf")):
+    z = torch.zeros(1, 1, 1, **F64)
+    return lin.Point(z, z, z, np.array(resid, dtype=float), margin)
+
+
+def test_an_infinite_residual_is_taken_only_while_the_window_holds_one():
+    """An infinite residual (G(Phi) not normalisable) is a step back after finite residuals;
+    finite residuals are held to the window's largest (or tol)."""
+    inf, tol = float("inf"), 1e-10
+    assert not lin._acceptable(_point([inf], -1e-9), 0.3, tol)
+    assert lin._acceptable(_point([inf], -5.0), inf, tol)
+    assert lin._acceptable(_point([0.2]), 0.3, tol)
+    assert not lin._acceptable(_point([0.4]), 0.3, tol)
+    assert lin._acceptable(_point([1e-11]), 1e-12, tol)  # below tol a rise is round-off
+    assert lin._acceptable(_point([5.0]), inf, tol)  # infinite to finite is progress
+
+
+def test_an_iteration_that_stays_at_infinite_residuals_raises_early():
+    """P = D_in = 12, alpha = 1e-3, L = 2: the tilts the kernels imply stay non-normalisable;
+    the solve raises after MAX_INF_RUN such sweeps instead of running to the sweep cap."""
+    X = torch.randn(12, 12, generator=seeded(72), **F64)
+    Y = 0.3 * torch.randn(12, 3, generator=seeded(82), **F64)
+    seen = []
+    with pytest.raises(UnconvergedSolveError, match="not normalisable for 101 consecutive"):
+        solve_id(X, Y, 2, constants(alpha=1e-3), g=1.3, on_outer=seen.append)
+    assert len(seen) < 1000
+
+
+# ----------------------------------------------------------------------------- the learned part
+def test_the_history_reports_the_learned_part_and_the_residual_relative_to_it():
+    P, D_in = 6, 6
+    X = torch.randn(P, D_in, generator=seeded(91), **F64)
+    Y = 0.3 * torch.randn(P, 2, generator=seeded(92), **F64)
+    h = solve_id(X, Y, 2, constants()).history
+    prior = torch.stack([1.5 * X @ X.T / D_in, 1.5**2 * X @ X.T / D_in])  # g = 1
+    result = solve_id(X, Y, 2, constants())
+    expected = torch.linalg.matrix_norm(result.Phi - prior) / torch.linalg.matrix_norm(result.Phi)
+    np.testing.assert_allclose(h["exact_learned"][-1], expected.numpy(), rtol=1e-10)
+    np.testing.assert_allclose(
+        h["exact_resid_learned"][-1], h["exact_resid"][-1] / h["exact_learned"][-1], rtol=1e-10
+    )
+    # no data, no rate tilt: nothing is learned, and the relative residual is infinite
+    h0 = solve_id(X, torch.zeros(P, 1, **F64), 2, constants(rate_tilt=0.0)).history
+    assert (h0["exact_learned"][-1] < 1e-14).all()
