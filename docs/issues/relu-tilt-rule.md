@@ -107,3 +107,7 @@ a runtime guard in `solver-inner-step-control`'s backtracking that rejects an in
 chains escape the prior scale (absolute h2/prior bound) and shrinks the tilt's negative part;
 fallback: restore the sufficient floor as the default. "Relu solves under the tripwire" is
 re-tested after both land.
+
+## Deferred (PI, 2026-11-20)
+Deferred rather than decided: until this is resolved the mean-field solver raises for every
+`phi` other than `id` (`linear-meanfield-solver`). Status stays blocked.

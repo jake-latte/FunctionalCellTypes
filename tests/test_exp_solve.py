@@ -36,9 +36,10 @@ TINY_MEANFIELD = MeanFieldConfig(n_points=10, beta=1e3, solver=TINY_SOLVER)
 
 @pytest.fixture
 def small() -> ExpConfig:
-    """Two settings (L = 1, 2) with the tiny solve."""
+    """Two linear settings (L = 1, 2; phi = id, the only activation solved) with the tiny
+    solve."""
     base = preset("tiny").model_copy(update={"meanfield": TINY_MEANFIELD})
-    return with_axes(base, {"net.L": [1, 2]})
+    return with_axes(base, {"net.L": [1, 2], "net.phi": ["id"]})
 
 
 def _with_beta(exp: ExpConfig, beta: float) -> ExpConfig:
@@ -171,7 +172,7 @@ def test_solve_only_runs_without_a_trained_net(small, tmp_path):
     assert _status(tmp_path, small, 0, "train") == "missing"
     history = _history(tmp_path, small, 0)
     assert "align_net" not in history  # no net, so no net comparison
-    assert len(history["train_mse_theory"]) == TINY_SOLVER.n_outer
+    assert len(history["train_mse_theory"]) == len(history["outer_step"]) >= 1
 
 
 def test_train_then_solve_compares_with_the_trained_net(small, tmp_path):
@@ -203,16 +204,17 @@ def test_a_rerun_of_either_stage_is_a_no_op(small, tmp_path):
     assert [(f.read_bytes(), f.stat().st_mtime_ns) for f in finals] == before
 
 
-def test_an_interrupted_solve_resumes_to_the_uninterrupted_result(small, tmp_path):
+def test_an_interrupted_solve_reruns_to_the_uninterrupted_result(small, tmp_path):
+    """The exact solve writes no checkpoints: an interrupted one leaves nothing and reruns."""
     run_setting(small, 0, tmp_path / "straight", stage="solve", **QUIET)
 
-    def stop_at_outer_step_1(line: str) -> None:
-        if line.startswith("[0001]"):
+    def stop_at_the_first_sweep(line: str) -> None:
+        if line.startswith("sweep 0"):
             raise Interrupt
 
     with pytest.raises(Interrupt):
-        run_setting(small, 0, tmp_path / "broken", stage="solve", log=stop_at_outer_step_1)
-    assert _status(tmp_path / "broken", small, 0, "solve") == "partial"
+        run_setting(small, 0, tmp_path / "broken", stage="solve", log=stop_at_the_first_sweep)
+    assert _status(tmp_path / "broken", small, 0, "solve") == "missing"
     run_setting(small, 0, tmp_path / "broken", stage="solve", **QUIET)
     assert _status(tmp_path / "broken", small, 0, "solve") == "done"
 
@@ -251,7 +253,7 @@ def test_an_inadequate_sampler_fails_the_setting_and_leaves_no_final(small, tmp_
     def fail(*args, **kwargs):
         raise InadequateSamplerError("importance sampler inadequate at the test")
 
-    monkeypatch.setattr(mf, "_outer_step", fail)
+    monkeypatch.setattr(mf, "_solve_exact", fail)
     with pytest.raises(InadequateSamplerError, match="inadequate"):
         run_setting(small, 0, tmp_path, stage="solve", **QUIET)
     assert not (_dirs(tmp_path, small, 0).meanfield / "final.pt").exists()
@@ -302,7 +304,7 @@ def test_an_unreadable_solve_with_a_trained_net_is_stale_with_one_line_in_the_cl
 
 def test_resuming_with_a_checkpoint_made_with_the_net_after_it_is_gone_is_refused(small, tmp_path):
     run_setting(small, 0, tmp_path, **QUIET)  # train
-    _interrupt_solve_without_net(small, tmp_path)  # solves WITH the net, interrupted
+    _write_checkpoint(small, tmp_path, with_net=True)
     _dirs(tmp_path, small, 0).train.joinpath("final.pt").unlink()
     with pytest.raises(ExpError, match=r"with the trained net, but there is no trained net now"):
         run_setting(small, 0, tmp_path, stage="solve", **QUIET)
@@ -314,17 +316,17 @@ def test_a_solve_with_the_net_stays_done(small, tmp_path):
     assert _status(tmp_path, small, 0, "solve") == "done"
 
 
-def _interrupt_solve_without_net(small, root):
-    def stop_at_outer_step_1(line: str) -> None:
-        if line.startswith("[0001]"):
-            raise Interrupt
-
-    with pytest.raises(Interrupt):
-        run_setting(small, 0, root, stage="solve", log=stop_at_outer_step_1)
+def _write_checkpoint(small, root, with_net=False):
+    """A sampled solve's checkpoint of setting 0, written with or without the net: only its
+    net_Phi entry is read. The exact solve writes none, but one left by a sampled solve must
+    still not be resumed against the other net situation."""
+    net_Phi = torch.zeros(1, 2, 2) if with_net else None
+    save_artefact(_dirs(root, small, 0).meanfield / "ckpt_00001.pt", {"net_Phi": net_Phi},
+                  _solve_hash(small, 0))  # fmt: skip
 
 
 def test_resuming_a_partial_solve_after_training_is_refused_with_an_exp_error(small, tmp_path):
-    _interrupt_solve_without_net(small, tmp_path)
+    _write_checkpoint(small, tmp_path)
     run_setting(small, 0, tmp_path, **QUIET)  # train
     with pytest.raises(ExpError, match=r"ckpt_00001\.pt.*without the trained net.*delete"):
         run_setting(small, 0, tmp_path, stage="solve", **QUIET)
@@ -332,7 +334,7 @@ def test_resuming_a_partial_solve_after_training_is_refused_with_an_exp_error(sm
 
 
 def test_cli_turns_the_partial_solve_mismatch_into_one_line(small, root, capsys):
-    _interrupt_solve_without_net(small, root)
+    _write_checkpoint(small, root)
     _cli(capsys, "run", root, "--index", 0)  # train
     code, _, err = _cli(capsys, "run", root, "--index", 0, "--stage", "solve")
     assert code == 1
@@ -405,7 +407,7 @@ def test_cli_inadequate_sampler_exits_nonzero_with_a_message(small, root, capsys
     def fail(*args, **kwargs):
         raise InadequateSamplerError("the prior proposal is inadequate here")
 
-    monkeypatch.setattr(mf, "_outer_step", fail)
+    monkeypatch.setattr(mf, "_solve_exact", fail)
     code, _, err = _cli(capsys, "run", root, "--index", 0, "--stage", "solve")
     assert code == 1
     assert "inadequate" in err and "Traceback" not in err
@@ -416,7 +418,7 @@ def test_cli_tripped_tilt_tripwire_exits_nonzero_with_one_line(small, root, caps
     def trip(*args, **kwargs):
         raise mf.UnconvergedSolveError("tilt tripwire: the test")
 
-    monkeypatch.setattr(mf, "_check_tilt_tripwire", trip)
+    monkeypatch.setattr(mf, "_solve_exact", trip)
     code, _, err = _cli(capsys, "run", root, "--index", 0, "--stage", "solve")
     assert code == 1
     assert "tilt tripwire" in err and "Traceback" not in err
@@ -426,7 +428,7 @@ def test_cli_tripped_tilt_tripwire_exits_nonzero_with_one_line(small, root, caps
 
 
 def test_cli_run_all_reports_an_inadequate_setting_and_continues(small, root, capsys, monkeypatch):
-    real = mf._outer_step
+    real = mf._solve_exact
     calls = []
 
     def fail_first_call(*args, **kwargs):
@@ -435,7 +437,7 @@ def test_cli_run_all_reports_an_inadequate_setting_and_continues(small, root, ca
             raise InadequateSamplerError("inadequate once")
         return real(*args, **kwargs)
 
-    monkeypatch.setattr(mf, "_outer_step", fail_first_call)
+    monkeypatch.setattr(mf, "_solve_exact", fail_first_call)
     code, _, err = _cli(capsys, "run", root, "--stage", "solve")
     assert code == 1
     assert "setting 0 failed: InadequateSamplerError" in err

@@ -1022,14 +1022,14 @@
    "c0ad9bc29031"
   ],
   "solve": [
-   "30cfff0182c0",
-   "4a4938f77f4c",
-   "acceb4faed72",
-   "f6cb4ee99e3d",
-   "c02eedbca8f3",
-   "a38a6c82aa0e",
-   "646fe4951d43",
-   "405e0a925d81",
+   "26ae593e6cc5",
+   "f4ac8d1bcb99",
+   "1f322cd6a68c",
+   "9c54e2c0abb3",
+   "3c27eec0bbfb",
+   "cd1cd5c0b753",
+   "e11f9fe3d817",
+   "501e29279071",
    "ad0e0c5b08f2",
    "0f2ab75fb904",
    "c102c0d7e3e7",
@@ -1100,26 +1100,26 @@
    "a1941fc664e2"
   ],
   "solve": [
-   "b8200b6ea315",
-   "5e48aa8ea874",
-   "9090adbe7fe7",
-   "a44794030158",
-   "7bc1f574e112",
-   "b88b3cb6efee",
-   "7f1964b4f53a",
-   "eb8dbe96a53a",
-   "93d9d7ac1b72",
-   "af32eefde16f",
-   "6490141d270f",
-   "7b749bd6aa98",
-   "4fba7ad7a3c2",
-   "2976428e0f5b",
-   "faaad9ab8471",
-   "7dc70c0bf00a",
-   "713ea186cb83",
-   "ea73712d462f",
-   "dd02c7f6ef2b",
-   "4d655a6c3c28"
+   "6e1bbc9b95ad",
+   "6fa6cf469e3f",
+   "c522af9f2007",
+   "35f7e04ea45d",
+   "bfe0febdde8a",
+   "ac7ba183403c",
+   "41cc7cb1c9a5",
+   "0959ce04ed6a",
+   "112be0faf7dd",
+   "2f167bc187c1",
+   "4acdc6e904a5",
+   "b16649602a64",
+   "ee7a1adb8c9b",
+   "8086519298d1",
+   "7c0cd9f0842c",
+   "fbc203820e9d",
+   "6bf011e2ff03",
+   "fafdb5e71843",
+   "fb6751b5be8b",
+   "fcd085c64679"
   ],
   "relpaths": [
    "linear_teacher/s0000_d1_lambda_max0.1",
@@ -1151,7 +1151,7 @@
    "80c3e7460a44"
   ],
   "solve": [
-   "35f7ac5dd338"
+   "5d3df3fdb109"
   ],
   "relpaths": [
    "linear_teacher/s0000_beta10"
@@ -1167,10 +1167,10 @@
    "14a451bc9ef2"
   ],
   "solve": [
-   "77199a6265db",
-   "2ac2cb69f469",
-   "a52f069b36a4",
-   "0d3fa52edfce"
+   "83a4c618bed7",
+   "418e1cd43e27",
+   "799349c65503",
+   "adfa34cbc87b"
   ],
   "relpaths": [
    "linear_teacher/s0000_parametrisationpenalty_lr3.75e-05",
@@ -1186,7 +1186,7 @@
    "15d32e320376"
   ],
   "solve": [
-   "a9c72b38976d"
+   "5f79cd6b4757"
   ],
   "relpaths": [
    "linear_teacher/s0000_beta10"
@@ -1203,11 +1203,11 @@
    "074651e79686"
   ],
   "solve": [
-   "fd387879d3f1",
-   "fc49610e3c08",
-   "e5e99773e03e",
-   "8a992e01b613",
-   "9b98561ed3ff"
+   "6eac7a705275",
+   "34a276d1e77b",
+   "510f2ad6ae8f",
+   "7378e7446346",
+   "02f027b36dc7"
   ],
   "relpaths": [
    "linear_teacher/s0000_N64",
@@ -1225,8 +1225,8 @@
    "e5101a8b2246"
   ],
   "solve": [
-   "c0acc9135818",
-   "b3487854330f"
+   "968760f540b1",
+   "2d8b7f95f992"
   ],
   "relpaths": [
    "linear_teacher/s0000_N8",

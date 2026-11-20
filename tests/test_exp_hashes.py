@@ -18,7 +18,11 @@ old-rule hashes (`sgld_step_version=1`) of the preset before its lr was divided 
 division also moved linear_ring_tiny's exp hash and directory names (its train.lr axis), and the
 Adam presets kept every pin. spatial_tiny and spatial_n_scan, which vary net.N, took a new
 intensive lr (the PI's decision), which moved their train and solve hashes once more; the
-step-rule marker every SGLD exp.json states (`ExpConfig.sgld_step_version`) moved no pin. A renamed or restructured experiment must not move any of them, or
+step-rule marker every SGLD exp.json states (`ExpConfig.sgld_step_version`) moved no pin. When
+the linear (phi = id) solve became exact, the solve pins of the 41 linear settings were
+recomputed (their result hash holds the exact iteration's settings, not the sampler's) and no
+other pin moved: a sampled solve of a phi = id setting cached before then reads `stale`, and
+`exp run --stage solve` refuses it with a StaleCacheError advising a fresh ROOT. A renamed or restructured experiment must not move any of them, or
 finished runs would be taken for stale.
 """
 

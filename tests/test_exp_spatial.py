@@ -343,6 +343,10 @@ def test_an_interrupted_spatial_setting_resumes_from_its_checkpoint(tmp_path):
 def test_exp_run_stage_solve_on_a_spatial_setting_is_a_one_line_error(tmp_path, capsys):
     root = str(tmp_path)
     assert main(["exp", "init", root, "--preset", "spatial_tiny"]) == 0
+    exp_file = tmp_path / "exp.json"  # a linear setting: any other phi is refused first
+    exp_json = json.loads(exp_file.read_text())
+    exp_json["axes"] = {"net.phi": ["id"]}
+    exp_file.write_text(json.dumps(exp_json))
     capsys.readouterr()
     assert main(["exp", "run", root, "--index", "0", "--stage", "solve"]) == 1
     err = capsys.readouterr().err.strip()

@@ -46,7 +46,8 @@ from typing import Any, Literal, NamedTuple
 import numpy as np
 import torch
 
-from fct.activations import Activation, get_phi, known_tilt_class, phi_prime
+from fct import linear_meanfield as lin
+from fct.activations import PHI, Activation, get_phi, identity, known_tilt_class, phi_prime
 from fct.cache import (
     cache_paths,
     latest_checkpoint,
@@ -92,11 +93,26 @@ HISTORY_KEYS = (
     "align_net", "dist_net", "phi_change_rel", "phihat_change_rel", "tilt_projected_rel",
 )  # fmt: skip
 NET_KEYS = ("align_net", "dist_net")
+# The history of an exact linear solve, one entry per accepted sweep ("outer_step" is the
+# sweep): the saddle-point residual and the kernel change per unit damping, per layer; the
+# damping and how often it was halved before the sweep was accepted; an estimate of the
+# kernels' error, residual / (1 - rho) (linear_tol bounds the residual, not the error); the
+# learned part
+# ||Phi - Phi_prior|| / ||Phi|| per layer against the saddle point without data, whether it is
+# above its round-off (`fct.linear_meanfield.learned_floor`) per layer, and whether that Y = 0 solve
+# converged (if not, the learned part is NaN); the train MSE of the theory (and of the net).
+# See `fct.linear_meanfield`.
+EXACT_HISTORY_KEYS = (
+    "outer_step", "time", "exact_resid", "exact_step", "exact_eta", "exact_n_halved",
+    "exact_error_estimate", "exact_learned", "exact_learned_resolved", "exact_prior_converged",
+    "train_mse_theory",
+    "train_mse_net", "align_net", "dist_net",
+)  # fmt: skip
 # Keys whose per-step entry is a per-layer numpy array (saved as a list, restored on load).
 _ARRAY_KEYS = frozenset(HISTORY_KEYS) - {
     "outer_step", "time", "inner_steps", "inner_converged", "eta_phi", "n_backtrack_outer",
     "trace_term", "learning_term", "train_mse_theory", "train_mse_net", "picard_resid",
-}  # fmt: skip
+} | {"exact_resid", "exact_step", "exact_learned", "exact_learned_resolved"}  # fmt: skip
 
 History = dict[str, list]
 Log = Callable[[str], Any]
@@ -142,9 +158,48 @@ class UnhealthySolveError(RuntimeError):
 
 
 class UnconvergedSolveError(RuntimeError):
-    """The tilt tripwire fired: over the last outer steps Φ̂ stayed at a fixed-point residual of
-    order one (it has lost its tilt, e.g. to the projection), so the result is certainly not a
-    saddle point. Not raising this does not mean the solve converged."""
+    """The solve did not reach a saddle point.
+    Exact linear solve: the damped iteration stopped at its damping floor or sweep cap, or the
+    prior is not normalisable (`fct.linear_meanfield.solve_linear`).
+    Sampled solve: the tilt tripwire fired: over the last outer steps Φ̂ stayed at a fixed-point
+    residual of order one (it has lost its tilt, e.g. to the projection), so the result is
+    certainly not a saddle point. Not raising this does not mean a sampled solve converged."""
+
+
+class NonlinearMeanFieldDeferred(NotImplementedError):
+    """The mean-field solve of a network whose phi is not the identity is deferred until the
+    normalisability rule of the tilt is decided (work item relu-tilt-rule)."""
+
+
+class SampledLinearSingleSiteDisabled(NotImplementedError):
+    """meanfield.linear_single_site = "sampled": the sampler route for a linear network is kept
+    in the code but disabled until its correctness is checked against the exact route."""
+
+
+def _phi_name(phi: Activation) -> str:
+    """The registry name of `phi` ("id" only for `fct.activations.identity` itself), else its
+    __name__ for the message."""
+    names = [name for name, fn in PHI.items() if fn is phi]
+    return names[0] if names else getattr(phi, "__name__", repr(phi))
+
+
+def require_exact_linear(phi: Activation | str, cfg: MeanFieldConfig) -> None:
+    """Raise unless the solve is the exact linear one: NonlinearMeanFieldDeferred for any phi
+    but the identity (a callable, or its name in `fct.activations.PHI`),
+    SampledLinearSingleSiteDisabled for a linear one with linear_single_site="sampled"."""
+    linear = phi == "id" if isinstance(phi, str) else phi is identity
+    if not linear:
+        name = phi if isinstance(phi, str) else _phi_name(phi)
+        raise NonlinearMeanFieldDeferred(
+            f"the mean-field solve of phi={name!r} is deferred: only linear networks "
+            "(net.phi='id') are solved until the tilt rule of nonlinear layers is decided "
+            "(work item relu-tilt-rule)"
+        )
+    if not cfg.is_exact_linear("id"):
+        raise SampledLinearSingleSiteDisabled(
+            "sampled linear single site: deliberately disabled until it is checked against the "
+            "exact Gaussian single site; set meanfield.linear_single_site to 'exact'"
+        )
 
 
 # ----------------------------------------------------------------------------- public results
@@ -1377,7 +1432,179 @@ def solve(
     config_hash: str = "",
     on_outer: OnOuter | None = None,
 ) -> SolveResult:
-    """Solve  min_Φ max_Φ̂ S(Φ, Φ̂)  by Algorithm 1 of arXiv:2502.07998 with the
+    """Solve the saddle point of S(Φ, Φ̂) for a linear network, exactly.
+
+    Only phi = `fct.activations.identity` with cfg.linear_single_site = "exact" is solved:
+    NonlinearMeanFieldDeferred for any other phi and SampledLinearSingleSiteDisabled for
+    "sampled", both before anything else happens (`require_exact_linear`).
+
+    The single site is Gaussian, so the saddle-point equations are closed-form and are iterated
+    by the damped Picard iteration of `fct.linear_meanfield` from the prior, with no sampling
+    and no randomness; the settings are cfg.solver's linear_* fields. UnconvergedSolveError
+    when it cannot converge (damping floor, sweep cap, a prior that is not normalisable, or
+    tilts that keep failing to be normalisable: `fct.linear_meanfield._check_infinite_residuals`).
+    The result is a SolveResult with no samplers and a history of EXACT_HISTORY_KEYS, one
+    entry per sweep (NET_KEYS only when `net` is given, and train_mse_net None without one).
+
+    With checkpoint_dir (requires config_hash): return its final.pt if present, else solve and
+    write final.pt (the solve is short, so there are no intermediate checkpoints). Without
+    checkpoint_dir nothing touches disk. `on_outer` is called with an `OuterSnapshot` after
+    every sweep run in this call. `net` is a single network (TypeError for an ensemble), used
+    only to compare: its kernels and train MSE enter the history.
+    """
+    require_exact_linear(phi, cfg)
+    _check_single_net(net)
+    if checkpoint_dir is not None and not config_hash:
+        raise ValueError("checkpoint_dir needs a non-empty config_hash to guard against reuse")
+    prob = _make_problem(X, Y, L, lambda_w, lambda_r, phi, g, cfg)
+    final = None if checkpoint_dir is None else Path(checkpoint_dir) / FINAL_NAME
+    if final is not None and final.exists():
+        payload = load_artefact(final, config_hash, prob.dev)
+        log(f"loaded finished solve from {final} ({len(payload['history']['outer_step'])} sweeps)")
+        history = _history_from_lists(payload["history"])
+        return SolveResult(payload["Phi"].to(F64), payload["Phi_hat"].to(F64), history, [])
+    result, net_Phi = _solve_exact(prob, net, log, on_outer)
+    if final is not None:
+        save_artefact(final, _exact_payload(result, net_Phi, cfg), config_hash)
+    return result
+
+
+def _check_single_net(net: MLP | None) -> None:
+    if isinstance(net, EnsembleMLP):
+        raise TypeError(
+            f"the solver compares with one network, got an ensemble of B={net.B}; "
+            "pass one member (net.member(b))"
+        )
+
+
+def _net_reference(prob: _Problem, net: MLP | None) -> tuple[torch.Tensor | None, float | None]:
+    """The net's kernels at the solver's inputs (float64) and its train MSE, or (None, None)."""
+    if net is None:
+        return None, None
+    X_net = prob.X.to(net.dtype)
+    net_Phi, _ = empirical_kernels(net, X_net)
+    with torch.no_grad():
+        _, Z = net(X_net)
+    return net_Phi.to(F64), ((prob.Y - Z.to(F64)) ** 2).mean().item()
+
+
+def _linear_problem(prob: _Problem) -> lin.LinearProblem:
+    return lin.LinearProblem(
+        Phi0=prob.Phi0,
+        Y=prob.Y,
+        L=prob.L,
+        prior_scale=prob.prior_scale,
+        g=prob.g,
+        alpha=prob.alpha,
+        rate_tilt=prob.rate_tilt,
+        learning_prefactor=prob.lp,
+    )
+
+
+def _iteration_settings(c: SolverConfig) -> lin.IterationSettings:
+    return lin.IterationSettings(
+        tol=c.linear_tol, eta=c.linear_eta, eta_min=c.linear_eta_min, max_sweeps=c.linear_max_sweeps
+    )
+
+
+def _exact_record(
+    prob: _Problem,
+    k: int,
+    elapsed: float,
+    sweep: lin.Sweep,
+    net_Phi: torch.Tensor | None,
+    mse_net: float | None,
+) -> dict:
+    """The history entry of sweep k (per-layer quantities as numpy arrays)."""
+    Phi = sweep.point.Phi
+    rec = {
+        "outer_step": k,
+        "time": elapsed,
+        "exact_resid": sweep.point.resid.copy(),
+        "exact_step": sweep.step.copy(),
+        "exact_error_estimate": sweep.error_estimate,
+        "exact_learned": sweep.learned.copy(),
+        "exact_learned_resolved": sweep.learned_resolved.copy(),
+        "exact_prior_converged": sweep.prior_converged,
+        "exact_eta": sweep.eta,
+        "exact_n_halved": sweep.n_halved,
+        "train_mse_theory": _learning_pieces(prob, Phi[-1])[3],
+        "train_mse_net": mse_net,
+    }
+    if net_Phi is not None:
+        rec["align_net"] = np.array([kernel_alignment(Phi[l], net_Phi[l]) for l in range(prob.L)])
+        rec["dist_net"] = np.array([relative_fro(Phi[l], net_Phi[l]) for l in range(prob.L)])
+    return rec
+
+
+def _solve_exact(
+    prob: _Problem, net: MLP | None, log: Log, on_outer: OnOuter | None
+) -> tuple[SolveResult, torch.Tensor | None]:
+    """Run the exact linear iteration, recording the history; also returns the net's kernels
+    (None without a net) for the payload. The Y = 0 reference solve runs first and is logged;
+    history["time"] counts from its end, so it times the data solve alone."""
+    net_Phi, mse_net = _net_reference(prob, net)
+    keys = [k for k in EXACT_HISTORY_KEYS if net is not None or k not in NET_KEYS]
+    history: History = {k: [] for k in keys}
+    problem, settings = _linear_problem(prob), _iteration_settings(prob.solver)
+    reference = lin.reference_saddle(problem, settings, log)
+    t_start = time.time()
+
+    def on_sweep(k: int, sweep: lin.Sweep) -> None:
+        rec = _exact_record(prob, k, time.time() - t_start, sweep, net_Phi, mse_net)
+        for key in keys:
+            history[key].append(rec[key])
+        if k % prob.solver.log_int == 0:
+            log(
+                f"sweep {k}: residual {sweep.point.resid.max():.3g}, kernel change per unit "
+                f"damping {sweep.step.max():.3g}, eta {sweep.eta:g}"
+            )
+        if on_outer is not None:
+            p = sweep.point
+            snapshot = {key: list(v) for key, v in history.items()}
+            on_outer(OuterSnapshot(k, snapshot, p.Phi.clone(), p.Phi_hat_new.clone()))
+
+    try:
+        last = lin.solve_linear(problem, settings, on_sweep, reference)
+    except lin.LinearIterationError as err:
+        raise UnconvergedSolveError(str(err)) from err
+    log(f"exact linear solve converged in {len(history['outer_step'])} sweeps")
+    return SolveResult(last.Phi, last.Phi_hat_new, history, []), net_Phi
+
+
+def _exact_payload(result: SolveResult, net_Phi: torch.Tensor | None, cfg: MeanFieldConfig) -> dict:
+    """final.pt of an exact solve. `net_Phi` is what `fct.exp` reads to tell a solve made
+    without the net; `meanfield_config` records the full section for provenance."""
+    return {
+        "single_site": "exact",
+        "meanfield_config": cfg.model_dump(),
+        "Phi": result.Phi,
+        "Phi_hat": result.Phi_hat,
+        "history": _history_to_lists(result.history),
+        "net_Phi": net_Phi,
+    }
+
+
+def _solve_sampled(
+    X: torch.Tensor,
+    Y: torch.Tensor,
+    L: int,
+    lambda_w: float,
+    lambda_r: float,
+    phi: Activation,
+    g: float,
+    cfg: MeanFieldConfig,
+    net: MLP | None = None,
+    log: Log = print,
+    checkpoint_dir: Path | None = None,
+    config_hash: str = "",
+    on_outer: OnOuter | None = None,
+) -> SolveResult:
+    """The sampled solve: not reachable from the public API (`solve` raises for every case it
+    would serve: a nonlinear phi, or a linear one with linear_single_site="sampled"), and kept
+    with its tests so that it is in working order once those cases are enabled.
+
+    Solve  min_Φ max_Φ̂ S(Φ, Φ̂)  by Algorithm 1 of arXiv:2502.07998 with the
     single-site expectations estimated by persistent HMC (cfg.solver.sampler="hmc") or by
     importance sampling from the prior ("importance").
 
@@ -1433,11 +1660,7 @@ def solve(
     `net` is a single network: TypeError for an ensemble (`fct.model.EnsembleMLP`); pass
     one of its members (`net.member(b)`).
     """
-    if isinstance(net, EnsembleMLP):
-        raise TypeError(
-            f"the solver compares with one network, got an ensemble of B={net.B}; "
-            "pass one member (net.member(b))"
-        )
+    _check_single_net(net)
     if checkpoint_dir is not None and not config_hash:
         raise ValueError("checkpoint_dir needs a non-empty config_hash to guard against reuse")
     t_call = time.time()
@@ -1512,12 +1735,15 @@ def run_meanfield(
     on_outer: OnOuter | None = None,
 ) -> SolveResult:
     """Solve on the first cfg.meanfield.n_points training points, caching under
-    CACHE_DIR/meanfield (returns final.pt if present, resumes from a checkpoint otherwise).
+    CACHE_DIR/meanfield (returns final.pt if present).
     The constants of the action follow the network (`network_constants`, beta from
     `resolve_beta`) unless `meanfield` sets them.
     `on_outer` is passed to `solve`.
-    Raises SpatialPriorUnsupportedError if cfg.spatial is set, and ReadoutUnsupportedError if
-    cfg.net.readout is not "N" (both checked before any file access)."""
+    Raises, before any file access: NonlinearMeanFieldDeferred unless cfg.net.phi is "id",
+    SampledLinearSingleSiteDisabled for a linear one solved "sampled"
+    (`require_exact_linear`), ReadoutUnsupportedError if cfg.net.readout is not "N", and
+    SpatialPriorUnsupportedError if cfg.spatial is set."""
+    require_exact_linear(cfg.net.phi, cfg.meanfield)
     if cfg.net.readout != "N":
         raise ReadoutUnsupportedError(
             f"the mean-field solver describes the 1/N readout, but net.readout is "
