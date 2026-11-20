@@ -1,7 +1,7 @@
 ---
 type: infrastructure
 complexity: complex
-status: awaiting your confirmation
+status: in progress
 ---
 
 <!-- status: todo | in progress | in review | done | blocked |
@@ -29,7 +29,7 @@ With φ = id the site density is N(0, Σ_l) · exp(-½ hᵀT_l h), so ln Z_l = -
   s(Σ⁻¹ - Σ⁻¹⟨hhᵀ⟩Σ⁻¹) rewritten without Σ⁻¹ (Woodbury), so no Φ_l is inverted.
 - (c) Φ̂_L = -2c A Y Yᵀ A, A = (αI + Φ_L)⁻¹ (unchanged, `_last_stein_target`).
 
-## Iteration (proposed)
+## Iteration (confirmed by the PI, 2026-11-20)
 - Start at Φ̂ = 0 (the prior; always normalisable).
 - One sweep: forward through (a) for l = 1..L, then back through (c), (b) to get Φ̂_new. Damped
   update Φ̂ ← (1-η)Φ̂ + η Φ̂_new, η from `solver` settings (start 1).
