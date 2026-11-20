@@ -1,0 +1,433 @@
+"""The exact mean-field solve of a linear network (phi = id) and the deferral of every other phi.
+
+The oracles here never call the code under test to build their reference:
+- L = 1 with an orthonormal teacher: X Xᵀ and Y Yᵀ share an eigenbasis, so the saddle point is
+  diagonal in it and each eigenmode solves one scalar equation, found here by bisection;
+- any L: the closed-form Gaussian action S(Φ, Φ̂) is differentiated by autograd (slogdet of
+  I + T Σ, never the square root or the Woodbury form the solver uses), and its gradients must
+  vanish at the returned point;
+- the prior limit, written down directly.
+"""
+
+import json
+import math
+
+import numpy as np
+import pytest
+import torch
+
+import fct.meanfield as mf
+from fct.activations import identity
+from fct.cli import main
+from fct.config import Config, DataConfig, MeanFieldConfig, NetConfig, TrainConfig, save_config
+from fct.data import Dataset
+from fct.meanfield import (
+    NonlinearMeanFieldDeferred,
+    SampledLinearSingleSiteDisabled,
+    UnconvergedSolveError,
+    load_meanfield,
+    meanfield_hash,
+    run_meanfield,
+    solve,
+)
+from fct.model import make_net
+
+F64 = {"device": "cpu", "dtype": torch.float64}
+NONLINEAR = {"tanh": torch.tanh, "relu": torch.relu, "sigmoid": torch.sigmoid}
+
+
+def seeded(seed):
+    return torch.Generator(device="cpu").manual_seed(seed)
+
+
+def silent(_msg):
+    pass
+
+
+def constants(**overrides) -> MeanFieldConfig:
+    """Every constant of the action set explicitly, so `lambda_w` / `lambda_r` passed to `solve`
+    are ignored and the oracles read the same numbers from here."""
+    base = {"prior_scale": 1.5, "alpha": 0.4, "learning_prefactor": 0.5, "rate_tilt": 0.2}
+    return MeanFieldConfig(**{**base, **overrides})
+
+
+def solve_id(X, Y, L, cfg, g=1.0, **kwargs):
+    return solve(X, Y, L, 1.0, 0.0, identity, g, cfg, log=silent, **kwargs)
+
+
+def rel(a: torch.Tensor, b: torch.Tensor) -> float:
+    return ((a - b).norm() / b.norm()).item()
+
+
+# ----------------------------------------------------------------------------- the deferral
+@pytest.mark.parametrize("name", sorted(NONLINEAR))
+def test_solve_defers_every_nonlinear_phi_before_any_work(name, tmp_path):
+    X, Y = torch.randn(4, 3, **F64), torch.randn(4, 1, **F64)
+    lines = []
+    with pytest.raises(NonlinearMeanFieldDeferred, match="relu-tilt-rule"):
+        solve(X, Y, 1, 1.0, 0.0, NONLINEAR[name], 1.0, MeanFieldConfig(), log=lines.append,
+              checkpoint_dir=tmp_path / "mf", config_hash="h")  # fmt: skip
+    assert issubclass(NonlinearMeanFieldDeferred, NotImplementedError)
+    assert lines == [] and not (tmp_path / "mf").exists()
+
+
+def test_the_sampled_linear_single_site_is_deliberately_disabled(tmp_path):
+    X, Y = torch.randn(4, 3, **F64), torch.randn(4, 1, **F64)
+    cfg = MeanFieldConfig(linear_single_site="sampled")
+    with pytest.raises(SampledLinearSingleSiteDisabled, match="deliberately disabled"):
+        solve(X, Y, 1, 1.0, 0.0, identity, 1.0, cfg, log=silent)
+    assert issubclass(SampledLinearSingleSiteDisabled, NotImplementedError)
+
+
+def small_config(phi="id", **meanfield):
+    return Config(
+        data=DataConfig(P=12, D_in=8),
+        net=NetConfig(N=16, L=2, phi=phi),
+        train=TrainConfig(weight_lambda=0.5, rate_lambda=1e-2),
+        meanfield=MeanFieldConfig(n_points=10, beta=10.0, **meanfield),
+        device="cpu",
+    )
+
+
+def small_dataset(cfg):
+    x = torch.randn(cfg.data.P, cfg.data.D_in, generator=seeded(60), **F64)
+    y = torch.randn(cfg.data.P, cfg.data.d, generator=seeded(61), **F64)
+    return Dataset(x=x, y=y, Q=None, period=None)
+
+
+@pytest.mark.parametrize("name", sorted(NONLINEAR))
+def test_run_meanfield_defers_every_nonlinear_phi_before_any_work(name, tmp_path):
+    with pytest.raises(NonlinearMeanFieldDeferred, match="relu-tilt-rule"):
+        run_meanfield(small_config(name), None, None, tmp_path, log=silent)  # type: ignore[arg-type]
+    assert list(tmp_path.iterdir()) == []
+
+
+def test_run_meanfield_refuses_the_sampled_linear_single_site(tmp_path):
+    cfg = small_config(linear_single_site="sampled")
+    with pytest.raises(SampledLinearSingleSiteDisabled):
+        run_meanfield(cfg, None, None, tmp_path, log=silent)  # type: ignore[arg-type]
+    assert list(tmp_path.iterdir()) == []
+
+
+TINY_CLI = [
+    "data.P=32", "data.D_in=8", "net.N=8", "net.L=2", "train.n_epochs=2", "train.save_int=1",
+    "train.log_int=1", "meanfield.n_points=8", "device=cpu",
+]  # fmt: skip
+
+
+def _cli_init(cache, phi):
+    args = ["init", str(cache)]
+    for kv in [*TINY_CLI, f"net.phi={phi}"]:
+        args += ["--set", kv]
+    assert main(args) == 0
+
+
+@pytest.mark.parametrize("name", sorted(NONLINEAR))
+def test_the_cli_solve_defers_every_nonlinear_phi_in_one_line(name, tmp_path, capsys):
+    _cli_init(tmp_path, name)
+    capsys.readouterr()
+    assert main(["solve", str(tmp_path)]) == 1
+    err = capsys.readouterr().err.strip()
+    assert err.startswith("error:") and "relu-tilt-rule" in err and "\n" not in err
+    assert not (tmp_path / "meanfield").exists()
+
+
+@pytest.mark.parametrize("name", sorted(NONLINEAR))
+def test_the_exp_solve_stage_defers_every_nonlinear_phi(name, tmp_path, capsys):
+    assert main(["exp", "init", str(tmp_path), "--preset", "tiny"]) == 0
+    exp_file = tmp_path / "exp.json"
+    exp = json.loads(exp_file.read_text())
+    exp["axes"] = {"net.phi": [name]}
+    exp_file.write_text(json.dumps(exp))
+    capsys.readouterr()
+    assert main(["exp", "run", str(tmp_path), "--index", "0", "--stage", "solve"]) == 1
+    err = capsys.readouterr().err.strip()
+    assert err.startswith("error:") and "relu-tilt-rule" in err and "\n" not in err
+    assert not list(tmp_path.rglob("meanfield"))
+
+
+# ----------------------------------------------------------------------------- L = 1 oracle
+def scalar_mode(sigma, y, alpha, c, lam) -> float:
+    """The physical root of φ = σ / (1 + (λ_r - 2c y/(α+φ)²) σ) by bisection: φ D(φ) - σ is
+    increasing where D > 0 (D grows with φ), negative at the left end of that region and
+    positive for large φ, so the root there is unique."""
+    if sigma == 0.0:
+        return 0.0
+
+    def D(phi):
+        return 1.0 + (lam - 2.0 * c * y / (alpha + phi) ** 2) * sigma
+
+    edge = math.sqrt(2.0 * c * y * sigma / (1.0 + lam * sigma)) - alpha  # D(edge) = 0
+    lo = max(0.0, edge)
+    hi = max(1.0, 2.0 * lo)
+    while hi * D(hi) - sigma <= 0:
+        hi *= 2.0
+    for _ in range(200):
+        mid = 0.5 * (lo + hi)
+        if mid * D(mid) - sigma > 0:
+            hi = mid
+        else:
+            lo = mid
+    return 0.5 * (lo + hi)
+
+
+def orthonormal_teacher(P, D_in, x_eig, y_eig, seed):
+    """X (P, D_in) and Y (P, P) with X Xᵀ / D_in = U diag(x_eig, 0...) Uᵀ and Y Yᵀ = U diag(y_eig) Uᵀ
+    for one random orthonormal U: modes D_in..P-1 have σ = 0."""
+    U, _ = torch.linalg.qr(torch.randn(P, P, generator=seeded(seed), **F64))
+    x = torch.tensor(x_eig, **F64)
+    X = U[:, :D_in] * (x * D_in).sqrt()
+    Y = U * torch.tensor(y_eig, **F64).sqrt()
+    return X, Y, U
+
+
+X_EIG = [0.4, 0.7, 1.0, 1.3, 1.6, 2.0]
+Y_EIG = [0.5, 1.0, 2.0, 0.0, 0.3, 1.5, 1.0, 0.7, 0.0, 2.0]  # last four modes: σ = 0
+
+
+def test_l1_matches_the_per_eigenmode_scalar_oracle_including_sigma_zero_modes():
+    P, D_in = 10, 6
+    X, Y, U = orthonormal_teacher(P, D_in, X_EIG, Y_EIG, seed=3)
+    cfg = constants()
+    s0, alpha, c, lam = 1.5, 0.4, 0.5, 0.2
+    sig = [s0 * x for x in X_EIG] + [0.0] * (P - D_in)
+    phi = [scalar_mode(sg, y, alpha, c, lam) for sg, y in zip(sig, Y_EIG, strict=True)]
+    phi_hat = [-2.0 * c * y / (alpha + p) ** 2 for p, y in zip(phi, Y_EIG, strict=True)]
+    Phi_ref = U @ torch.diag(torch.tensor(phi, **F64)) @ U.T
+    Phi_hat_ref = U @ torch.diag(torch.tensor(phi_hat, **F64)) @ U.T
+
+    result = solve_id(X, Y, 1, cfg)
+
+    assert result.samplers == []
+    assert rel(result.Phi[0], Phi_ref) < 1e-8
+    assert rel(result.Phi_hat[0], Phi_hat_ref) < 1e-8
+    modes = torch.diagonal(U.T @ result.Phi[0] @ U)
+    for k, p in enumerate(phi):
+        if p == 0.0:
+            assert abs(modes[k].item()) < 1e-12 * max(phi)
+        else:
+            assert modes[k].item() == pytest.approx(p, rel=1e-8)
+
+
+# ----------------------------------------------------------------------------- autograd oracle
+def gaussian_action(Phi, Phi_hat, Phi0, Y, s0, g, alpha, c, lam):
+    """S = -½ Σ_l Tr Φ_l Φ̂_l + c Tr[Yᵀ(αI + Φ_L)⁻¹Y] + ½ Σ_l ln det(I + T_l Σ_l), with
+    Σ_1 = s0 Φ0, Σ_l = s0 g² Φ_{l-1}, T_l = Φ̂_l + λ_r I: -ln Z_l of a Gaussian single site."""
+    P = Phi0.shape[0]
+    eye = torch.eye(P, **F64)
+    S = c * torch.trace(Y.T @ torch.linalg.solve(alpha * eye + Phi[-1], Y))
+    for l in range(len(Phi)):
+        Sigma = s0 * Phi0 if l == 0 else s0 * g**2 * Phi[l - 1]
+        sign, logdet = torch.linalg.slogdet(eye + (Phi_hat[l] + lam * eye) @ Sigma)
+        assert sign.item() > 0, f"layer {l}: I + T Σ has a negative determinant"
+        S = S - 0.5 * torch.trace(Phi[l] @ Phi_hat[l]) + 0.5 * logdet
+    return S
+
+
+def action_gradients(result, X, Y, s0, g, alpha, c, lam):
+    L = result.Phi.shape[0]
+    Phi = [result.Phi[l].clone().requires_grad_(True) for l in range(L)]
+    Phi_hat = [result.Phi_hat[l].clone().requires_grad_(True) for l in range(L)]
+    Phi0 = X @ X.T / X.shape[1]
+    S = gaussian_action(Phi, Phi_hat, Phi0, Y, s0, g, alpha, c, lam)
+    grads = torch.autograd.grad(S, [*Phi, *Phi_hat])
+    return grads[:L], grads[L:]
+
+
+@pytest.mark.parametrize(("L", "D_in"), [(1, 12), (2, 12), (3, 12), (2, 5)])
+def test_the_gaussian_action_is_stationary_at_the_returned_point(L, D_in):
+    """D_in = 5 < P makes Φ0, and every Φ_l, singular."""
+    P, g, s0, alpha, c, lam = 8, 1.3, 1.5, 0.4, 0.5, 0.2
+    X = torch.randn(P, D_in, generator=seeded(20 + L), **F64)
+    Y = 0.8 * torch.randn(P, 3, generator=seeded(30 + L), **F64)
+    result = solve_id(X, Y, L, constants(), g=g)
+
+    d_Phi, d_Phi_hat = action_gradients(result, X, Y, s0, g, alpha, c, lam)
+    for l in range(L):
+        assert d_Phi_hat[l].norm() / result.Phi[l].norm() < 1e-8, l
+        assert d_Phi[l].norm() / result.Phi_hat[l].norm() < 1e-8, l
+    # The data tilt is of the order of the kernel's inverse scale, so stationarity is not trivial.
+    assert result.Phi_hat[-1].norm() * result.Phi[-1].diagonal().mean() > 0.1
+
+
+# ----------------------------------------------------------------------------- the prior limit
+@pytest.mark.parametrize("L", [1, 3])
+def test_without_targets_and_rate_tilt_the_kernels_are_the_prior_kernels(L):
+    P, D_in, g, s0 = 7, 4, 1.2, 1.5
+    X = torch.randn(P, D_in, generator=seeded(40), **F64)
+    Y = torch.zeros(P, 2, **F64)
+    result = solve_id(X, Y, L, constants(rate_tilt=0.0), g=g)
+    prior = s0 * X @ X.T / D_in
+    for l in range(L):
+        torch.testing.assert_close(result.Phi[l], prior, rtol=1e-14, atol=0)
+        assert torch.count_nonzero(result.Phi_hat[l]) == 0
+        prior = s0 * g**2 * prior
+
+
+def test_without_targets_a_rate_tilt_gives_the_tilted_gaussian_kernel():
+    """Y = 0, L = 1: Φ = (Σ⁻¹ + λ_r I)⁻¹ = Σ(I + λ_r Σ)⁻¹, Φ̂ = 0."""
+    P, D_in, s0, lam = 6, 6, 1.5, 0.2
+    X = torch.randn(P, D_in, generator=seeded(41), **F64)
+    result = solve_id(X, torch.zeros(P, 1, **F64), 1, constants())
+    Sigma = s0 * X @ X.T / D_in
+    expected = torch.linalg.inv(torch.linalg.inv(Sigma) + lam * torch.eye(P, **F64))
+    torch.testing.assert_close(result.Phi[0], expected, rtol=1e-10, atol=0)
+    assert torch.count_nonzero(result.Phi_hat[0]) == 0
+
+
+# ----------------------------------------------------------------------------- damping
+def one_strong_mode():
+    """Φ0 = I (P = 4) and one target mode with 2c y σ/(α + σ)² = 3.3 > 1: the undamped first
+    step, from the prior, has 1 + Φ̂σ < 0 on that mode (not normalisable); η = 1/4 is."""
+    P = 4
+    X = math.sqrt(P) * torch.eye(P, **F64)
+    Y = torch.zeros(P, 1, **F64)
+    Y[0, 0] = 2.0  # y = 4 on the first basis vector
+    return X, Y, constants(prior_scale=1.0, alpha=0.1, rate_tilt=0.0)
+
+
+def test_a_non_normalisable_undamped_step_is_cured_by_halving_and_converges():
+    X, Y, cfg = one_strong_mode()
+    result = solve_id(X, Y, 1, cfg)
+    h = result.history
+    assert h["exact_n_halved"][0] == 2 and h["exact_eta"][0] == 0.25
+    expected = scalar_mode(1.0, 4.0, 0.1, 0.5, 0.0)
+    assert result.Phi[0, 0, 0].item() == pytest.approx(expected, rel=1e-8)
+    assert result.Phi[0, 1, 1].item() == pytest.approx(1.0, rel=1e-12)
+    assert max(h["exact_resid"][-1]) < cfg.solver.linear_tol
+
+
+def test_a_problem_without_a_normalisable_fixed_point_raises_and_writes_nothing(tmp_path):
+    """λ_r = -2 with Σ = I: every tilt Φ̂ ≼ 0 (which (c) always gives at L = 1) leaves
+    I + Σ^½ T Σ^½ ≼ (1 + λ_r) I = -I, so no normalisable fixed point exists."""
+    P = 4
+    X = math.sqrt(P) * torch.eye(P, **F64)
+    Y = torch.ones(P, 1, **F64)
+    cfg = constants(prior_scale=1.0, rate_tilt=None)
+    with pytest.raises(UnconvergedSolveError, match="normalisable"):
+        solve(X, Y, 1, 1.0, -2.0, identity, 1.0, cfg, log=silent, checkpoint_dir=tmp_path,
+              config_hash="h")  # fmt: skip
+    assert list(tmp_path.iterdir()) == []
+
+
+def test_reaching_the_damping_floor_raises():
+    X, Y, cfg = one_strong_mode()
+    cfg = cfg.model_copy(update={"solver": cfg.solver.model_copy(update={"linear_eta_min": 0.3})})
+    with pytest.raises(UnconvergedSolveError, match="linear_eta_min"):
+        solve_id(X, Y, 1, cfg)
+
+
+def test_reaching_the_sweep_cap_raises():
+    X = torch.randn(6, 6, generator=seeded(50), **F64)
+    Y = torch.randn(6, 2, generator=seeded(51), **F64)
+    cfg = constants()
+    cfg = cfg.model_copy(update={"solver": cfg.solver.model_copy(update={"linear_max_sweeps": 2})})
+    with pytest.raises(UnconvergedSolveError, match="linear_max_sweeps"):
+        solve_id(X, Y, 2, cfg)
+
+
+def test_the_history_has_one_entry_per_sweep_and_the_live_callback_sees_each():
+    X = torch.randn(6, 6, generator=seeded(52), **F64)
+    Y = torch.randn(6, 2, generator=seeded(53), **F64)
+    seen = []
+    result = solve_id(X, Y, 2, constants(), on_outer=seen.append)
+    h = result.history
+    n = len(h["outer_step"])
+    assert h["outer_step"] == list(range(n)) and n > 1
+    assert set(h) == set(mf.EXACT_HISTORY_KEYS) - set(mf.NET_KEYS)
+    assert all(len(v) == n for v in h.values())
+    assert [s.outer for s in seen] == h["outer_step"]
+    torch.testing.assert_close(seen[-1].Phi, result.Phi, rtol=0, atol=0)
+    assert all(h["exact_step"][k].shape == (2,) for k in range(n))
+
+
+# ----------------------------------------------------------------------------- run / load / hash
+@pytest.fixture
+def cached_linear_run(tmp_path):
+    cfg = small_config()
+    dataset = small_dataset(cfg)
+    net = make_net(cfg.net, cfg.data.D_in, cfg.data.d, "cpu", torch.float64)
+    result = run_meanfield(cfg, dataset, net, tmp_path, log=silent)
+    return cfg, dataset, net, tmp_path, result
+
+
+def test_run_meanfield_caches_and_load_meanfield_round_trips(cached_linear_run, monkeypatch):
+    cfg, dataset, net, cache_dir, first = cached_linear_run
+    final = cache_dir / "meanfield" / "final.pt"
+    assert sorted(p.name for p in final.parent.iterdir()) == ["final.pt"]
+
+    def forbidden(*args, **kwargs):
+        raise AssertionError("solved again although final.pt exists")
+
+    monkeypatch.setattr(mf, "_solve_exact", forbidden)
+    lines = []
+    second = run_meanfield(cfg, dataset, net, cache_dir, log=lines.append)
+    assert lines == [f"loaded finished solve from {final} ({len(first.history['outer_step'])} sweeps)"]
+    torch.testing.assert_close(second.Phi, first.Phi, rtol=0, atol=0)
+    torch.testing.assert_close(second.Phi_hat, first.Phi_hat, rtol=0, atol=0)
+
+    Phi, Phi_hat, history = load_meanfield(cache_dir, cfg, "cpu")
+    torch.testing.assert_close(Phi, first.Phi, rtol=0, atol=0)
+    torch.testing.assert_close(Phi_hat, first.Phi_hat, rtol=0, atol=0)
+    assert set(history) == set(mf.EXACT_HISTORY_KEYS)
+    for key in ("exact_resid", "exact_step", "align_net"):
+        for a, b in zip(history[key], first.history[key], strict=True):
+            assert isinstance(a, np.ndarray) and (a == b).all(), key
+    assert history["exact_eta"] == first.history["exact_eta"]
+
+
+def test_the_cached_linear_result_records_its_net_and_its_single_site(cached_linear_run):
+    from fct.cache import read_field
+
+    _, _, _, cache_dir, _ = cached_linear_run
+    final = cache_dir / "meanfield" / "final.pt"
+    assert read_field(final, "net_Phi") is not None
+    assert read_field(final, "single_site") == "exact"
+
+
+# The hash of a default config on a linear network, pinned: a change here makes every cached
+# exact solve stale, which must be deliberate.
+PINNED_DEFAULT_ID_HASH = "PIN_ME"
+
+
+def test_the_exact_result_hash_of_a_default_linear_config_is_pinned():
+    assert meanfield_hash(Config(net=NetConfig(phi="id"))) == PINNED_DEFAULT_ID_HASH
+
+
+def _with_solver(cfg: Config, **solver) -> Config:
+    mfc = cfg.meanfield.model_copy(
+        update={"solver": cfg.meanfield.solver.model_copy(update=solver)}
+    )
+    return cfg.model_copy(update={"meanfield": mfc})
+
+
+def test_the_exact_hash_ignores_the_sampler_and_covers_the_iteration():
+    cfg = Config(net=NetConfig(phi="id"))
+    h = meanfield_hash(cfg)
+    assert meanfield_hash(_with_solver(cfg, n_chains=7, sampler="importance", seed=3)) == h
+    assert meanfield_hash(_with_solver(cfg, linear_tol=1e-9)) != h
+    assert meanfield_hash(_with_solver(cfg, linear_eta_min=1e-3)) != h
+    assert meanfield_hash(_with_solver(cfg, linear_max_sweeps=5)) != h
+    assert meanfield_hash(_with_solver(cfg, linear_eta=0.5)) != h
+    other = cfg.model_copy(update={"meanfield": cfg.meanfield.model_copy(update={"alpha": 2.0})})
+    assert meanfield_hash(other) != h
+
+
+def test_linear_single_site_is_hashed_only_at_its_non_default_value():
+    default = Config()
+    payload = default.meanfield.hash_payload(default.net.phi)
+    assert "linear_single_site" not in payload
+    sampled = MeanFieldConfig(linear_single_site="sampled")
+    assert sampled.hash_payload("tanh")["linear_single_site"] == "sampled"
+    assert sampled.hash_payload("id")["linear_single_site"] == "sampled"
+    # the exact fields enter only an exact linear payload
+    assert "linear_tol" not in default.meanfield.hash_payload("tanh")
+    assert "linear_tol" not in sampled.hash_payload("id")
+
+
+def test_a_saved_linear_config_round_trips(tmp_path):
+    cfg = small_config(linear_single_site="sampled")
+    save_config(cfg, tmp_path / "config.json")
+    assert json.loads((tmp_path / "config.json").read_text())["meanfield"][
+        "linear_single_site"
+    ] == "sampled"

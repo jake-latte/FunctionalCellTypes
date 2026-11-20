@@ -1,4 +1,7 @@
-"""Tests for the mean-field saddle-point solver.
+"""Tests for the sampled mean-field solver (`fct.meanfield._solve_sampled`), which the public
+API no longer reaches (`solve` raises for every case it served), kept so that it stays in
+working order; and of `run_meanfield` / `load_meanfield`, on linear configs, which they solve
+exactly (the exact solve itself is tested in test_linear_meanfield).
 
 The correctness test uses a problem whose saddle point is known in closed form (L=1, linear
 phi, no rate tilt: the single-site density is Gaussian); the reference is computed here by
@@ -17,8 +20,8 @@ import torch
 
 import fct.config
 import fct.meanfield as mf
-from fct.activations import identity
-from fct.cache import StaleCacheError
+from fct.activations import get_phi, identity
+from fct.cache import StaleCacheError, cache_paths
 from fct.config import Config, DataConfig, MeanFieldConfig, NetConfig, TrainConfig
 from fct.data import Dataset
 from fct.hmc import SingleSiteHMC, project_tilt, relative_fro
@@ -32,7 +35,7 @@ from fct.meanfield import (
     net_kernels,
     readout_activities,
     run_meanfield,
-    solve,
+    _solve_sampled,
 )
 from fct.model import make_net
 from fct.spatial import SpatialConfig
@@ -115,7 +118,7 @@ def linear_cfg(**overrides):
 def linear_solution(linear_problem):
     X, Y = linear_problem
     start = time.perf_counter()
-    result = solve(X, Y, 1, LAMBDA_W, 0.0, identity, 1.0, linear_cfg(), log=silent)
+    result = _solve_sampled(X, Y, 1, LAMBDA_W, 0.0, identity, 1.0, linear_cfg(), log=silent)
     return result, time.perf_counter() - start
 
 
@@ -166,7 +169,7 @@ def test_a_solve_ending_unconverged_raises_and_writes_no_final(linear_problem, t
     X, Y = linear_problem
     cfg = linear_cfg(n_outer=2, save_int=1, tilt_tripwire_resid=1e-12)
     with pytest.raises(mf.UnconvergedSolveError, match="residual"):
-        solve(X, Y, 1, LAMBDA_W, 0.0, identity, 1.0, cfg, log=silent, checkpoint_dir=tmp_path,
+        _solve_sampled(X, Y, 1, LAMBDA_W, 0.0, identity, 1.0, cfg, log=silent, checkpoint_dir=tmp_path,
               config_hash="h0")  # fmt: skip
     assert not (tmp_path / "final.pt").exists()
     assert list(tmp_path.glob("ckpt_*.pt"))  # kept for inspection
@@ -190,7 +193,7 @@ def test_the_tripwire_reads_the_largest_residual_of_the_last_steps():
 def test_phihat_change_is_nan_after_a_step_from_a_zero_tilt(linear_problem):
     X, Y = linear_problem
     cfg = linear_cfg(n_outer=1, init="lazy", tilt_tripwire_resid=ANY_RESID)
-    h = solve(X, Y, 1, LAMBDA_W, 0.0, identity, 1.0, cfg, log=silent).history
+    h = _solve_sampled(X, Y, 1, LAMBDA_W, 0.0, identity, 1.0, cfg, log=silent).history
     assert np.isnan(h["phihat_change_rel"][0]).all()
 
 
@@ -201,14 +204,14 @@ def test_the_log_has_no_margin_for_a_bounded_phi():
         tilt_tripwire_resid=ANY_RESID,
     )  # fmt: skip
     lines = []
-    solve(X, Y, 1, 1e-3, 0.0, torch.tanh, 1.0, cfg, log=lines.append)
+    _solve_sampled(X, Y, 1, 1e-3, 0.0, torch.tanh, 1.0, cfg, log=lines.append)
     assert any("margin=n/a" in line for line in lines)
 
 
 def test_a_projection_needs_a_known_activation():
     X, Y = relu_problem(6, 8, seed=57)
     with pytest.raises(ValueError, match="normalisability rule"):
-        solve(X, Y, 1, 1e-3, 0.0, torch.nn.functional.softplus, 1.0, MeanFieldConfig(), log=silent)
+        _solve_sampled(X, Y, 1, 1e-3, 0.0, torch.nn.functional.softplus, 1.0, MeanFieldConfig(), log=silent)
 
 
 def assert_the_scale_bound_never_binds(history) -> None:
@@ -260,7 +263,7 @@ def test_solve_without_checkpoint_dir_never_writes(linear_problem, monkeypatch):
         n_outer=2, warmup_trans=10, n_trans=2, n_trans_outer=2, n_inner_max=2,
         tilt_tripwire_resid=ANY_RESID,
     )  # fmt: skip
-    result = solve(X, Y, 1, LAMBDA_W, 0.0, identity, 1.0, cfg, log=silent)
+    result = _solve_sampled(X, Y, 1, LAMBDA_W, 0.0, identity, 1.0, cfg, log=silent)
     assert len(result.history["outer_step"]) == 2
 
 
@@ -293,7 +296,7 @@ def test_smoke_relu_two_layers_with_net_is_fast_and_complete():
     )  # fmt: skip
     lines = []
     start = time.perf_counter()
-    result = solve(X, Y, 2, 1e-3, 1e-3, torch.relu, 1.0, cfg, net=net, log=lines.append)
+    result = _solve_sampled(X, Y, 2, 1e-3, 1e-3, torch.relu, 1.0, cfg, net=net, log=lines.append)
     seconds = time.perf_counter() - start
     print(f"\nsmoke L=2 relu P=16: {seconds:.1f}s")
     assert seconds < 60
@@ -348,7 +351,7 @@ def test_init_net_requires_a_net():
     X, Y = relu_problem(8, 8, seed=40)
     cfg = MeanFieldConfig(init="net", n_chains=16, n_outer=1)
     with pytest.raises(ValueError, match="init='net'"):
-        solve(X, Y, 2, 1e-3, 1e-3, torch.relu, 1.0, cfg, log=silent)
+        _solve_sampled(X, Y, 2, 1e-3, 1e-3, torch.relu, 1.0, cfg, log=silent)
 
 
 def test_init_net_runs():
@@ -357,14 +360,14 @@ def test_init_net_runs():
         beta=1e3, init="net", n_chains=32, n_outer=1, warmup_trans=5, n_inner_max=2, seed=0,
         tilt_tripwire_resid=ANY_RESID,
     )  # fmt: skip
-    result = solve(X, Y, 2, 1e-3, 1e-3, torch.relu, 1.0, cfg, net=small_net(8), log=silent)
+    result = _solve_sampled(X, Y, 2, 1e-3, 1e-3, torch.relu, 1.0, cfg, net=small_net(8), log=silent)
     assert torch.isfinite(result.Phi).all()
 
 
 def test_checkpoint_dir_needs_a_hash(tmp_path):
     X, Y = relu_problem(8, 8, seed=42)
     with pytest.raises(ValueError, match="config_hash"):
-        solve(X, Y, 2, 1e-3, 1e-3, torch.relu, 1.0, MeanFieldConfig(), checkpoint_dir=tmp_path)
+        _solve_sampled(X, Y, 2, 1e-3, 1e-3, torch.relu, 1.0, MeanFieldConfig(), checkpoint_dir=tmp_path)
 
 
 # ----------------------------------------------------------------------------- resume
@@ -408,7 +411,7 @@ def interrupt_on_call(monkeypatch, n):
 
 
 def solve_relu(X, Y, cfg, net=None, **kwargs):
-    return solve(X, Y, 2, 1e-3, 1e-3, torch.relu, 1.0, cfg, net=net, log=silent, **kwargs)
+    return _solve_sampled(X, Y, 2, 1e-3, 1e-3, torch.relu, 1.0, cfg, net=net, log=silent, **kwargs)
 
 
 # The chain state is checkpointed in h-coordinates (float64) and re-whitened on load.  For
@@ -456,10 +459,10 @@ def test_resume_refuses_a_checkpoint_with_the_other_net_setting(
 
 
 # ----------------------------------------------------------------------------- run / load
-def small_config(beta=1e3):
+def small_config(beta=1e3, phi="relu"):
     return Config(
         data=DataConfig(P=12, D_in=8),
-        net=NetConfig(N=16, L=2, phi="relu"),
+        net=NetConfig(N=16, L=2, phi=phi),
         train=TrainConfig(weight_lambda=1e-3, rate_lambda=1e-3),
         meanfield=MeanFieldConfig(
             n_points=10,
@@ -482,16 +485,36 @@ def small_dataset(cfg):
     return Dataset(x=x, y=y, Q=None, period=None)
 
 
+def run_sampled(cfg, dataset, net, cache_dir, log=silent):
+    """What `run_meanfield` does, by the sampled solve, which it no longer reaches: solve on the
+    config's points and constants, cached under its result hash."""
+    X, Y = mf._solver_inputs(dataset, cfg)
+    meanfield = cfg.meanfield.model_copy(update={"beta": mf.resolve_beta(cfg)})
+    return _solve_sampled(
+        X, Y, cfg.net.L, cfg.train.weight_lambda, cfg.train.rate_lambda, get_phi(cfg.net.phi),
+        cfg.net.g, meanfield, net=net, log=log, checkpoint_dir=cache_paths(cache_dir).meanfield,
+        config_hash=mf.meanfield_hash(cfg),
+    )  # fmt: skip
+
+
 @pytest.fixture
 def cached_run(tmp_path):
+    """A sampled (relu) solve cached as `run_meanfield` caches, for the HMC payload's round trip."""
     cfg = small_config()
     dataset = small_dataset(cfg)
     net = make_net(cfg.net, cfg.data.D_in, cfg.data.d, "cpu", torch.float64)
-    result = run_meanfield(cfg, dataset, net, tmp_path, log=silent)
+    result = run_sampled(cfg, dataset, net, tmp_path)
     return cfg, dataset, net, tmp_path, result
 
 
-def test_run_meanfield_second_call_returns_cache_without_solving(cached_run, monkeypatch):
+def linear_run(tmp_path, cfg=None):
+    """`run_meanfield` itself, on a linear config (the only kind it solves)."""
+    cfg = small_config(phi="id") if cfg is None else cfg
+    net = make_net(cfg.net, cfg.data.D_in, cfg.data.d, "cpu", torch.float64)
+    return run_meanfield(cfg, small_dataset(cfg), net, tmp_path, log=silent)
+
+
+def test_a_sampled_second_call_returns_cache_without_solving(cached_run, monkeypatch):
     cfg, dataset, net, cache_dir, first = cached_run
 
     def forbidden(*args, **kwargs):
@@ -499,7 +522,7 @@ def test_run_meanfield_second_call_returns_cache_without_solving(cached_run, mon
 
     monkeypatch.setattr(mf, "_outer_step", forbidden)
     lines = []
-    second = run_meanfield(cfg, dataset, net, cache_dir, log=lines.append)
+    second = run_sampled(cfg, dataset, net, cache_dir, log=lines.append)
     final = cache_dir / "meanfield" / "final.pt"
     assert lines == [f"loaded finished solve from {final} (2 outer steps)"]
     assert sorted(p.name for p in final.parent.iterdir()) == ["final.pt"]
@@ -530,21 +553,19 @@ def test_load_meanfield_is_stale_when_beta_changes(cached_run):
 
 
 def test_load_meanfield_rejects_a_result_from_another_model_version(tmp_path, monkeypatch):
-    cfg = small_config()
-    net = make_net(cfg.net, cfg.data.D_in, cfg.data.d, "cpu", torch.float64)
+    cfg = small_config(phi="id")
     with monkeypatch.context() as old:
         old.setattr(fct.config, "MODEL_VERSION", fct.config.MODEL_VERSION - 1)
-        run_meanfield(cfg, small_dataset(cfg), net, tmp_path, log=silent)
+        linear_run(tmp_path, cfg)
     with pytest.raises(StaleCacheError):
         load_meanfield(tmp_path, cfg, "cpu")
 
 
 def test_load_meanfield_rejects_a_result_from_another_loss_version(tmp_path, monkeypatch):
-    cfg = small_config()
-    net = make_net(cfg.net, cfg.data.D_in, cfg.data.d, "cpu", torch.float64)
+    cfg = small_config(phi="id")
     with monkeypatch.context() as old:
         old.setattr(fct.config, "LOSS_VERSION", fct.config.LOSS_VERSION - 1)
-        run_meanfield(cfg, small_dataset(cfg), net, tmp_path, log=silent)
+        linear_run(tmp_path, cfg)
     with pytest.raises(StaleCacheError):
         load_meanfield(tmp_path, cfg, "cpu")
 
@@ -555,7 +576,7 @@ def test_load_meanfield_without_result_fails_loudly(tmp_path):
 
 
 def test_run_meanfield_rejects_more_points_than_data(tmp_path):
-    cfg = small_config()
+    cfg = small_config(phi="id")
     cfg = cfg.model_copy(update={"meanfield": cfg.meanfield.model_copy(update={"n_points": 13})})
     dataset = small_dataset(cfg)
     net = make_net(cfg.net, cfg.data.D_in, cfg.data.d, "cpu", torch.float64)
@@ -591,7 +612,7 @@ def test_net_kernels_reject_more_points_than_data():
 def test_run_meanfield_tilts_with_rate_lambda_unless_overridden(
     tmp_path, monkeypatch, rate_lambda, tilt, expected
 ):
-    cfg = small_config()
+    cfg = small_config(phi="id")
     cfg = cfg.model_copy(
         update={
             "train": cfg.train.model_copy(update={"rate_lambda": rate_lambda}),
@@ -627,7 +648,7 @@ def test_importance_solve_recovers_analytic_saddle(linear_problem):
     """The same L=1 Gaussian problem as the HMC test, with fresh prior draws instead of chains."""
     X, Y = linear_problem
     cfg = linear_cfg(sampler="importance", n_importance_samples=4096, n_trans=25, n_trans_outer=50)
-    result = solve(X, Y, 1, LAMBDA_W, 0.0, identity, 1.0, cfg, log=silent)
+    result = _solve_sampled(X, Y, 1, LAMBDA_W, 0.0, identity, 1.0, cfg, log=silent)
     Phi_star, _, Sigma, _ = analytic_saddle(X, Y)
     h = result.history
     dist = relative_fro(result.Phi[0], Phi_star)
@@ -733,7 +754,7 @@ def test_an_accepted_point_below_the_ess_floor_fails_loudly_even_with_one_inner_
     # tanh: a bounded phi needs no tilt projection, so the huge step reaches a tilt the prior
     # proposal cannot represent (the relu certificate would keep the step small enough).
     with pytest.raises(mf.InadequateSamplerError, match="outer step 0"):
-        solve(X, Y, 2, 1e-3, 1e-3, torch.tanh, 1.0, cfg, log=silent, checkpoint_dir=tmp_path,
+        _solve_sampled(X, Y, 2, 1e-3, 1e-3, torch.tanh, 1.0, cfg, log=silent, checkpoint_dir=tmp_path,
               config_hash="h0")  # fmt: skip
     assert not (tmp_path / "final.pt").exists()
 
@@ -755,7 +776,7 @@ def test_importance_sampling_at_realistic_size_fails_loudly_instead_of_freezing(
     dataset = small_dataset(cfg)
     net = make_net(cfg.net, cfg.data.D_in, cfg.data.d, "cpu", torch.float64)
     with pytest.raises(mf.InadequateSamplerError, match="inadequate.*sampler='hmc'"):
-        run_meanfield(cfg, dataset, net, tmp_path, log=silent)
+        run_sampled(cfg, dataset, net, tmp_path)
     assert not (tmp_path / "meanfield" / "final.pt").exists()
 
 
@@ -807,7 +828,7 @@ def test_load_meanfield_ignores_importance_settings_of_an_hmc_result(cached_run)
 
 
 def test_run_meanfield_refuses_a_spatial_config_before_writing_anything(tmp_path):
-    cfg = small_config().model_copy(update={"spatial": SpatialConfig()})
+    cfg = small_config(phi="id").model_copy(update={"spatial": SpatialConfig()})
     net = make_net(cfg.net, cfg.data.D_in, cfg.data.d, "cpu", torch.float64)
     with pytest.raises(SpatialPriorUnsupportedError, match="no spatial prior"):
         run_meanfield(cfg, small_dataset(cfg), net, tmp_path, log=silent)
@@ -815,7 +836,7 @@ def test_run_meanfield_refuses_a_spatial_config_before_writing_anything(tmp_path
 
 
 def test_run_meanfield_refuses_a_scaled_readout_before_writing_anything(tmp_path):
-    cfg = small_config()
+    cfg = small_config(phi="id")
     cfg = cfg.model_copy(update={"net": cfg.net.model_copy(update={"readout": "sqrt_D_over_N"})})
     net = make_net(cfg.net, cfg.data.D_in, cfg.data.d, "cpu", torch.float64)
     with pytest.raises(ReadoutUnsupportedError, match="net.readout"):

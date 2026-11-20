@@ -8,7 +8,8 @@ import numpy as np
 import pytest
 import torch
 
-from fct.meanfield import HISTORY_KEYS, OuterSnapshot, solve
+from fct.meanfield import HISTORY_KEYS, OuterSnapshot
+from fct.meanfield import _solve_sampled
 from tests.test_meanfield import (
     Interrupted,
     importance_cfg,
@@ -24,7 +25,7 @@ SAMPLERS = {"hmc": resume_cfg, "importance": importance_cfg}
 
 def run(sampler, **kwargs):
     X, Y = relu_problem(8, 8, seed=50)
-    return solve(
+    return _solve_sampled(
         X, Y, 2, 1e-3, 1e-3, torch.relu, 1.0, SAMPLERS[sampler](), net=small_net(8), log=silent,
         **kwargs,
     )  # fmt: skip

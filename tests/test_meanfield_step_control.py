@@ -251,7 +251,7 @@ def weak_cfg(**overrides) -> MeanFieldConfig:
 
 
 def solve_weak(problem: WeakTanh, cfg: MeanFieldConfig, on_outer=None) -> mf.SolveResult:
-    return mf.solve(problem.X, problem.Y, 1, 1.0, 0.0, torch.tanh, 1.0, cfg, log=lambda _m: None,
+    return mf._solve_sampled(problem.X, problem.Y, 1, 1.0, 0.0, torch.tanh, 1.0, cfg, log=lambda _m: None,
                     on_outer=on_outer)  # fmt: skip
 
 
@@ -310,7 +310,7 @@ def test_a_gaussian_layer_follows_the_legacy_path_to_the_same_saddle():
         def record(snap):
             path.append(relative_fro(snap.Phi[0], Phi_star))
 
-        mf.solve(X, Y, 1, LAMBDA_W, 0.0, identity, 1.0, linear_cfg(**solver), log=lambda _m: None,
+        mf._solve_sampled(X, Y, 1, LAMBDA_W, 0.0, identity, 1.0, linear_cfg(**solver), log=lambda _m: None,
                  on_outer=record)  # fmt: skip
         return np.array(path)
 
