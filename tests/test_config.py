@@ -5,6 +5,7 @@ import torch
 from pydantic import ValidationError
 
 from fct.config import (
+    EXACT_LINEAR_FIELDS,
     HEALTH_BOUND_DEFAULTS,
     HEALTH_BOUND_FIELDS,
     IMPORTANCE_FIELDS,
@@ -186,6 +187,7 @@ def test_loss_definition_enters_the_train_hash_only(monkeypatch):
 # ----------------------------------------------------------------------------- meanfield split
 PROBLEM_FIELDS = {
     "n_points", "beta", "prior_scale", "alpha", "learning_prefactor", "rate_tilt",
+    "linear_single_site",
 }  # fmt: skip
 RESULT_SECTIONS = ("data", "net", "train", "meanfield")
 
@@ -226,7 +228,7 @@ def test_unknown_meanfield_key_still_raises():
 def test_every_solver_field_has_a_hash_rule():
     rules = (
         LEGACY_SOLVER_FIELDS, IMPORTANCE_FIELDS, UNHASHED_SOLVER_FIELDS, STEP_CONTROL_FIELDS,
-        HEALTH_BOUND_FIELDS,
+        HEALTH_BOUND_FIELDS, EXACT_LINEAR_FIELDS,
     )  # fmt: skip
     assert set(SolverConfig.model_fields) == set().union(*rules)
     assert sum(len(r) for r in rules) == len(SolverConfig.model_fields)  # disjoint

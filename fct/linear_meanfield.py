@@ -31,13 +31,19 @@ sweep map of a deep network has an eigenvalue close to 1, along which Φ keeps m
 changes by a part in 1e8 of its norm.
 """
 
+from collections import deque
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 import numpy as np
 import torch
 
 F64 = torch.float64
+# A sweep is judged against the largest residual of this many accepted sweeps before it, not the
+# last one alone (a non-monotone line search): where the sweep map has an eigenvalue close to 1
+# the residual falls like 1/k with round-off on top, and a rise against the last sweep alone
+# rejects every damping down to the floor although the iteration is converging.
+RESID_WINDOW = 10
 
 
 class LinearIterationError(RuntimeError):
@@ -66,6 +72,11 @@ class LinearProblem:
     alpha: float
     rate_tilt: float
     learning_prefactor: float
+    # The orthogonal projector onto range(Φ0), where every Σ_l lives (`range_projector`).
+    P_range: torch.Tensor = field(init=False, repr=False)
+
+    def __post_init__(self) -> None:
+        object.__setattr__(self, "P_range", range_projector(self.Phi0))
 
     @property
     def s(self) -> float:
@@ -112,6 +123,23 @@ def _sym(A: torch.Tensor) -> torch.Tensor:
     return 0.5 * (A + A.mT)
 
 
+def range_projector(Phi0: torch.Tensor) -> torch.Tensor:
+    """The orthogonal projector onto range(Φ0); eigenvalues below P · eps · λ_max are its null
+    space (Φ0 = XXᵀ/D_in has rank D_in < P when P > D_in)."""
+    w, V = torch.linalg.eigh(_sym(Phi0))
+    floor = Phi0.shape[0] * torch.finfo(Phi0.dtype).eps * w.abs().max()
+    V_r = V[:, w > floor]
+    return V_r @ V_r.mT
+
+
+def site_tilt(prob: "LinearProblem", Phi_hat_l: torch.Tensor) -> torch.Tensor:
+    """T_l = Φ̂_l + λ_r I as (a) sees it: projected onto range(Φ0). The rest cannot change a
+    kernel (Σ_l lives in that range), and it can be huge (where Φ_L is far below α, (c) is
+    about -2c YYᵀ/α²): its round-off would otherwise leak into (a) and floor the residual."""
+    P = prob.P_range
+    return _sym(P @ (Phi_hat_l + prob.rate_tilt * prob.eye) @ P)
+
+
 def _psd_sqrt(Sigma: torch.Tensor) -> torch.Tensor:
     """Σ^½ of a positive semidefinite Σ; eigenvalues below zero (round-off of a singular Σ)
     are taken as zero."""
@@ -140,7 +168,7 @@ def kernels(prob: LinearProblem, Phi_hat: torch.Tensor) -> torch.Tensor:
     out: list[torch.Tensor] = []
     for l in range(prob.L):
         Sigma = prob.prior_scale * prob.Phi0 if l == 0 else prob.s * out[-1]
-        out.append(site_kernel(Sigma, Phi_hat[l] + prob.rate_tilt * prob.eye, l))
+        out.append(site_kernel(Sigma, site_tilt(prob, Phi_hat[l]), l))
     return torch.stack(out)
 
 
@@ -180,9 +208,8 @@ def saddle_residual(prob: LinearProblem, Phi: torch.Tensor, Phi_hat: torch.Tenso
     prior of the given Φ_{l-1}; inf in a layer where that density does not exist."""
 
     def layer(l: int) -> float:
-        T = Phi_hat[l] + prob.rate_tilt * prob.eye
         try:
-            Phi_a = site_kernel(prior_cov(prob, l, Phi), T, l)
+            Phi_a = site_kernel(prior_cov(prob, l, Phi), site_tilt(prob, Phi_hat[l]), l)
         except _NotNormalisable:
             return float("inf")
         return float(_relative_change(Phi_a, Phi[l]))
@@ -201,7 +228,8 @@ def damped_sweep(
     prob: LinearProblem, here: Point, resid_before: float, eta: float, settings: IterationSettings
 ) -> Sweep:
     """One accepted sweep from `here`, halving η until the new tilts are normalisable in every
-    layer and the residual is at most max(resid_before, tol) (below tol a rise is round-off).
+    layer and the residual is at most max(resid_before, tol) (below tol a rise is round-off);
+    resid_before is the largest residual of the last RESID_WINDOW accepted sweeps.
     LinearIterationError once η would fall below settings.eta_min."""
     n_halved, why = 0, ""
     while eta >= settings.eta_min:
@@ -246,17 +274,18 @@ def solve_linear(
     # At least one sweep, also when the prior is the answer (no data, no rate tilt): the history
     # then has the sweep that confirmed it. The first sweep is judged on normalisability alone:
     # the residual of the prior, where the data have not acted yet, is no reference for it.
-    resid_before, eta = float("inf"), settings.eta
+    recent: deque[float] = deque(maxlen=RESID_WINDOW)
+    eta = settings.eta
     for k in range(settings.max_sweeps):
-        sweep = damped_sweep(prob, here, resid_before, eta, settings)
+        sweep = damped_sweep(prob, here, max(recent, default=float("inf")), eta, settings)
         if on_sweep is not None:
             on_sweep(k, sweep)
         here, eta = sweep.point, sweep.eta
-        resid_before = float(here.resid.max())
+        recent.append(float(here.resid.max()))
         if converged(here, settings.tol):
             return here
     raise LinearIterationError(
         f"exact linear solve: not converged after linear_max_sweeps={settings.max_sweeps} "
-        f"sweeps (residual {resid_before:.3g}, kernel change per unit damping "
+        f"sweeps (residual {here.resid.max():.3g}, kernel change per unit damping "
         f"{sweep.step.max():.3g}, damping {eta:g}; linear_tol={settings.tol:g})"
     )

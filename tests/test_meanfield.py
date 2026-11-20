@@ -463,11 +463,11 @@ def test_resume_refuses_a_checkpoint_with_the_other_net_setting(
 
 
 # ----------------------------------------------------------------------------- run / load
-def small_config(beta=1e3, phi="relu"):
+def small_config(beta=1e3, phi="relu", weight_lambda=1e-3):
     return Config(
         data=DataConfig(P=12, D_in=8),
         net=NetConfig(N=16, L=2, phi=phi),
-        train=TrainConfig(weight_lambda=1e-3, rate_lambda=1e-3),
+        train=TrainConfig(weight_lambda=weight_lambda, rate_lambda=1e-3),
         meanfield=MeanFieldConfig(
             n_points=10,
             beta=beta,
@@ -511,9 +511,15 @@ def cached_run(tmp_path):
     return cfg, dataset, net, tmp_path, result
 
 
+def linear_config():
+    """A linear config whose exact solve converges: at weight_lambda = 1e-3 and beta = 1e3
+    (alpha = 2e-5) the damped iteration does not reach the saddle point (UnconvergedSolveError)."""
+    return small_config(beta=10.0, phi="id", weight_lambda=0.5)
+
+
 def linear_run(tmp_path, cfg=None):
     """`run_meanfield` itself, on a linear config (the only kind it solves)."""
-    cfg = small_config(phi="id") if cfg is None else cfg
+    cfg = linear_config() if cfg is None else cfg
     net = make_net(cfg.net, cfg.data.D_in, cfg.data.d, "cpu", torch.float64)
     return run_meanfield(cfg, small_dataset(cfg), net, tmp_path, log=silent)
 
@@ -557,7 +563,7 @@ def test_load_meanfield_is_stale_when_beta_changes(cached_run):
 
 
 def test_load_meanfield_rejects_a_result_from_another_model_version(tmp_path, monkeypatch):
-    cfg = small_config(phi="id")
+    cfg = linear_config()
     with monkeypatch.context() as old:
         old.setattr(fct.config, "MODEL_VERSION", fct.config.MODEL_VERSION - 1)
         linear_run(tmp_path, cfg)
@@ -566,7 +572,7 @@ def test_load_meanfield_rejects_a_result_from_another_model_version(tmp_path, mo
 
 
 def test_load_meanfield_rejects_a_result_from_another_loss_version(tmp_path, monkeypatch):
-    cfg = small_config(phi="id")
+    cfg = linear_config()
     with monkeypatch.context() as old:
         old.setattr(fct.config, "LOSS_VERSION", fct.config.LOSS_VERSION - 1)
         linear_run(tmp_path, cfg)
@@ -580,7 +586,7 @@ def test_load_meanfield_without_result_fails_loudly(tmp_path):
 
 
 def test_run_meanfield_rejects_more_points_than_data(tmp_path):
-    cfg = small_config(phi="id")
+    cfg = linear_config()
     cfg = cfg.model_copy(update={"meanfield": cfg.meanfield.model_copy(update={"n_points": 13})})
     dataset = small_dataset(cfg)
     net = make_net(cfg.net, cfg.data.D_in, cfg.data.d, "cpu", torch.float64)
@@ -616,7 +622,7 @@ def test_net_kernels_reject_more_points_than_data():
 def test_run_meanfield_tilts_with_rate_lambda_unless_overridden(
     tmp_path, monkeypatch, rate_lambda, tilt, expected
 ):
-    cfg = small_config(phi="id")
+    cfg = linear_config()
     cfg = cfg.model_copy(
         update={
             "train": cfg.train.model_copy(update={"rate_lambda": rate_lambda}),
@@ -832,7 +838,7 @@ def test_load_meanfield_ignores_importance_settings_of_an_hmc_result(cached_run)
 
 
 def test_run_meanfield_refuses_a_spatial_config_before_writing_anything(tmp_path):
-    cfg = small_config(phi="id").model_copy(update={"spatial": SpatialConfig()})
+    cfg = linear_config().model_copy(update={"spatial": SpatialConfig()})
     net = make_net(cfg.net, cfg.data.D_in, cfg.data.d, "cpu", torch.float64)
     with pytest.raises(SpatialPriorUnsupportedError, match="no spatial prior"):
         run_meanfield(cfg, small_dataset(cfg), net, tmp_path, log=silent)
@@ -840,7 +846,7 @@ def test_run_meanfield_refuses_a_spatial_config_before_writing_anything(tmp_path
 
 
 def test_run_meanfield_refuses_a_scaled_readout_before_writing_anything(tmp_path):
-    cfg = small_config(phi="id")
+    cfg = linear_config()
     cfg = cfg.model_copy(update={"net": cfg.net.model_copy(update={"readout": "sqrt_D_over_N"})})
     net = make_net(cfg.net, cfg.data.D_in, cfg.data.d, "cpu", torch.float64)
     with pytest.raises(ReadoutUnsupportedError, match="net.readout"):

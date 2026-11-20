@@ -48,6 +48,7 @@ from fct.cache import (
     read_field,
 )
 from fct.config import (
+    EXACT_LINEAR_FIELDS,
     SGLD_STEP_VERSION,
     UNHASHED_TRAIN_FIELDS,
     Config,
@@ -63,6 +64,7 @@ from fct.config import (
     PosFloat,
     PosInt,
     Readout,
+    SolverConfig,
     StrictModel,
     Teacher,
     TrainConfig,
@@ -667,6 +669,9 @@ EXP_JSON_OMITTED_AT_DEFAULT: dict[str, Any] = {
     "sample_int": TrainConfig().sample_int,
     "max_sample_bytes": TrainConfig().max_sample_bytes,
     "member_noise": TrainConfig().member_noise,
+    # The exact linear solve's settings.
+    "meanfield.linear_single_site": MeanFieldConfig().linear_single_site,
+    **{f"meanfield.solver.{k}": getattr(SolverConfig(), k) for k in EXACT_LINEAR_FIELDS},
 }
 
 

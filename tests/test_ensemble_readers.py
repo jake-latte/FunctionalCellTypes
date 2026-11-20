@@ -5,6 +5,7 @@ instead of reading member 0 (CPU only, on the tiny spatial preset)."""
 import pytest
 import torch
 
+from fct.activations import identity
 from fct.cli import CliError, _load_net
 from fct.config import MeanFieldConfig, NetConfig, resolve_dtype
 from fct.exp import (
@@ -100,11 +101,11 @@ def test_the_exp_solve_stage_refuses_an_ensemble_before_it_is_trained(tmp_path):
 
 
 def test_the_solver_refuses_an_ensemble():
-    net = make_net(NetConfig(N=4, L=1, phi="relu", B=2), 3, 2, "cpu", torch.float64)
+    net = make_net(NetConfig(N=4, L=1, phi="id", B=2), 3, 2, "cpu", torch.float64)
     X = torch.randn(4, 3, dtype=torch.float64, generator=torch.Generator().manual_seed(0))
     Y = torch.randn(4, 2, dtype=torch.float64, generator=torch.Generator().manual_seed(1))
     with pytest.raises(TypeError, match="ensemble of B=2"):
-        solve(X, Y, 1, 1e-3, 1e-3, torch.relu, 1.0, MeanFieldConfig(), net=net, log=print)
+        solve(X, Y, 1, 1e-3, 1e-3, identity, 1.0, MeanFieldConfig(), net=net, log=print)
 
 
 def test_the_spatial_view_refuses_to_train_an_ensemble(root, tmp_path):
