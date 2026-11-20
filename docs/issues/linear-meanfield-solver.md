@@ -85,6 +85,14 @@ With φ = id the site density is N(0, Σ_l) · exp(-½ hᵀT_l h), so ln Z_l = -
   (linear_tol bounds the residual, and at slow contraction the kernels' error is up to 300 times
   it); and the Y = 0 reference solve, which doubles the runtime at λ_r > 0, depends only on
   (Φ0, L, s0, g, λ_r), so it could be cached or reused across settings that share those.
+  Found while writing the note (code unchanged):
+  - `_iterate` runs `_check_infinite_residuals` before the convergence test, so a sweep with a
+    finite residual below tol could still raise if 50 of the last 100 were infinite.
+  - The lifted `Point.Phi_hat` (the iterate) has zero null blocks, while `Phi_hat_new` has the
+    exact ones from `lift_tilts`; only `Phi_hat_new` is the saddle tilt, and consumers of a lifted
+    point could mix them up.
+  - For 10 sweeps after an infinite residual is accepted the window bound is inf, so no finite
+    residual is rejected: halving gives no divergence protection there.
 - `linear-meanfield-note`: the latex note on this iteration.
 - `relu-tilt-rule`: deferred, still blocked.
 
@@ -128,7 +136,9 @@ strength (scale YYᵀ from 0 to 1, each stage from the last), or Anderson accele
   L 2, 3, to the oracle's own round-off ~3e-8 at ‖Φ̂_L‖ 1e6; the code before this round hit the
   damping floor on those problems).
 - (2) Infinite residuals (G(Φ) not normalisable): taken only while the window holds one, and more
-  than `MAX_INF_RUN = 100` in a row raise. A stricter rule (inf only from inf, and only with a
+  than `MAX_INF_RUN = 100` in a row raise [superseded in round 2: the rule is now
+  `MAX_INF_IN_WINDOW` = 50 infinite residuals among the last `INF_WINDOW` = 100 accepted sweeps].
+  A stricter rule (inf only from inf, and only with a
   better margin) refused four converging synthetic problems; runs of consecutive infinite
   residuals on converging problems are ≤ 39 sweeps, on non-converging ones 594–3000.
 - (3) Config comment and module docstring describe the rule run (saddle residual against the
@@ -175,7 +185,8 @@ L 2 / 3 raise after 100 sweeps at infinite residual (no null space there: not a 
   as many sweeps as the data solve (5623 / 4459 / 4767 at L3).
 - (2) `exact_resid_learned` is removed (the saddle residual sits far below Φ's round-off, so it
   counted digits of round-off). The learned part is resolved only above
-  `learned_floor = max(linear_tol, 1e4 eps)` (Φ and Φ_prior are each converged to linear_tol
+  `learned_floor = max(linear_tol, 1e4 eps)` [superseded in round 3: the floor is round-off alone,
+  `LEARNED_FLOOR_EPS` = 100 eps] (Φ and Φ_prior are each converged to linear_tol
   relative to ‖Φ‖; the eps term covers a linear_tol set below round-off, see LEARNED_FLOOR_EPS).
   Below it: `PriorToWorkingPrecisionWarning` and `exact_learned_resolved` False per layer.
 - (3) design.md describes `_acceptable` as run; the round-0 projection note above is marked
