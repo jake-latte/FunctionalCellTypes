@@ -150,7 +150,9 @@ def last_tilt(prob: LinearProblem, Phi_last: torch.Tensor) -> torch.Tensor:
     return _sym(-2.0 * prob.learning_prefactor * AY @ AY.mT)
 
 
-def inner_tilt(prob: LinearProblem, Phi_l: torch.Tensor, Phi_hat_next: torch.Tensor) -> torch.Tensor:
+def inner_tilt(
+    prob: LinearProblem, Phi_l: torch.Tensor, Phi_hat_next: torch.Tensor
+) -> torch.Tensor:
     """(b) for layer l: s (I + T Σ)⁻¹T with the next layer's prior Σ = s Φ_l and tilt
     T = Φ̂_{l+1} + λ_r I."""
     T = Phi_hat_next + prob.rate_tilt * prob.eye
@@ -196,10 +198,10 @@ def evaluate(prob: LinearProblem, Phi_hat: torch.Tensor) -> Point:
 
 
 def damped_sweep(
-    prob: LinearProblem, here: Point, step_before: float, eta: float, settings: IterationSettings
+    prob: LinearProblem, here: Point, resid_before: float, eta: float, settings: IterationSettings
 ) -> Sweep:
     """One accepted sweep from `here`, halving η until the new tilts are normalisable in every
-    layer and the kernel change per unit η is at most max(step_before, tol).
+    layer and the residual is at most max(resid_before, tol) (below tol a rise is round-off).
     LinearIterationError once η would fall below settings.eta_min."""
     n_halved, why = 0, ""
     while eta >= settings.eta_min:
@@ -208,15 +210,15 @@ def damped_sweep(
         except _NotNormalisable as err:
             why = f"the tilts were not normalisable in layer {err.layer}"
         else:
-            step = _relative_change(there.Phi, here.Phi) / eta
-            if step.max() <= max(step_before, settings.tol):
+            if there.resid.max() <= max(resid_before, settings.tol):
+                step = _relative_change(there.Phi, here.Phi) / eta
                 return Sweep(there, step, eta, n_halved)
-            why = f"the kernel change per unit damping grew to {step.max():.3g}"
+            why = f"the residual rose to {there.resid.max():.3g}"
         eta, n_halved = eta / 2, n_halved + 1
     raise LinearIterationError(
         f"exact linear solve: the damping fell below linear_eta_min={settings.eta_min:g} "
-        f"({why}; residual {here.resid.max():.3g}, kernel change per unit damping before "
-        f"{step_before:.3g}), so the iteration from the prior did not reach the saddle point"
+        f"({why}; residual {resid_before:.3g}), so the iteration from the prior did not reach "
+        "the saddle point"
     )
 
 
@@ -242,17 +244,19 @@ def solve_linear(
             f"(rate_tilt={prob.rate_tilt:g})"
         ) from None
     # At least one sweep, also when the prior is the answer (no data, no rate tilt): the history
-    # then has the sweep that confirmed it.
-    step_before, eta = float("inf"), settings.eta
+    # then has the sweep that confirmed it. The first sweep is judged on normalisability alone:
+    # the residual of the prior, where the data have not acted yet, is no reference for it.
+    resid_before, eta = float("inf"), settings.eta
     for k in range(settings.max_sweeps):
-        sweep = damped_sweep(prob, here, step_before, eta, settings)
+        sweep = damped_sweep(prob, here, resid_before, eta, settings)
         if on_sweep is not None:
             on_sweep(k, sweep)
-        here, step_before, eta = sweep.point, float(sweep.step.max()), sweep.eta
+        here, eta = sweep.point, sweep.eta
+        resid_before = float(here.resid.max())
         if converged(here, settings.tol):
             return here
     raise LinearIterationError(
         f"exact linear solve: not converged after linear_max_sweeps={settings.max_sweeps} "
-        f"sweeps (residual {here.resid.max():.3g}, kernel change per unit damping "
-        f"{step_before:.3g}, damping {eta:g}; linear_tol={settings.tol:g})"
+        f"sweeps (residual {resid_before:.3g}, kernel change per unit damping "
+        f"{sweep.step.max():.3g}, damping {eta:g}; linear_tol={settings.tol:g})"
     )

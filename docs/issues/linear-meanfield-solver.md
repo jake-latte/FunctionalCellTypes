@@ -1,7 +1,7 @@
 ---
 type: infrastructure
 complexity: complex
-status: in progress
+status: in review
 ---
 
 <!-- status: todo | in progress | in review | done | blocked |
@@ -81,5 +81,3 @@ With φ = id the site density is N(0, Σ_l) · exp(-½ hᵀT_l h), so ln Z_l = -
 ## Follow-ups
 - `linear-meanfield-note`: the latex note on this iteration.
 - `relu-tilt-rule`: deferred, still blocked.
-</content>
-</invoke>

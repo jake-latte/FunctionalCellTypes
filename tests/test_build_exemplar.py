@@ -1,10 +1,11 @@
-"""The exemplar notebook: structure of the source, the parameter rewriting, and an end-to-end
-execution on a tiny configuration with each sampler (executed copies stay in pytest's temp dir)."""
+"""The exemplar notebook: structure of the source, the parameter rewriting, and an execution on
+a tiny configuration up to its (deferred) solve (executed copies stay in pytest's temp dir)."""
 
 from pathlib import Path
 
 import nbformat
 import pytest
+from nbclient.exceptions import CellExecutionError
 from nbformat.v4 import new_code_cell, new_notebook
 
 from notebooks.build_exemplar import build_notebook
@@ -20,33 +21,10 @@ TINY = {
     "WARMUP_TRANS": 10,
     "N_IMPORTANCE_SAMPLES": 1024,
 }
-# loss curves, example outputs and empirical kernels; the final live frame (kernels, solver
-# health, sampler health), which replaces earlier frames; the kernel comparison
-EXPECTED_FIGURES = 3 + 3 + 1
 
 
 def _code(nb) -> str:
     return "\n".join(c.source for c in nb.cells if c.cell_type == "code")
-
-
-def _outputs(nb):
-    return [out for cell in nb.cells for out in cell.get("outputs", [])]
-
-
-def _text(nb) -> str:
-    chunks = []
-    for out in _outputs(nb):
-        if out.output_type == "error":
-            chunks.append(f"ERROR {out.ename}: {out.evalue}")
-        elif out.output_type == "display_data":
-            chunks.append(out.data.get("text/markdown", ""))
-        elif out.output_type == "stream":
-            chunks.append(out.text)
-    return "\n".join(chunks)
-
-
-def _n_figures(nb) -> int:
-    return sum("image/png" in out.get("data", {}) for out in _outputs(nb))
 
 
 def test_source_notebook_validates_has_no_outputs_and_no_path():
@@ -96,28 +74,14 @@ def test_set_parameters_rejects_unknown_and_ambiguous_names():
         set_parameters(twice, {"X": 3})
 
 
-@pytest.mark.parametrize("sampler", ["hmc", "importance"])
-def test_executes_end_to_end_with_each_sampler(sampler, tmp_path):
-    # A 300-epoch net is far from equilibrium and its kernels are far from the prior, which the
-    # prior-proposal sampler cannot represent at the initial point; the default INIT = "net" is
-    # for a trained net, so importance sampling starts from the lazy kernels here.
-    overrides = {
-        **TINY,
-        "SAMPLER": sampler,
-        **({"INIT": "lazy"} if sampler == "importance" else {}),
-    }
-    nb = execute_notebook(build_notebook(), tmp_path / "runs", overrides)
-    text = _text(nb)
-    assert "ERROR" not in text
-    assert f"with the {sampler} sampler" in text
-    assert _n_figures(nb) == EXPECTED_FIGURES
-    # the live view keeps the last log lines under the final frame
-    assert "[0005]" in text
-    # a second execution reloads the cached training and solve and shows the same frames
-    again = execute_notebook(build_notebook(), tmp_path / "runs", overrides)
-    text_again = _text(again)
-    assert "ERROR" not in text_again and _n_figures(again) == EXPECTED_FIGURES
-    assert "loaded finished solve" in text_again
+def test_executes_up_to_the_solve_which_is_deferred_for_its_tanh_network(tmp_path):
+    """The notebook solves a tanh network, whose mean-field solve is deferred (work item
+    relu-tilt-rule): it trains and draws the training figures, then the solve cell raises by
+    design. Its end-to-end execution with each sampler returns with the nonlinear solve."""
+    with pytest.raises(CellExecutionError, match="NonlinearMeanFieldDeferred") as info:
+        execute_notebook(build_notebook(), tmp_path / "runs", TINY)
+    assert "relu-tilt-rule" in str(info.value)
+    assert (tmp_path / "runs").exists()  # the training ran and was cached
 
 
 def test_the_committed_notebook_is_what_the_builder_produces():

@@ -28,5 +28,3 @@ notes in `latex/notes/`) that:
 - Every equation numbered (a)–(c) matches the code (a reviewer checks each against
   `fct/meanfield.py` line by line).
 - A fresh reviewer checks the derivation.
-</content>
-</invoke>

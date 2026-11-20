@@ -4,7 +4,11 @@
 It has two parts that share one configuration, cache and command-line interface:
 
 1. **Mean-field theory.** Train a deep network on a regression task, then solve the matching
-   saddle-point equations (single-site HMC sampler, checkpointed) and compare kernels.
+   saddle-point equations and compare kernels. Only linear networks (`net.phi = "id"`) are solved
+   for now, exactly (Gaussian single site, a damped fixed-point iteration, `fct/linear_meanfield.py`);
+   every other activation raises `NonlinearMeanFieldDeferred` until the relu tilt rule is decided
+   (`docs/issues/relu-tilt-rule.md`). The sampled solver (single-site HMC or importance sampling,
+   checkpointed) stays in `fct/meanfield.py` with its tests, unreachable from the API.
 2. **Modularity study.** Train feed-forward networks on three tasks with known factors and measure
    whether hidden neurons become modular for those factors, using a mutual-information
    modularity index (MIR) per hidden layer, tracked through training.
@@ -38,6 +42,7 @@ unset VIRTUAL_ENV                        # if your shell carries another project
 | `linear_theory.py` | the linear one-hidden-layer theory on a ring, trained by SGLD, as pure functions of a `Config` and a `Dataset`: per-mode spectra and their summaries for an orthonormal teacher, the ansatz-free kernel for any teacher (`latex/notes/linear_solution_limits.tex`, `linear_without_ansatz.tex`) |
 | `analyse.py`, `draw.py` | pure analysis functions and plotting (`plot_*` take an axis, `fig_*` build figures) |
 | `hmc.py`, `importance.py`, `meanfield.py` | HMC and importance samplers, the mean-field saddle-point solver |
+| `linear_meanfield.py` | the exact saddle point of a linear network (pure computation) |
 | `exemplar.py` | the exemplar notebook's logic: config from flat settings, cached train and solve, live solver view |
 | `cache.py`, `cli.py` | cache layout with cache-or-compute helpers; the `python -m fct` command line |
 | `notebooks/` | `build_modularity.py`, `build_phase_transition.py`, `build_spatial.py`, `build_spatial_exp.py`, `build_phase_transition_exp.py`, `build_linear_ring.py` and `build_exemplar.py` build the notebooks; the `.ipynb` files are their sources (no outputs) |
@@ -146,8 +151,10 @@ networks, `--stage solve` solves the mean-field saddle point of each setting int
 the trained network of that setting for the comparison if there is one and solving on its own otherwise. The solver
 settings are the `meanfield` section of `exp.json` (for example
 `--set meanfield.n_points=50 --set meanfield.solver.sampler=importance` at `exp init`); changing them never
-invalidates a trained network, only the solves. An importance-sampling solve whose proposal cannot represent the
-problem fails that setting with `InadequateSamplerError` and writes no result.
+invalidates a trained network, only the solves. Only linear settings (`net.phi=id`) are solved, exactly; the solve
+stage of any other setting fails with `NonlinearMeanFieldDeferred` before anything is written (so `--stage solve` on the
+modularity grid's tanh / relu settings fails setting by setting), and one that does not converge fails with
+`UnconvergedSolveError` and writes no result.
 
 The results notebook and `fct.report` support the modularity experiment (they need the axes `net.L`, `net.phi` and
 `train.rate_lambda`).
@@ -186,7 +193,8 @@ uv run python notebooks/build_phase_transition.py ROOT           # execute on RO
 uv run python notebooks/build_phase_transition.py --no-execute   # rebuild the committed source notebook
 ```
 
-**Exemplar notebook.** One linear-teacher run end to end: every task and network setting in one cell, SGLD
+**Exemplar notebook.** (Its default `PHI = "tanh"` solve is deferred: the solve cell raises
+`NonlinearMeanFieldDeferred`; the training cells run.) One linear-teacher run end to end: every task and network setting in one cell, SGLD
 training (or Adam) through the `fct` cache with loss curves, outputs and the net's empirical kernels, then the
 mean-field solve with live figures refreshed every `PLOT_EVERY` outer steps: the kernels Phi_l and Phi_hat_l,
 solver health (residuals, step sizes, backtracking, PD clamping, theory-vs-net train MSE) and sampler health (HMC acceptance,
@@ -270,7 +278,7 @@ A single run is one cache directory. `train` records the per-layer MIR during tr
 ```sh
 uv run python -m fct init CACHE_DIR --set data.P=512 --set net.L=2  # write CACHE_DIR/config.json
 uv run python -m fct train CACHE_DIR          # generate data, train the network
-uv run python -m fct solve CACHE_DIR          # mean-field saddle-point solver
+uv run python -m fct solve CACHE_DIR          # mean-field saddle point (net.phi=id only)
 uv run python -m fct plot CACHE_DIR           # figures that need results (--which NAME for one)
 uv run python -m fct plot-example CACHE_DIR   # figure that needs no results
 ```
@@ -280,9 +288,15 @@ uv run python -m fct plot-example CACHE_DIR   # figure that needs no results
 so the law exp(-beta L) carries `(rate_lambda / 2) sum phi^2` for every beta; `--set
 meanfield.rate_tilt=...` overrides it. The `meanfield` section
 holds the problem (points, `beta`, prior, `alpha`, rate tilt); how it is solved lives in
-`meanfield.solver`, e.g. `--set meanfield.solver.sampler=importance` for importance sampling
-from the prior instead of HMC, or `--set meanfield.solver.n_chains=512`. A `config.json` in
-the older flat layout still loads.
+`meanfield.solver`. `solve` solves only a linear network (`net.phi=id`), exactly: the Gaussian
+single site needs no sampling, and the saddle-point equations are iterated from the prior with
+a damping that is halved whenever a sweep loses normalisability or raises the residual
+(`meanfield.solver.linear_tol`, `linear_eta`, `linear_eta_min`, `linear_max_sweeps`); it
+raises `UnconvergedSolveError` at the damping floor or the sweep cap. Any other `net.phi`, and
+`meanfield.linear_single_site=sampled`, fail with a one-line error before anything is done.
+The sampler settings (`meanfield.solver.sampler`, `n_chains`, ...) configure the sampled
+solver, which the CLI does not reach for now. A `config.json` in the older flat layout still
+loads.
 
 `init --set` takes dotted keys with JSON values (`--set net.phi=tanh`,
 `--set data.cov=[[1,0],[0,1]]`); unknown keys are rejected, and an existing `config.json` is
@@ -298,7 +312,7 @@ Everything lives under `CACHE_DIR`:
 | `CACHE_DIR/data/dataset.pt`                    | generated task data                           |
 | `CACHE_DIR/train/ckpt_<epoch:06d>.pt`          | periodic checkpoint (only the latest is kept) |
 | `CACHE_DIR/train/final.pt`                     | final trained model and its history           |
-| `CACHE_DIR/meanfield/ckpt_<outer:05d>.pt`      | solver checkpoint                             |
+| `CACHE_DIR/meanfield/ckpt_<outer:05d>.pt`      | sampled-solver checkpoint (the exact solve writes none) |
 | `CACHE_DIR/meanfield/final.pt`                 | mean-field kernels and solver history         |
 | `CACHE_DIR/analysis/<name>.pt`                 | intermediate analysis results                 |
 | `CACHE_DIR/figures/<name>.png`                 | figures                                       |

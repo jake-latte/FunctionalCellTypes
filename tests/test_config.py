@@ -254,9 +254,9 @@ def test_step_control_makes_the_result_stale(setting):
 
 
 def test_step_control_at_its_plain_values_stays_out_of_the_hash():
-    payload = MeanFieldConfig(**STEP_CONTROL_LEGACY).hash_payload()
+    payload = MeanFieldConfig(**STEP_CONTROL_LEGACY).hash_payload("relu")
     assert not set(STEP_CONTROL_FIELDS) & set(payload)
-    assert set(STEP_CONTROL_FIELDS) <= set(MeanFieldConfig().hash_payload())
+    assert set(STEP_CONTROL_FIELDS) <= set(MeanFieldConfig().hash_payload("relu"))
 
 
 def test_the_h2_prior_bound_enters_the_hash_only_off_its_default():
@@ -264,18 +264,18 @@ def test_the_h2_prior_bound_enters_the_hash_only_off_its_default():
     existed, so the default hash stays; another bound is another solve."""
     cfg = default_config()
     assert cfg.meanfield.solver.max_h2_prior_ratio == HEALTH_BOUND_DEFAULTS["max_h2_prior_ratio"]
-    assert not set(HEALTH_BOUND_FIELDS) & set(cfg.meanfield.hash_payload())
+    assert not set(HEALTH_BOUND_FIELDS) & set(cfg.meanfield.hash_payload("relu"))
     other = _with_solver(cfg, max_h2_prior_ratio=10.0)
-    assert other.meanfield.hash_payload()["max_h2_prior_ratio"] == 10.0
+    assert other.meanfield.hash_payload("relu")["max_h2_prior_ratio"] == 10.0
     assert other.section_hash(*RESULT_SECTIONS) != cfg.section_hash(*RESULT_SECTIONS)
 
 
 def test_the_mc_error_growth_bound_enters_the_hash_only_off_its_default():
     cfg = default_config()
     assert cfg.meanfield.solver.max_mc_err_growth == HEALTH_BOUND_DEFAULTS["max_mc_err_growth"]
-    assert "max_mc_err_growth" not in cfg.meanfield.hash_payload()
+    assert "max_mc_err_growth" not in cfg.meanfield.hash_payload("relu")
     other = _with_solver(cfg, max_mc_err_growth=3.0)
-    assert other.meanfield.hash_payload()["max_mc_err_growth"] == 3.0
+    assert other.meanfield.hash_payload("relu")["max_mc_err_growth"] == 3.0
     assert other.section_hash(*RESULT_SECTIONS) != cfg.section_hash(*RESULT_SECTIONS)
 
 
@@ -284,7 +284,7 @@ def test_the_retired_mc_error_bound_is_hashed_at_its_last_value():
     it stays in the payload so those hashes do not move."""
     assert RETIRED_SOLVER_FIELDS == {"max_mc_err": 1.0}
     assert "max_mc_err" not in SolverConfig.model_fields
-    assert MeanFieldConfig().hash_payload()["max_mc_err"] == 1.0
+    assert MeanFieldConfig().hash_payload("relu")["max_mc_err"] == 1.0
 
 
 @pytest.mark.parametrize("layout", ["flat", "nested"])

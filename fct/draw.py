@@ -138,6 +138,10 @@ SOLVER_PANELS: list[SolverPanel] = [
     SolverPanel("align_net", "kernel alignment with the trained net", "linear"),
     SolverPanel("n_pd_clamped", "eigenvalues raised to the PD floor", "symlog"),
     SolverPanel("phi_lambda_min", "λ_min(Φ) before PD floor", "symlog", 0.0),
+    # The exact linear solve (`fct.linear_meanfield`), whose "outer step" is a sweep.
+    SolverPanel("exact_resid", "saddle-point residual  ||Φᵃ-Φ||/||Φ||", "log"),
+    SolverPanel("exact_step", "kernel change per unit damping  ||ΔΦ||/(η||Φ||)", "log"),
+    SolverPanel("exact_eta", "damping η", "log"),
 ]
 SOLVER_N_COLS = 4
 # The two groups of the live view, in dashboard order: is the saddle-point iteration
@@ -146,7 +150,7 @@ SOLVER_N_COLS = 4
 SOLVER_HEALTH_KEYS = (
     "inner_residual", "outer_grad_rel", "phihat_fp_resid_stein", "picard_resid",
     "train_mse_theory", "eta_phihat", "n_backtrack_inner", "n_rejected_inner", "n_pd_clamped",
-    "norm_margin", "align_net",
+    "norm_margin", "align_net", "exact_resid", "exact_step", "exact_eta",
 )  # fmt: skip
 SAMPLER_HEALTH_KEYS = (
     "hmc_accept", "hmc_eps", "hmc_div", "hmc_ess_frac", "is_max_weight", "hmc_mc_err",

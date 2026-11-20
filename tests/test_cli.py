@@ -16,8 +16,10 @@ from fct.monitor import MIR_MONITOR_KEYS
 from fct.spatial import SpatialConfig
 from fct.train import MONITOR_EPOCH, MONITOR_PREFIX
 
+# A linear network: the solve stage solves only phi = id (the others are deferred, see
+# tests/test_linear_meanfield.py).
 TINY = [
-    "data.P=64", "data.D_in=8", "net.N=8", "net.L=2",
+    "data.P=64", "data.D_in=8", "net.N=8", "net.L=2", "net.phi=id",
     "train.n_epochs=6", "train.save_int=3", "train.log_int=3",
     "meanfield.n_points=8", "meanfield.solver.n_chains=64", "meanfield.solver.n_outer=2",
     "meanfield.solver.n_inner_max=3", "meanfield.solver.warmup_trans=10",
@@ -258,13 +260,13 @@ def test_solve_and_plot_solver_default_to_rate_lambda_as_tilt(tmp_path):
     assert main(["plot", str(tmp_path), "--which", "solver"]) == 0
 
 
-def test_a_tripped_tilt_tripwire_is_one_line_without_a_traceback(tmp_path, capsys, monkeypatch):
+def test_an_unconverged_solve_is_one_line_without_a_traceback(tmp_path, capsys, monkeypatch):
     def trip(*args, **kwargs):
         raise mf.UnconvergedSolveError("tilt tripwire: the test")
 
     _init(tmp_path)
     assert main(["train", str(tmp_path)]) == 0
-    monkeypatch.setattr(mf, "_check_tilt_tripwire", trip)
+    monkeypatch.setattr(mf, "_solve_exact", trip)
     capsys.readouterr()
     assert main(["solve", str(tmp_path)]) == 1
     err = capsys.readouterr().err.strip()
@@ -272,13 +274,13 @@ def test_a_tripped_tilt_tripwire_is_one_line_without_a_traceback(tmp_path, capsy
     assert not (tmp_path / "meanfield" / "final.pt").exists()
 
 
-def test_an_unhealthy_outer_run_is_one_line_without_a_traceback(tmp_path, capsys, monkeypatch):
+def test_an_unhealthy_solve_is_one_line_without_a_traceback(tmp_path, capsys, monkeypatch):
     def escape(*args, **kwargs):
         raise mf.UnhealthySolveError("layer 0: h2/prior 3e+03")
 
     _init(tmp_path)
     assert main(["train", str(tmp_path)]) == 0
-    monkeypatch.setattr(mf, "_outer_gradients", escape)
+    monkeypatch.setattr(mf, "_solve_exact", escape)
     capsys.readouterr()
     assert main(["solve", str(tmp_path)]) == 1
     assert capsys.readouterr().err.strip() == "error: layer 0: h2/prior 3e+03"

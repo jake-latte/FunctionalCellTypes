@@ -7,7 +7,7 @@ import torch
 from pydantic import ValidationError
 
 from fct import exemplar
-from fct.meanfield import OuterSnapshot, network_constants
+from fct.meanfield import NonlinearMeanFieldDeferred, OuterSnapshot, network_constants
 from tests.test_draw_live import synthetic_history
 
 SETTINGS = {
@@ -55,9 +55,11 @@ def test_network_constants_follow_the_stationary_law_of_the_loss():
 
 
 def _problem_run_meanfield_solves(cfg, tmp_path, monkeypatch):
-    """The `_Problem` of the arguments `run_meanfield` hands to `solve` for `cfg`."""
+    """The `_Problem` of the arguments `run_meanfield` hands to `solve` for `cfg`, made linear
+    (the constants do not depend on phi, and `run_meanfield` solves only linear networks)."""
     import fct.meanfield as mf
 
+    cfg = cfg.model_copy(update={"net": cfg.net.model_copy(update={"phi": "id"})})
     seen = {}
 
     def spy(X, Y, L, lambda_w, lambda_r, phi, g, meanfield, **kwargs):
@@ -188,14 +190,17 @@ def test_training_goes_through_the_cache(trained):
     assert history_again["loss"] == history["loss"]
 
 
-@pytest.mark.parametrize("sampler", ["hmc", "importance"])
-def test_solving_shows_live_frames_then_the_final_ones_and_reloads_from_cache(trained, sampler):
-    root, cfg, dataset, net, _, _ = trained
-    cfg = exemplar.with_solver(
-        cfg, sampler=sampler, n_outer=4, n_chains=16, warmup_trans=5, n_importance_samples=64,
-        sample_dtype="float64", n_inner_max=3, log_int=1, save_int=2, min_ess_frac=0.0,
-        tilt_tripwire_resid=1e9,
-    )  # fmt: skip
+@pytest.fixture(scope="module")
+def trained_linear(tmp_path_factory):
+    """The exemplar with phi = id, the only activation the solver solves (exactly)."""
+    root = tmp_path_factory.mktemp("exemplar_linear")
+    cfg = config(phi="id")
+    run = exemplar.train_exemplar(cfg, root, **QUIET)
+    return root, cfg, run.dataset, run.net
+
+
+def test_solving_shows_live_frames_then_the_final_ones_and_reloads_from_cache(trained_linear):
+    root, cfg, dataset, net = trained_linear
     frames = []
 
     def show(figures):
@@ -203,8 +208,10 @@ def test_solving_shows_live_frames_then_the_final_ones_and_reloads_from_cache(tr
         plt.close("all")
 
     result = exemplar.solve_exemplar(cfg, dataset, net, root, plot_every=2, show=show, **QUIET)
-    assert frames == [3, 3, 3]  # steps 0 and 2, then the final figures
-    assert len(result.history["outer_step"]) == 4
+    n_sweeps = len(result.history["outer_step"])
+    # sweeps 0, 2, ..., then the final figures; no sampler, so no sampler-health figure
+    assert frames == [2] * ((n_sweeps + 1) // 2 + 1)
+    assert result.samplers == []
     assert (
         len([a for a in exemplar.kernel_comparison(result, net, dataset, cfg).axes if a.images])
         == 2
@@ -215,9 +222,20 @@ def test_solving_shows_live_frames_then_the_final_ones_and_reloads_from_cache(tr
     again = exemplar.solve_exemplar(
         cfg, dataset, net, root, plot_every=2, show=show, log=lines.append
     )
-    assert frames == [3]  # a loaded solve runs no steps; only the final figures are shown
+    assert frames == [2]  # a loaded solve runs no steps; only the final figures are shown
     assert any("loaded finished solve" in line for line in lines)
     assert torch.equal(again.Phi, result.Phi)
+
+
+def test_solving_the_tanh_exemplar_is_deferred_and_calls_on_failure(trained):
+    root, cfg, dataset, net, _, _ = trained
+    failed = []
+    with pytest.raises(NonlinearMeanFieldDeferred, match="relu-tilt-rule"):
+        exemplar.solve_exemplar(
+            cfg, dataset, net, root, 2, lambda figures: None, on_failure=lambda: failed.append(1),
+            **QUIET,
+        )  # fmt: skip
+    assert failed == [1]
 
 
 def test_a_failing_solve_calls_on_failure_and_reraises(trained, monkeypatch):

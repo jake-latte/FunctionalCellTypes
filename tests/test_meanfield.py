@@ -30,12 +30,12 @@ from fct.meanfield import (
     HISTORY_KEYS,
     ReadoutUnsupportedError,
     SpatialPriorUnsupportedError,
+    _solve_sampled,
     empirical_kernels,
     load_meanfield,
     net_kernels,
     readout_activities,
     run_meanfield,
-    _solve_sampled,
 )
 from fct.model import make_net
 from fct.spatial import SpatialConfig
@@ -211,7 +211,9 @@ def test_the_log_has_no_margin_for_a_bounded_phi():
 def test_a_projection_needs_a_known_activation():
     X, Y = relu_problem(6, 8, seed=57)
     with pytest.raises(ValueError, match="normalisability rule"):
-        _solve_sampled(X, Y, 1, 1e-3, 0.0, torch.nn.functional.softplus, 1.0, MeanFieldConfig(), log=silent)
+        _solve_sampled(
+            X, Y, 1, 1e-3, 0.0, torch.nn.functional.softplus, 1.0, MeanFieldConfig(), log=silent
+        )
 
 
 def assert_the_scale_bound_never_binds(history) -> None:
@@ -367,7 +369,9 @@ def test_init_net_runs():
 def test_checkpoint_dir_needs_a_hash(tmp_path):
     X, Y = relu_problem(8, 8, seed=42)
     with pytest.raises(ValueError, match="config_hash"):
-        _solve_sampled(X, Y, 2, 1e-3, 1e-3, torch.relu, 1.0, MeanFieldConfig(), checkpoint_dir=tmp_path)
+        _solve_sampled(
+            X, Y, 2, 1e-3, 1e-3, torch.relu, 1.0, MeanFieldConfig(), checkpoint_dir=tmp_path
+        )
 
 
 # ----------------------------------------------------------------------------- resume
