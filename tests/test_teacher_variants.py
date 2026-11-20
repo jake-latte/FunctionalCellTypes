@@ -15,6 +15,7 @@ from fct import linear_theory as lt
 from fct.config import Config, DataConfig, load_config
 from fct.data import make_dataset
 from fct.exp import ExpConfig, exp_text, expand, preset, setting_config
+from fct.spectrum import latent_basis
 from fct.tasks import latent_lattice_dataset, resample
 from tests.pinned_runs import LEGACY_CONFIG_FILE
 from tests.test_linear_theory import SIG2, SMOKE, ring_config, with_field
@@ -36,6 +37,26 @@ def _z(ds) -> torch.Tensor:
 
 
 # --- defaults ------------------------------------------------------------------------------
+
+
+def test_defaults_carry_no_extra_payload():
+    assert set(_make(teacher="orthonormal").extras) == {"W_X", "W_Y"}
+
+
+def test_the_uncentred_theory_is_bitwise_the_mean_direction_frame_and_unit_weights():
+    """Uncentred, unit scale: U and s2 are `latent_basis`'s, sx2 = k0 s2 / m and sy2 = s2 / k1
+    with no scale factor, so the weights and the spectra d are bitwise those of the formulae
+    that predate the options (the scale is read from the config, not estimated from the maps)."""
+    cfg, ds = _theory_case("unit")
+    tp = lt.theory_parameters(cfg, ds)
+    basis = latent_basis(ds.factors)
+    assert np.array_equal(tp.U, basis.U.numpy()) and np.array_equal(tp.s2, basis.s2.numpy())
+    assert np.array_equal(tp.sx2, tp.k0 * tp.s2 / tp.m)
+    assert np.array_equal(tp.sy2, tp.s2 / tp.k1)
+    pred = lt.predicted_spectra(cfg, ds)
+    for k in range(SMOKE["K"]):
+        mode = lt.solve_mode(tp.lam, tp.k0 * tp.s2[k] / tp.m, tp.s2[k] / tp.k1, 0.0, tp.r, tp.delta)
+        assert np.array_equal(pred.d[k], mode.d) and pred.c[k] == mode.c
 
 
 # --- centring ------------------------------------------------------------------------------
@@ -346,3 +367,76 @@ def test_a_gaussian_teacher_is_still_refused_by_the_per_mode_theory():
     ds = make_dataset(cfg.data, CPU, F64)
     with pytest.raises(ValueError, match=r'data.teacher="orthonormal".*deviates by \d'):
         lt.theory_parameters(cfg, ds)
+
+
+def test_maps_that_disagree_with_the_configured_scale_are_refused():
+    """The scale is the config's (1 or D / K); the maps are verified against it, so variance-
+    matched maps under a config that says unit are refused, not silently accepted."""
+    cfg, _ = _theory_case("unit")
+    _, scaled = _theory_case("variance_matched")
+    with pytest.raises(ValueError, match="orthonormal_scale"):
+        lt.theory_parameters(cfg, scaled)
+
+
+def test_the_centred_gaussian_refusal_names_centring():
+    cfg, ds = _theory_case("unit", center=True, teacher="gaussian")
+    with pytest.raises(ValueError, match="centr"):
+        lt.theory_parameters(cfg, ds)
+
+
+def test_the_prediction_reports_the_smallest_relative_singular_value_gap():
+    for center in (False, True):
+        cfg, ds = _theory_case("unit", center)
+        pred = lt.predicted_spectra(cfg, ds)
+        s = np.sqrt(pred.s2)
+        np.testing.assert_allclose(pred.min_rel_gap, np.min((s[:-1] - s[1:]) / s[:-1]), rtol=1e-12)
+
+
+def test_a_centred_frame_has_its_largest_latent_loading_positive():
+    """The sign convention of the centred frame: in each mode the latent with the largest
+    |<z_i, u_k>| has a positive overlap."""
+    cfg, ds = _theory_case("variance_matched", center=True)
+    tp = lt.theory_parameters(cfg, ds)
+    overlap = _z(ds).numpy().T @ tp.U  # (K latents, K modes)
+    top = overlap[np.abs(overlap).argmax(axis=0), np.arange(SMOKE["K"])]
+    assert (top > 0).all()
+
+
+def test_a_centred_frame_is_computed_from_x_and_agrees_with_z():
+    """The frame comes from X (the eigenbasis of XX^T); for orthonormal maps it is also Z's."""
+    cfg, ds = _theory_case("variance_matched", center=True)
+    tp = lt.theory_parameters(cfg, ds)
+    u_z, s_z, _ = np.linalg.svd(_z(ds).numpy(), full_matrices=False)
+    np.testing.assert_allclose(np.abs(tp.U.T @ u_z), np.eye(SMOKE["K"]), atol=1e-9)
+    np.testing.assert_allclose(tp.s2, s_z**2, rtol=1e-10)
+
+
+def test_a_centred_latent_count_up_to_p_minus_one_is_framed():
+    """Centred Z can have rank P - 1, so K = P - 1 is allowed."""
+    cfg = with_field(ring_config(N=16, ell=2.0, P=6, m=8, K=5, beta=0.25), "data.center", True)
+    ds = make_dataset(cfg.data, CPU, F64)
+    assert lt.theory_parameters(cfg, ds).U.shape == (6, 5)
+
+
+# --- the measurement side -------------------------------------------------------------------
+
+
+def _centred_ring_law(**fields):
+    from fct import linear_ring as lr
+
+    dump = preset("linear_ring_tiny").model_dump()
+    dump["linear_teacher"].update({"center": True, **fields})
+    dump["monitor_kind"] = "mir"  # the spectrum monitor needs a mean direction
+    return lr.predicted_law(ExpConfig.model_validate(dump), 3), lr
+
+
+def test_a_centred_ring_law_uses_the_theorys_frame():
+    law, _ = _centred_ring_law()
+    pred = lt.predicted_spectra(law.cfg, law.dataset)
+    np.testing.assert_array_equal(law.U.numpy(), pred.U)
+
+
+def test_centred_angle_marks_use_the_theorys_frame():
+    law, lr = _centred_ring_law(n_latents=3)
+    marks = lr.angle_marks(law)
+    assert marks.shape == (6,) and torch.isfinite(marks).all()

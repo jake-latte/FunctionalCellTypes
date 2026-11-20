@@ -54,7 +54,6 @@ from fct.spectrum import (
     bootstrap_resamples,
     fold_q,
     half_power_q,
-    latent_basis,
 )
 
 CPU, F64 = torch.device("cpu"), torch.float64
@@ -107,7 +106,7 @@ def predicted_law(exp: ExpConfig, index: int) -> Law:
         cfg=cfg,
         dataset=dataset,
         D=torch.from_numpy(prediction.d),
-        U=latent_basis(dataset.factors).U,
+        U=torch.from_numpy(prediction.U),  # the theory's frame, which centred data also has
         ell=int(sites),
         B=cfg.net.B,
         keep=unfloored_frequencies(cfg, dataset),
@@ -511,9 +510,9 @@ def latent_angles(Z: Tensor, U: Tensor) -> Tensor:
 
 
 def angle_marks(law: Law) -> Tensor:
-    """(6,): `latent_angles` of the setting's own latents in its monitor's frame."""
-    basis = latent_basis(law.dataset.factors)
-    return latent_angles(basis.Z, basis.U)
+    """(6,): `latent_angles` of the setting's own latents in the law's (theory) frame."""
+    Z = torch.stack([law.dataset.factors[f"z{i}"] for i in range(law.cfg.data.n_latents)], dim=1)
+    return latent_angles(Z, law.U)
 
 
 def relaxation_curve(fit: RelaxationFit, t: Tensor, t0: float) -> Tensor:

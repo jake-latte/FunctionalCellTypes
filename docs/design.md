@@ -180,7 +180,7 @@ class DataConfig(BaseModel):      # model_config = ConfigDict(extra="forbid") on
     orthonormal_scale: OrthonormalScale = "unit"    # Literal["unit", "variance_matched"]: "variance_matched" multiplies the orthonormal
                                                     # maps by sqrt(D/K), so W^T W = (D/K) I and the feature variance is the Gaussian
                                                     # teacher's; ValueError with teacher = "gaussian"; hashed only when not "unit"
-    center: bool = False                            # subtract the training mean of Z exactly (held-out points subtract the same
+    center: bool = False                            # subtract the training mean of Z exactly, to rounding in float64 (held-out points subtract the same
                                                     # training mean); hashed only when True
     # object_action
     grid_size: int = 5; max_objects: int = 3        # G x G grid, 0..A objects
@@ -1867,12 +1867,12 @@ d_q = 0 exactly (nothing divides by sigma).
 
 The per-mode weights sx2 = k0 c_X s2 / m, sy2 = c_Y s2 / k1 use the singular values of Z, which is the theory only for an
 orthonormal teacher up to a scale (X X^T = c_X Z Z^T, Y Y^T = c_Y Z Z^T). `theory_parameters` and `predicted_spectra` therefore
-require `W_X` and `W_Y` in `dataset.extras` to have W^T W = c I (c read off as tr(W^T W) / K, deviation below 1e-10 max(1, c)),
+require `W_X` and `W_Y` in `dataset.extras` to have W^T W = c I (c the config's, 1 or D / K, verified to 1e-10 max(1, c); a mismatch is refused),
 and x and y to be Z W_X^T and Z W_Y^T for them (to 1e-10 relative). c = 1 is `orthonormal_scale = "unit"`, c = D / K is
 "variance_matched": the scales are carried into sx2 and sy2 (accepted, not refused; the per-mode c matches the ansatz-free
 kernel's, tested). The Gaussian teacher is refused, for which sx2 and sy2 would be off in scale by about m / K. The latent frame
 U, s2 is `fct.spectrum.latent_basis`, the measurement's own, so the per-mode theory also refuses symmetric latents (no
-mean direction) and rank-deficient Z; for centred data (`data.center`, Z exactly mean-free) it is the eigenbasis of X X^T (= that of Z Z^T), s2 descending, signed by the largest latent loading, and refused when two singular values coincide (relative gap below 1e-8: the frame would be arbitrary); the presets draw the latents on [0, 1]. `ansatz_free_kernel` uses the actual Gram matrices and holds for any teacher: it is
+mean direction) and rank-deficient Z; the frame is the public `theory_frame(cfg, dataset) -> TheoryFrame(U, s2, min_rel_gap)`, also used by `fct.linear_ring` (`predicted_law`, `angle_marks`); for centred data (`data.center`, Z mean-free to rounding in float64) it is the eigenbasis of X X^T (= that of Z Z^T, checked), s2 descending, each u_k signed so that the latent of largest overlap is positive, and refused when two singular values coincide (relative gap below 1e-8: the frame would be arbitrary). `min_rel_gap` (also `Prediction.min_rel_gap`) is the smallest relative gap between consecutive singular values (3.5% median at P = 256, K = 3, isotropic): labelled modes within a near-degenerate span are seed-specific and not comparable across seeds; the presets draw the latents on [0, 1]. `ansatz_free_kernel` uses the actual Gram matrices and holds for any teacher: it is
 solved by Newton (finite-difference Jacobian, steps halved until admissible and descending) on the subspace spanned by the
 data and set to the prior value delta + sigma_0^2 lam_bar on its complement, which is exact. Each per-frequency covariance
 is evaluated as S (I + S T S)^{-1} S with S = (lam_q A + sig2 I)^{1/2} from one eigendecomposition of A, the form that

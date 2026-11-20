@@ -58,7 +58,11 @@ commutation.
    samples) and `fct.meanfield`. `notebooks/build_linear_variants.py` writes
    `linear_variants.ipynb` with sections 1-6 for each (task, sub-experiment). Validated first on
    synthetic or tiny-trained ensembles with known answers: for (i), the commutator = 0 and
-   ansatz = general.
+   ansatz = general. For centred isotropic tasks the per-mode labels of a near-degenerate span
+   are seed-specific (`Prediction.min_rel_gap`: median 3.5%, first percentile 0.47% at P = 256,
+   K = 3), so the view compares pooled spans, not labelled modes, across seeds; and
+   `fct.linear_ring.latent_angles` (modes u_2, u_3 of a K = 3 frame) assumes a mean direction as
+   mode 1, which centred data lack.
 6. **The SLURM commands** go to the PI after 4 merges. Training does not wait for item 5.
 
 ## Questions for the PI (proposed answers in brackets)
