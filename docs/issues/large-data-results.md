@@ -67,6 +67,11 @@ not build new machinery.
   `fct/tasks.py` reference.
 - **Fix round 1.** All done (branch `large-data-results-2`). The discriminating step test was
   run locally into the worktree's tmp/ (N = 1024 at half the step; N = 64 at N = 1024's step;
-  N = 1024 at beta = 15 at two steps). It shows the mse excess is O(h) and does not move Phi;
-  the report recommends lr = 1.25e-5 at N = 1024, a fixed step h = N lr = 0.0128 at every N.
-  Status stays `in review` for a fresh reviewer.
+  N = 1024 at beta = 15 at two steps). At beta = 10 the mse excess halves with the step
+  (ratio 0.51 +- 0.07; Richardson extrapolation +0.1 SE from theory), is the same per unit step
+  at N = 64 and N = 1024, and does not move Phi; the N = 1024 posterior-mean and shrinkage
+  disagreements vanish at half the step. At beta = 15 it is smaller and falls at least as fast
+  as h (ratio 0.32 +- 0.09). Recommendation in the report: lr = 1.25e-5 at N = 1024, a fixed
+  step h = N lr = 0.0128 at every N (bias <= 0.0001, under one SE, at beta = 15). The sample
+  stores of the step-test runs were deleted after their comparisons were saved. Status stays
+  `in review` for a fresh reviewer.

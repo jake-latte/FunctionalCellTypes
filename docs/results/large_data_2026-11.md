@@ -40,8 +40,8 @@
 - **The mse excess over theory at N = 1024 is a step bias, linear in the step h = N·lr.** The
   train and held-out mse are 1.5% above the theory there (+11.7 and +11.3 SE). A discriminating
   test (below) shows it is O(h): at N = 1024 and half the step the excess halves (ratio
-  {RATIO_1024}), and the Richardson extrapolation of the two is {RICH_1024}; at N = 64 run at
-  N = 1024's step the excess is {N64_EXCESS}, as large as at N = 1024. It does not appear in Φ,
+  0.51 ± 0.07), and the Richardson extrapolation of the two is +0.00003 ± 0.00024 (+0.1 SE), on the theory; at N = 64 run at
+  N = 1024's step the excess is +0.00243 ± 0.00022 (+2.0%, +10.9 SE), as large as at N = 1024. It does not appear in Φ,
   so it is not a uniform rise of the effective temperature: by the review's estimate that
   would raise tr Φ/P by about 1% (about 7 SE at N = 1024), while tr Φ/P is −0.1% (−1.0 SE)
   there and −0.4% (−1.4 SE) at N = 512. The readout-only Euler model
@@ -217,11 +217,102 @@ statistics. Every 95% interval contains 0 and excludes ±1/2:
 
 ## The step test: is the mse excess an O(h) step bias?
 
-{STEP_SECTION}
+All runs below were trained locally on the RTX 4500 into this worktree's `tmp/step_test/`
+(never into ROOT), with the `large_data` preset, B = 8, the same data seeds (so the same
+realised data and theory as the PI's run at that N), and a single N:
+
+```
+python -m fct exp init tmp/step_test/<name> --preset large_data --axis 'net.N=[<N>]' --set lr=<lr> \
+    --set n_epochs=<E> --set sample_start=<S0> --set sample_int=<dS> [--set beta=15]
+python -m fct exp run tmp/step_test/<name> --stage train
+python scripts/large_data_compare.py tmp/step_test/<name> --device cuda:0 --no-limit \
+    --out tmp/step_test/compare_<name>
+python scripts/large_data_step_bias.py tmp/large_data_compare/results.json \
+    tmp/step_test/compare_*/results.json --target-bias 1.6e-4
+```
+
+| name | N | β | lr | step h | epochs (burn-in, sample spacing) | samples per chain | prior 1/r (epochs) |
+|---|---|---|---|---|---|---|---|
+| b10_N1024_h0.0512 | 1024 | 10 | 5e-5 | 0.0512 | 12000 (4000, 100) | 81 | 195 |
+| b10_N64_h0.1024 | 64 | 10 | 1.6e-3 | 0.1024 | 44000 (4000, 50) | 801 | 98 |
+| b15_h0.1024 | 1024 | 15 | 1e-4 | 0.1024 | 10000 (2000, 100) | 81 | 146 |
+| b15_h0.0512 | 1024 | 15 | 5e-5 | 0.0512 | 20000 (4000, 200) | 81 | 293 |
+
+The windows are short but ample for the mse: they cover 41 to 408 prior relaxation times
+after a burn-in of at least 13, and the integrated autocorrelation time of tr Φ is 1.3 to 1.8
+samples (from the comparison's mixing table). The two N = 1024, β = 10 and N = 64 runs were
+first made by the previous worker of this round and rerun here; the reruns give the same
+numbers to every printed digit.
+
+**The mse excess over the exact theory against the step** (train mse; the held-out mse
+behaves the same, see `tmp/step_test/step_bias.md`):
+
+| N | β | step h | run − theory ± SE | z | rel. | (run − theory)/h |
+|---|---|---|---|---|---|---|
+| 64 | 10 | 0.0064 (PI's run) | −0.00038 ± 0.00110 | −0.3 | −0.31% | — |
+| 64 | 10 | 0.1024 | +0.00243 ± 0.00022 | +10.9 | +2.02% | 0.024 ± 0.002 |
+| 512 | 10 | 0.0512 (PI's run) | +0.00061 ± 0.00021 | +2.8 | +0.49% | 0.012 ± 0.004 |
+| 1024 | 10 | 0.0512 | +0.00092 ± 0.00009 | +10.3 | +0.74% | 0.018 ± 0.002 |
+| 1024 | 10 | 0.1024 (PI's run) | +0.00182 ± 0.00016 | +11.7 | +1.47% | 0.018 ± 0.002 |
+| 1024 | 15 | 0.0512 | +0.00042 ± 0.00012 | +3.5 | +0.44% | 0.008 ± 0.002 |
+| 1024 | 15 | 0.1024 | +0.00131 ± 0.00010 | +12.5 | +1.36% | 0.013 ± 0.001 |
+
+| N | β | ratio excess(h/2) : excess(h) | Richardson 2 m(h/2) − m(h) − theory | step at which the bias is 0.00016 (one SE of the PI's N = 1024 mse), from the h/2 run |
+|---|---|---|---|---|
+| 1024 | 10 | 0.51 ± 0.07 | +0.00003 ± 0.00024 (+0.1 SE) | 0.0089 |
+| 1024 | 15 | 0.32 ± 0.09 | −0.00047 ± 0.00026 (−1.8 SE) | 0.0195 |
+
+What this shows:
+
+- **At β = 10 the excess is O(h).** Halving the step halves it (0.51 ± 0.07, the O(h)
+  prediction is 0.5), and the Richardson combination, which removes an O(h) bias, lands on the
+  theory. The bias per unit step is the same at N = 1024 at both steps (0.018) and similar at
+  N = 64 (0.024): the excess is a function of the step, not of N. That is why it appeared to
+  grow with N in the PI's run, where h = N · 1e-4 grows with N.
+- **It is not a uniform temperature shift.** Φ stays on the theory in every step-test run:
+  tr Φ/P is −0.0% (−0.1 SE) at N = 64 with the large step, and −0.2% (−1.1 to −1.4 SE) at
+  β = 15; the largest |z| over the 10 Φ observables is 0.7 to 2.0. The readout-only Euler model
+  gives 0.00091 at N = 64 (h = 0.1024) and 0.00039 at N = 1024 (h = 0.0512), 37% and 42% of
+  what is measured, so the modes that carry the rest are still not identified.
+- **The step bias is also what moved the posterior mean and the shrinkage.** At N = 1024 and
+  half the step the posterior-mean mse is +0.1 SE from the theory (+3.0 SE at the full step)
+  and the top shrinkage eigenvalue +0.1 SE (−5.7 SE at the full step). N = 64 at the large
+  step shows the same signature (posterior mean +3.1 SE, shrinkage −2.5 and −2.8 SE).
+- **At β = 15 the bias is smaller per unit step and falls at least as fast as h.** The ratio
+  0.32 ± 0.09 lies between first order (0.5, 2.0 SE away) and second order (0.25, 0.8 SE
+  away); the Richardson value is −1.8 SE, so the first-order picture is not cleanly confirmed
+  at β = 15, but either way halving the step more than halves the bias, and a linear
+  extrapolation from the h/2 run is an upper bound on the bias at smaller steps.
 
 ## Recommendation on the learning rate
 
-{RECOMMENDATION}
+**Use lr = 1.25e-5 at N = 1024, i.e. step h = N·lr = 0.0128, and hold the step h, not lr,
+fixed across N at h = 0.0128** (lr = 2e-4 at N = 64, 1e-4 at N = 128, 5e-5 at 256, 2.5e-5 at
+512, 1.25e-5 at 1024).
+
+- **Bias at β = 15, the next study's β:** at most 0.008 × 0.0128 ≈ 0.0001 in mse (about
+  0.11%), from the h/2 run's coefficient, which overestimates it if the bias falls faster than
+  h. That is below one SE (0.00016) of a window like the PI's at N = 1024; one SE would be
+  reached only at h = 0.0195.
+- **At β = 10** the same step gives about 0.018 × 0.0128 ≈ 0.00023 (0.18%, about 1.4 SE).
+  One SE there would need h = 0.009. So the recommendation does not change at β = 15; it is
+  conservative there, and only marginal at β = 10.
+- **Why the same h at every N.** The bias depends on h, not on N (above). With fixed lr it
+  grows like N and looks like a width effect. Fixed h makes it the same at every width.
+  The prior relaxation time 1/r = β/(hλ) in epochs is then the same at every N too. Small N
+  gets a larger lr than now (2e-4 instead of 1e-4 at N = 64), so it relaxes twice as fast
+  per epoch, which helps where the PI's run mixed worst. The run-start step check at
+  N = 64 is then h·λ_max ≈ 0.0128 × 1.2 = 0.015, far from its limit of 1 (λ_max quoted from
+  the preset description).
+- **Cost.** At β = 15 and h = 0.0128, 1/r = 1170 epochs, so a window of about 50 relaxation
+  times after a burn-in of 10 is about 70000 epochs. At the preset's measured 0.0178 s per
+  epoch at N = 1024 that is about 21 minutes per N = 1024 task, within the job's 1 h limit
+  on the RTX 4500 (the slowest eligible card is about 3.5 times slower and would need a
+  checkpoint resume). To keep the sample store at about 100 samples per chain, sample every
+  about 600 epochs.
+- **A check worth keeping in the next study:** one N = 1024 setting run at h and h/2. The
+  Richardson combination then removes the remaining bias and confirms its order, at the cost
+  of one extra task.
 
 ## Verdict on each check of the issue
 
