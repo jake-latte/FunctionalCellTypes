@@ -436,7 +436,19 @@ def test_a_centred_ring_law_uses_the_theorys_frame():
     np.testing.assert_array_equal(law.U.numpy(), pred.U)
 
 
-def test_centred_angle_marks_use_the_theorys_frame():
+def test_centred_angle_marks_are_refused_naming_the_view_item():
     law, lr = _centred_ring_law(n_latents=3)
-    marks = lr.angle_marks(law)
-    assert marks.shape == (6,) and torch.isfinite(marks).all()
+    with pytest.raises(ValueError, match="centred.*linear-variants-view"):
+        lr.angle_marks(law)
+
+
+def test_a_centred_final_measurement_runs_with_the_angles_unavailable():
+    """measure_final on a centred K = 3 law: every part but the angles is measured; the angles
+    are None (unavailable), as at any K other than 3."""
+    law, lr = _centred_ring_law(n_latents=3)
+    B = 4
+    gen = torch.Generator().manual_seed(0)
+    spectra = torch.cat([law.D, torch.full((1, law.D.shape[1]), law.null_floor)])
+    final = spectra[None] * (1 + 0.1 * torch.rand(B, *spectra.shape, generator=gen, dtype=F64))
+    measured = lr.measure_final(law, final)
+    assert measured.angles is None and measured.B == B

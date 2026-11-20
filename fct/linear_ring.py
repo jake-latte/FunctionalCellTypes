@@ -510,7 +510,15 @@ def latent_angles(Z: Tensor, U: Tensor) -> Tensor:
 
 
 def angle_marks(law: Law) -> Tensor:
-    """(6,): `latent_angles` of the setting's own latents in the law's (theory) frame."""
+    """(6,): `latent_angles` of the setting's own latents in the law's (theory) frame. Raises for
+    centred data (`data.center`): the contrast plane (u_2, u_3) assumes u_1 is a mean direction,
+    which centred latents lack, so the angle has no defined meaning there (left to the
+    linear-variants-view item)."""
+    if law.cfg.data.center:
+        raise ValueError(
+            "the contrast-plane angles assume a mean direction as mode 1 and are undefined for "
+            "centred latents (data.center = true); the linear-variants-view item defines them"
+        )
     Z = torch.stack([law.dataset.factors[f"z{i}"] for i in range(law.cfg.data.n_latents)], dim=1)
     return latent_angles(Z, law.U)
 
@@ -677,9 +685,9 @@ def measure_angles(
 ) -> Angles | None:
     """At K = 3, the hexatic modulus of the B members' moments (B, 2) and their summed angle
     histograms (B, N_THETA_BINS), both required; None at any other K, where the angle is not
-    defined (`ANGLE_K`). The modulus is flagged against HEXATIC_MAX only with N B >=
+    defined (`ANGLE_K`) and for centred data (`angle_marks`). The modulus is flagged against HEXATIC_MAX only with N B >=
     HEXATIC_MIN_SAMPLES neuron-samples."""
-    if law.D.shape[0] != ANGLE_K:
+    if law.D.shape[0] != ANGLE_K or law.cfg.data.center:
         return None
     if hex_moments is None or theta_counts is None:
         raise ValueError(
