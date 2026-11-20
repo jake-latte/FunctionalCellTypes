@@ -19,10 +19,12 @@ and without the shared-basis ansatz the P x P kernel C~ solves the master equati
 
 The per-mode solution needs an orthonormal teacher: X = Z W_X^T, Y = Z W_Y^T with W_X^T W_X =
 W_Y^T W_Y = I, so that X X^T = Y Y^T = Z Z^T and the data modes are the singular vectors of Z.
-For any other teacher the Gram matrices of X and Y are Z (W^T W) Z^T, not Z Z^T, and sX2, sY2 from
-the singular values of Z are wrong in scale (by about m / K for a Gaussian teacher), so
-`theory_parameters` and `predicted_spectra` refuse a dataset whose teacher maps are not
-orthonormal. `ansatz_free_kernel` uses the actual Gram matrices and holds for any teacher.
+Maps with W_X^T W_X = c_X I and W_Y^T W_Y = c_Y I (the variance-matched orthonormal teacher,
+c = D / K) are accepted too: X X^T = c_X Z Z^T and Y Y^T = c_Y Z Z^T, so s_X^2 = c_X s^2 and
+s_Y^2 = c_Y s^2, s^2 the squared singular values of Z. For any other teacher the Gram matrices
+of X and Y are Z (W^T W) Z^T, not Z Z^T, and sX2, sY2 from the singular values of Z are wrong
+in scale (by about m / K for a Gaussian teacher), so `theory_parameters` and `predicted_spectra`
+refuse a dataset whose teacher maps are not orthonormal (up to the scale c). `ansatz_free_kernel` uses the actual Gram matrices and holds for any teacher.
 
 sigma -> 0 is a first-class case: the input noise is a formal regulariser (the limits note's
 Section sec:sigma0), so `sig2` defaults to 0 everywhere and nothing divides by it. At sig2 = 0 a
@@ -82,7 +84,7 @@ NEGATIVE_EIG_TOL = 1e-12
 CIRCULANT_TOL = 1e-10  # relative agreement required between the FFT of row 0 and eigvalsh
 SYMMETRY_TOL = 1e-12  # relative: max |K - K^T| allowed of a kernel
 SCALAR_KERNEL_TOL = 1e-12  # relative: an input/output kernel must be amplitude * I to this
-ORTHONORMAL_TOL = 1e-10  # max |W^T W - I| of an orthonormal teacher map
+ORTHONORMAL_TOL = 1e-10  # max |W^T W - c I| of an orthonormal teacher map, relative to max(1, c)
 TEACHER_TOL = 1e-10  # max |x - Z W_X^T| (and for y) relative to max(1, max |x|)
 # The ansatz-free solver: Newton on the upper triangle of C~ with a finite-difference Jacobian.
 NEWTON_STEPS = 100
@@ -218,21 +220,32 @@ def uniform_latent_s2(P: int, K: int, a: float) -> np.ndarray:
     return np.array([P * a**2 * (3 * K + 1) / 12] + [P * a**2 / 12] * (K - 1))
 
 
-def _check_orthonormal_teacher(dataset: Dataset) -> None:
-    """Raise unless dataset.extras holds W_X and W_Y with orthonormal columns."""
+def _orthonormal_teacher_scales(dataset: Dataset) -> tuple[float, float]:
+    """(c_X, c_Y) with W_X^T W_X = c_X I and W_Y^T W_Y = c_Y I, read off dataset.extras; raise
+    unless both maps have orthogonal columns of one common norm sqrt(c) (c > 0).
+
+    c = 1 is the orthonormal teacher; c = D / K is `data.orthonormal_scale = "variance_matched"`.
+    Any such c is the theory's case: X X^T = c_X Z Z^T and Y Y^T = c_Y Z Z^T are proportional, so
+    the data modes are still the singular vectors of Z, with the scales carried into sX2 and sY2.
+    """
     extras = dataset.extras or {}
     missing = [k for k in ("W_X", "W_Y") if k not in extras]
     if missing:
         raise ValueError(f"dataset.extras lacks the teacher map(s) {missing}")
+    scales = []
     for key in ("W_X", "W_Y"):
         W = _array(extras[key], key)
-        deviation = np.abs(W.T @ W - np.eye(W.shape[1])).max()
-        if deviation > ORTHONORMAL_TOL:
+        gram = W.T @ W
+        c = float(np.trace(gram) / gram.shape[0])
+        deviation = np.abs(gram - c * np.eye(gram.shape[0])).max()
+        if not c > 0 or deviation > ORTHONORMAL_TOL * max(1.0, c):
             raise ValueError(
-                f'the per-mode theory needs an orthonormal teacher (data.teacher="orthonormal"): '
-                f"{key}^T {key} deviates by {deviation:.3g} from the identity; "
-                "ansatz_free_kernel holds for any teacher"
+                f'the per-mode theory needs an orthonormal teacher (data.teacher="orthonormal", '
+                f"either orthonormal_scale): {key}^T {key} deviates by {deviation:.3g} from "
+                f"{c:.3g} times the identity; ansatz_free_kernel holds for any teacher"
             )
+        scales.append(c)
+    return scales[0], scales[1]
 
 
 def _check_generated_by_teacher(dataset: Dataset, Z: np.ndarray) -> None:
@@ -280,8 +293,8 @@ class TheoryParameters(NetworkParameters):
     n_latents: int
     U: np.ndarray  # (P, K) left singular vectors of Z
     s2: np.ndarray  # (K,) squared singular values of Z
-    sx2: np.ndarray  # (K,) k0 s2 / m
-    sy2: np.ndarray  # (K,) s2 / k1
+    sx2: np.ndarray  # (K,) k0 c_X s2 / m  (c_X = 1 for unit orthonormal maps)
+    sy2: np.ndarray  # (K,) c_Y s2 / k1
 
 
 def network_parameters(
@@ -341,11 +354,12 @@ def theory_parameters(
     cfg: Config, dataset: Dataset, sig2: float = 0.0, exact_kernel: bool = False
 ) -> TheoryParameters:
     """`network_parameters` plus the per-mode weights from the SVD of Z; raises unless the
-    dataset's teacher is orthonormal and generated x and y from the latents, the case in which
+    dataset's teacher is orthonormal (at either `orthonormal_scale`: sX2 and sY2 carry the maps'
+    scales c_X, c_Y, W^T W = c I) and generated x and y from the latents, the case in which
     those weights are the theory, and unless the latents have a mean direction
     (`fct.spectrum.latent_basis`: latents on [0, a], Z of full rank)."""
     net = network_parameters(cfg, dataset, sig2, exact_kernel)
-    _check_orthonormal_teacher(dataset)
+    scale_x, scale_y = _orthonormal_teacher_scales(dataset)
     Z = latent_matrix(dataset.factors, cfg.data.n_latents)
     if Z.shape[0] != net.P:
         raise ValueError(f"the latents have {Z.shape[0]} rows, expected data.P = {net.P}")
@@ -357,8 +371,8 @@ def theory_parameters(
         n_latents=cfg.data.n_latents,
         U=U,
         s2=s2,
-        sx2=net.k0 * s2 / net.m,
-        sy2=s2 / net.k1,
+        sx2=net.k0 * scale_x * s2 / net.m,
+        sy2=scale_y * s2 / net.k1,
     )
 
 

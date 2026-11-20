@@ -118,10 +118,10 @@ Fields added after artefacts existed. A field added to a hashed section or to ex
 its default, the value every artefact written before the field existed implies, so those hashes and exp.json texts stay
 byte-identical and an absent field means its default; at any other value it enters, and the artefact is new. The fields
 are listed once, in two tables of dotted paths: `config.HASH_OMITTED_AT_DEFAULT` for `section_hash` (`net.B`,
-`net.init`, `data.teacher`, `spatial.lambda_max`, `spatial.parametrisation`, `train.monitor_kind`,
+`net.init`, `data.teacher`, `data.orthonormal_scale`, `data.center`, `spatial.lambda_max`, `spatial.parametrisation`, `train.monitor_kind`,
 `train.sample_start`, `train.sample_int`, `train.member_noise`) and
 `exp.EXP_JSON_OMITTED_AT_DEFAULT` for exp.json (`description`, `B`, `init`, `linear_teacher.teacher`,
-`spatial.parametrisation`, `monitor_kind`, `base_B`, `sample_start`, `sample_int`, `member_noise`, `max_sample_bytes`). A field that
+`linear_teacher.orthonormal_scale`, `linear_teacher.center`, `spatial.parametrisation`, `monitor_kind`, `base_B`, `sample_start`, `sample_int`, `member_noise`, `max_sample_bytes`). A field that
 guards a run without changing any of its numbers is never hashed: `config.UNHASHED_TRAIN_FIELDS`
 (`train.max_sample_bytes`, so raising the budget to extend a finished run does not make it stale). Both go through one helper,
 `schema.exclude_at_default(model, table) -> exclude`, which builds the nested pydantic `exclude` and skips a path whose
@@ -177,6 +177,11 @@ class DataConfig(BaseModel):      # model_config = ConfigDict(extra="forbid") on
     teacher: Teacher = "gaussian"                   # Literal["gaussian", "orthonormal"]. W_X, W_Y: iid N(0, 1/k), or the
                                                     # sign-canonical Q factor of those same draws (orthonormal columns,
                                                     # feature variance ~k/m lower); hashed only when "orthonormal"
+    orthonormal_scale: OrthonormalScale = "unit"    # Literal["unit", "variance_matched"]: "variance_matched" multiplies the orthonormal
+                                                    # maps by sqrt(D/K), so W^T W = (D/K) I and the feature variance is the Gaussian
+                                                    # teacher's; ValueError with teacher = "gaussian"; hashed only when not "unit"
+    center: bool = False                            # subtract the training mean of Z exactly (held-out points subtract the same
+                                                    # training mean); hashed only when True
     # object_action
     grid_size: int = 5; max_objects: int = 3        # G x G grid, 0..A objects
     # what_where
@@ -338,7 +343,9 @@ def linear_teacher(cfg, device, dtype) -> Dataset   # Q = period = None
     # draws (column j has positive overlap with W[:, j]) independent of LAPACK backend and dtype, not Haar-distributed.
     # W^T W = I_k; same random stream, so Z is the Gaussian teacher's. Scale: a Gaussian column has norm ~ sqrt(m/k),
     # an orthonormal one norm 1, so the variance of each feature of x and y falls by about k/m
-    # factors z0..z{k-1} (float); one singleton group per latent; extras W_X, W_Y
+    # orthonormal_scale = "variance_matched": W_X, W_Y multiplied by sqrt(m/k): W^T W = (m/k) I, feature variance as Gaussian
+    # center: z_mean = Z.mean(0) subtracted from Z (exactly) before x, y; extras also holds z_mean (absent otherwise)
+    # factors z0..z{k-1} (float; the centred latents when center); one singleton group per latent; extras W_X, W_Y
 def object_action(cfg, device, dtype) -> Dataset   # Q = period = None
     # G x G grid, cell = row*G + col; agent cell uniform; #objects uniform on 0..A; distinct object cells drawn
     # uniformly from ALL cells (an object may sit under the agent); ValueError if A > G*G
@@ -360,12 +367,14 @@ def resample(cfg, reference: Dataset, seed, device, dtype) -> Dataset
     # fresh samples of the task `reference` came from, data seed `seed` != cfg.seed (ValueError otherwise, and for
     # a task that is not one of the three). The generators draw the task definition (linear teacher W_X, W_Y;
     # what-where motif set) from the same stream as the samples, so the new samples are re-expressed with the
-    # definition in reference.extras (object_action has none: the new seed is enough). Generators are unchanged.
+    # definition in reference.extras (object_action has none: the new seed is enough). Generators are unchanged. A centred
+    # linear teacher's new points (and factors) subtract reference.extras["z_mean"], the TRAINING mean (a fixed affine map).
 def latent_lattice_dataset(cfg, reference: Dataset) -> Dataset
     # linear_teacher only (ValueError naming the task otherwise; ValueError if reference.extras lacks W_X / W_Y): one
     # row per point of the product of the triples (lo_i, (lo_i + hi_i)/2, hi_i), lo_i / hi_i = latent i's bounds (a scalar bound is shared), 3^k rows, z0 slowest and the last
     # latent fastest, each latent's values in the order (lo_i, mid_i, hi_i); x = z W_X^T, y = z W_Y^T with the reference's maps; factors z0..z{k-1}, singleton groups,
-    # extras = reference.extras; device and dtype of reference.x
+    # extras = reference.extras; device and dtype of reference.x; with extras["z_mean"] the lattice values are shifted by it
+    # (x, y and the factors), like every held-out point
 ```
 
 ## model.py
@@ -1183,7 +1192,7 @@ MODULARITY_EXP_AXES = {"data.task": EXP_TASKS, "net.L": LAYERS, "net.phi": PHIS,
     # consumers read axes explicitly, e.g. setting.axes["net.L"]
 MODULARITY_AXES = ("net.L", "net.phi", "train.rate_lambda"); EXP_OWNED_AXES: dict[axis, the experiment field to change instead]
 class ExpConfig(StrictModel)   # description: str | None = None (what the experiment is; documentation only: in no hash, directory name, setting.json record or same_experiment check; omitted from exp.json when None), N, P (optional only under large_data, see below), n_epochs, lr (intensive under SGLD: the step is N lr; an SGLD experiment also states sgld_step_version = 2, see "Migrating SGLD experiments"), log_int, save_int, monitor_int (>=1), monitor_bins, monitor_shuffles, monitor_kind = "mir" (TrainConfig.monitor_kind of every setting; omitted from exp.json at "mir"; "spectrum" is rejected at load unless every setting is linear_teacher with latents latent_basis accepts, checked by building each distinct dataset and calling latent_basis),
-                             # linear_teacher: LinearTeacherParams(n_features, n_latents, latent_min, latent_max (each a float or one float per latent), teacher = "gaussian"), object_action: ObjectActionParams(grid_size, max_objects),
+                             # linear_teacher: LinearTeacherParams(n_features, n_latents, latent_min, latent_max (each a float or one float per latent), teacher = "gaussian", orthonormal_scale = "unit", center = False), object_action: ObjectActionParams(grid_size, max_objects),
                              # what_where: WhatWhereParams(n_motifs), seeds: Seeds(data, net, train) = 0, dtype = "float32", device = "auto",
                              # task = "linear_teacher" (the base task, used unless data.task is an axis), meanfield: MeanFieldConfig = MeanFieldConfig(), axes: dict[str, list] | None = None
     # base_B: int | None = None: the B before the first `exp extend`, recorded by it and never changed after (at most B, equal once an extension is backed out by setting B back; refused beside a net.B axis and by `exp init --set`; compared by same_experiment); omitted from exp.json while None, in no hash; read by fct.ring_view for the accuracy budget
@@ -1856,10 +1865,12 @@ default is K's spectrum; `exact_kernel=True` gives K's spectrum on the penalty p
 holds the input noise: sigma -> 0 is the default, and at `sig2 = 0` a null mode and every frequency with lam_q = 0 get
 d_q = 0 exactly (nothing divides by sigma).
 
-The per-mode weights sx2 = k0 s2 / m, sy2 = s2 / k1 use the singular values of Z, which is the theory only for an
-orthonormal teacher (X X^T = Y Y^T = Z Z^T). `theory_parameters` and `predicted_spectra` therefore require `W_X` and
-`W_Y` in `dataset.extras` to have orthonormal columns (to 1e-10), and x and y to be Z W_X^T and Z W_Y^T for them (to 1e-10
-relative), and refuse the Gaussian teacher, for which sx2 and sy2 would be off in scale by about m / K. The latent frame
+The per-mode weights sx2 = k0 c_X s2 / m, sy2 = c_Y s2 / k1 use the singular values of Z, which is the theory only for an
+orthonormal teacher up to a scale (X X^T = c_X Z Z^T, Y Y^T = c_Y Z Z^T). `theory_parameters` and `predicted_spectra` therefore
+require `W_X` and `W_Y` in `dataset.extras` to have W^T W = c I (c read off as tr(W^T W) / K, deviation below 1e-10 max(1, c)),
+and x and y to be Z W_X^T and Z W_Y^T for them (to 1e-10 relative). c = 1 is `orthonormal_scale = "unit"`, c = D / K is
+"variance_matched": the scales are carried into sx2 and sy2 (accepted, not refused; the per-mode c matches the ansatz-free
+kernel's, tested). The Gaussian teacher is refused, for which sx2 and sy2 would be off in scale by about m / K. The latent frame
 U, s2 is `fct.spectrum.latent_basis`, the measurement's own, so the per-mode theory also refuses symmetric latents (no
 mean direction) and rank-deficient Z; the presets draw the latents on [0, 1]. `ansatz_free_kernel` uses the actual Gram matrices and holds for any teacher: it is
 solved by Newton (finite-difference Jacobian, steps halved until admissible and descending) on the subspace spanned by the

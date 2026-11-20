@@ -117,7 +117,11 @@ def linear_teacher(cfg: DataConfig, device: torch.device, dtype: torch.dtype) ->
     by the Gram-Schmidt basis of its columns (`_orthonormal_columns`); the random stream, and
     so Z, is the same as for the Gaussian teacher. This changes the scale: a Gaussian column
     has norm about sqrt(m / k), an orthonormal one norm 1, so the variance of each feature of x
-    and y falls by a factor of about k / m. Every latent is its own factor and its own group.
+    and y falls by a factor of about k / m; with cfg.orthonormal_scale = "variance_matched" the
+    maps are multiplied by sqrt(m / k), so W^T W = (m / k) I and the variance of each feature
+    matches the Gaussian teacher's. With cfg.center the training mean of Z is subtracted before
+    x and y are formed and kept in extras["z_mean"], which held-out points subtract too (the
+    factors are the centred latents). Every latent is its own factor and its own group.
     """
     _validate_linear_teacher(cfg)
     k, m = cfg.n_latents, cfg.D_in
@@ -130,16 +134,25 @@ def linear_teacher(cfg: DataConfig, device: torch.device, dtype: torch.dtype) ->
     w_y = torch.randn((m, k), dtype=dtype, generator=gen) / k**0.5
     if cfg.teacher == "orthonormal":
         w_x, w_y = _orthonormal_columns(w_x), _orthonormal_columns(w_y)
-    z, w_x, w_y = z.to(device), w_x.to(device), w_y.to(device)
+        if cfg.orthonormal_scale == "variance_matched":
+            # Each map has its own row count; here both are m = D_in.
+            w_x, w_y = w_x * (m / k) ** 0.5, w_y * (m / k) ** 0.5
+    extras = {"W_X": w_x, "W_Y": w_y}
+    if cfg.center:
+        z_mean = z.mean(dim=0)
+        z = z - z_mean
+        extras["z_mean"] = z_mean
+    z = z.to(device)
+    extras = {key: value.to(device) for key, value in extras.items()}
     names = [f"z{i}" for i in range(k)]
     return Dataset(
-        x=z @ w_x.T,
-        y=z @ w_y.T,
+        x=z @ extras["W_X"].T,
+        y=z @ extras["W_Y"].T,
         Q=None,
         period=None,
         factors={n: z[:, i].contiguous() for i, n in enumerate(names)},
         groups=_singleton_groups(names),
-        extras={"W_X": w_x, "W_Y": w_y},
+        extras=extras,
     )
 
 
@@ -320,15 +333,24 @@ TASK_SPECS: dict[str, TaskSpec] = {
 }
 
 
+def _subtract_training_mean(z: Tensor, reference: Dataset) -> Tensor:
+    """`z` (n, k) minus the training mean the reference was centred with (`extras["z_mean"]`);
+    `z` itself when the reference is not centred."""
+    z_mean = (reference.extras or {}).get("z_mean")
+    return z if z_mean is None else z - z_mean.to(z.dtype)
+
+
 def _redefine_linear_teacher(cfg: DataConfig, new: Dataset, reference: Dataset) -> Dataset:
     z = torch.stack([new.factors[f"z{i}"] for i in range(cfg.n_latents)], dim=1)
+    z = _subtract_training_mean(z, reference)
     w_x, w_y = reference.extras["W_X"], reference.extras["W_Y"]
+    names = [f"z{i}" for i in range(cfg.n_latents)]
     return Dataset(
         x=z @ w_x.T,
         y=z @ w_y.T,
         Q=None,
         period=None,
-        factors=new.factors,
+        factors={n: z[:, i].contiguous() for i, n in enumerate(names)},
         groups=new.groups,
         extras=reference.extras,
     )
@@ -371,7 +393,9 @@ def resample(
         raise ValueError(f"resample is defined for tasks {sorted(_REDEFINE)}, not {cfg.task!r}")
     if seed == cfg.seed:
         raise ValueError(f"seed must differ from the reference data seed {cfg.seed}")
-    new = TASK_SPECS[cfg.task].generate(cfg.model_copy(update={"seed": seed}), device, dtype)
+    # Never centred on the new sample's own mean: the redefinition subtracts the reference's.
+    new_cfg = cfg.model_copy(update={"seed": seed, "center": False})
+    new = TASK_SPECS[cfg.task].generate(new_cfg, device, dtype)
     return _REDEFINE[cfg.task](cfg, new, reference)
 
 
@@ -417,6 +441,7 @@ def latent_lattice_dataset(cfg: DataConfig, reference: Dataset) -> Dataset:
         for lo, hi in zip(los, his)
     ]
     z = torch.cartesian_prod(*triples).reshape(-1, k)  # reshape: k = 1 yields a 1-D tensor
+    z = _subtract_training_mean(z, reference)
     names = [f"z{i}" for i in range(k)]
     return Dataset(
         x=z @ w_x.T,
