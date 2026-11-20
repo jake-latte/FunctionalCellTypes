@@ -30,8 +30,8 @@ wrappers `jobs/linear_variants_finite.sh` and `jobs/linear_variants_extensive.sh
   relaxation time apart (`sample_int` 1172), `n_epochs` 134800: a window of 100 relaxation
   times, 115 in all. This is `large_data` at N = 1024 (spacing about 1 and window about 100
   relaxation times, 101 samples), carried to the new beta and step.
-- The data seed is the experiment's fixed `seeds.data`, shared by every setting, so runs differ
-  only in network initialisation.
+- The data seed is the experiment's fixed `seeds.data`, shared by every setting: the data are
+  shared across seeds; network initialisation and the Langevin noise differ.
 - `monitor_kind` is `mir`: the spectrum monitor refuses centred latents (its frame needs the mean
   direction), so `large_data`'s monitor cannot be kept.
 
@@ -47,6 +47,12 @@ per field (`"net.N+train.lr": [[128, 1e-4], ...]`). No new Config or ExpConfig f
 hash is unchanged (the pins prove it). A field may be on one axis only; experiment-owned fields and
 `data.task` cannot be linked; the large-data and B-axis rules read the linked fields too
 (`fct.exp.axis_fields`, `axis_values`; tests/test_linked_axes.py).
+
+Setting directories read their values: `s0014_ortho+vm+center+latent_min-1_-0.7_-0.4+latent_max1_0.7_0.4_N1024+lr1.25e-05`
+(each linked entry short, only nested or long ones hashed; single-field labels are unchanged).
+`exp init --set` of a field any axis varies (plain or linked) is refused, since the axis would
+win silently. Other readers (`fct.report.setting_label`, `fct.ring_view`) split linked axes into
+their fields with `axis_items`.
 
 ## Timing (RTX 4500 Ada, cuda:0, float32, B = 8, task (i), `exp run` on 300 and 900 epochs)
 

@@ -14,6 +14,9 @@
 #    bash jobs/linear_variants_finite.sh ROOT --submit [--index X]   # X = i (one setting) or A:B
 #    bash jobs/linear_variants_finite.sh ROOT --list | --status
 #
+#  ROOT must have been made from this preset: the wrapper cannot check it (exp.json does not
+#  record its preset), so confirm with --dry-run that the array is 0-11 (12 settings).
+#
 #  Resources. One GPU on the default gpu partition, any GPU except the excluded sm_61 (Quadro
 #  P5000) nodes. 134800 epochs per setting (115 prior relaxation times at the fixed SGLD step
 #  N lr = 0.0128), float32, B = 8. The data are P = 256 by D = 16 whatever N, so the cost grows

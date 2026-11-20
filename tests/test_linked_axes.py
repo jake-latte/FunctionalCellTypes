@@ -4,8 +4,11 @@ move together (N and its lr, a task's teacher and bounds) are one axis, not a pr
 
 import pytest
 
+from fct.cli import main
 from fct.exp import (
     ExpConfig,
+    _label_part,
+    axis_items,
     exp_hash,
     expand,
     large_data_run_Ns,
@@ -93,3 +96,74 @@ def test_the_task_cannot_be_linked():
 def test_with_axes_accepts_a_linked_axis():
     exp = with_axes(preset("large_data_tiny"), {LINKED: PAIRS})
     assert len(expand(exp)) == 2
+
+
+# --- labels ----------------------------------------------------------------------------------
+def test_a_linked_label_shows_each_short_entry_with_its_field_name():
+    assert _label_part(LINKED, [1024, 1.25e-5]) == "N1024+lr1.25e-05"
+
+
+def test_a_linked_label_hashes_only_long_or_nested_entries():
+    label = _label_part("net.N+spatial.x", [8, {"a": 1}])
+    assert label.startswith("N8+x-") and len(label) < 20
+    long_list = list(range(30))
+    assert len(_label_part("net.N+data.latent_max", [8, long_list])) < 30
+
+
+def test_the_task_label_is_compact_and_tells_the_tasks_apart():
+    task = "data.teacher+data.orthonormal_scale+data.center+data.latent_min+data.latent_max"
+    iso = _label_part(task, ["orthonormal", "variance_matched", True, [-1.0] * 3, [1.0] * 3])
+    gauss = _label_part(task, ["gaussian", "unit", True, [-1.0] * 3, [1.0] * 3])
+    aniso = _label_part(task, ["orthonormal", "variance_matched", True, [-1, -0.7, -0.4], [1, 0.7, 0.4]])
+    assert iso == "ortho+vm+center+latent_min-1_-1_-1+latent_max1_1_1"
+    assert gauss.startswith("gauss+unit+center")
+    assert len({iso, gauss, aniso}) == 3 and "0.7" in aniso
+
+
+def test_single_field_labels_are_unchanged():
+    assert _label_part("train.rate_lambda", 1e-6) == "rate_lambda1e-06"
+    assert _label_part("net.phi", "tanh") == "phitanh"
+    assert _label_part("data.latent_max", [1.0, 0.5]).startswith("latent_max-")  # hashed list
+
+
+def test_the_linked_directory_names_read_N_and_lr():
+    names = [s.relpath.name for s in expand(_exp({LINKED: PAIRS}))]
+    assert names == ["s0000_N8+lr0.01", "s0001_N16+lr0.005"]
+
+
+# --- other readers -----------------------------------------------------------------------------
+def test_axis_items_flattens_linked_axes_into_field_values():
+    axes = {LINKED: [8, 0.01], "train.beta": 10.0}
+    assert axis_items(axes) == [("net.N", 8), ("train.lr", 0.01), ("train.beta", 10.0)]
+
+
+def test_the_report_label_reads_the_fields_of_a_linked_axis():
+    from fct.report import setting_label
+
+    exp = _exp({LINKED: PAIRS})
+    assert setting_label(expand(exp)[1]) == "N=16 lr=0.005"
+
+
+# --- --set of a field an axis varies -----------------------------------------------------------
+def _init(tmp_path, *sets, preset_name="large_data_tiny"):
+    args = ["exp", "init", str(tmp_path / "r"), "--preset", preset_name]
+    for item in sets:
+        args += ["--set", item]
+    return main(args)
+
+
+@pytest.mark.parametrize("item", ["lr=0.5", "N=64"])
+def test_set_of_a_field_a_linked_axis_varies_is_refused(tmp_path, item, capsys):
+    assert _init(tmp_path, item, preset_name="linear_variants_finite_tiny") != 0
+    err = capsys.readouterr().err
+    assert "net.N+train.lr" in err and "--axis" in err
+    assert not (tmp_path / "r" / "exp.json").exists()
+
+
+def test_set_of_a_field_a_plain_axis_varies_is_refused(tmp_path, capsys):
+    assert _init(tmp_path, "N=64") != 0  # large_data_tiny has the plain axis net.N
+    assert "net.N" in capsys.readouterr().err
+
+
+def test_set_of_a_field_no_axis_varies_is_accepted(tmp_path):
+    assert _init(tmp_path, "n_epochs=200") == 0

@@ -1320,11 +1320,11 @@ together (`fct.exp.axis_fields`, `axis_values`). The first, `data.teacher+data.o
 the three tasks as its values, so no other combination of those fields is run (a product would include Gaussian maps with a variance-matched scale,
 which is refused). The second, `net.N+train.lr`, gives each N its own lr = 0.0128 / N, so the SGLD step h = N lr is the same at every N. A field
 may be on one axis only, an experiment-owned field or `data.task` cannot be linked, and the directory label of a linked axis is its last path parts
-joined by `+` and a short hash of the value. exp.json hashes the built values of the linked axis as the list of its fields' values.
+joined by `+`, each entry rendered short (`N1024+lr1.25e-05`; a task reads `ortho+vm+center+latent_min-1_-1_-1+latent_max1_1_1`: strings abbreviated, a true flag as its name, number lists joined by `_`) and only nested or long entries hashed. `exp init --set` of a field any axis varies, linked or not, is refused (the axis would win silently). Readers of a setting's values use `axis_items` or `setting_config`, not `setting.axes["net.N"]`. exp.json hashes the built values of the linked axis as the list of its fields' values.
 
 The schedule is in prior relaxation times, 1/r = beta / (h weight_lambda) = 1171.875 epochs at every N: burn-in 17600 epochs (15.02), then 101 samples one
 relaxation time apart (`sample_int` 1172) to `n_epochs` 134800, a window of 100 relaxation times. `monitor_kind` is `mir`, since the spectrum monitor refuses
-centred latents. The seed of the data is the experiment's fixed `seeds.data`, so runs of a task differ only in network initialisation. The arrays are
+centred latents. The seed of the data is the experiment's fixed `seeds.data`, so the data are shared across seeds, while network initialisation and the Langevin noise differ. The arrays are
 `jobs/linear_variants_finite.sh` and `jobs/linear_variants_extensive.sh`.
 
 ### The linear-ring presets

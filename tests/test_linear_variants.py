@@ -18,7 +18,9 @@ from fct.exp import ExpConfig, exp_hash, expand, preset, setting_config
 from fct.samples import sample_epochs
 
 FINITE, EXTENSIVE = "linear_variants_finite", "linear_variants_extensive"
-TWINS = {FINITE: "linear_variants_finite_tiny", EXTENSIVE: "linear_variants_extensive_tiny"}
+FINITE_TINY, EXTENSIVE_TINY = "linear_variants_finite_tiny", "linear_variants_extensive_tiny"
+FULL = [FINITE, EXTENSIVE]
+TINY = [FINITE_TINY, EXTENSIVE_TINY]
 TASK_AXIS = (
     "data.teacher+data.orthonormal_scale+data.center+data.latent_min+data.latent_max"
 )
@@ -32,7 +34,7 @@ TASKS = [
     ("gaussian", "unit", "iso"),
     ("orthonormal", "variance_matched", "aniso"),
 ]
-PRESETS = [*TWINS, *TWINS.values()]
+PRESETS = FULL + TINY
 
 
 def _by_task(exp: ExpConfig) -> dict[int, list[Config]]:
@@ -59,7 +61,7 @@ def test_a_preset_loads_with_three_tasks_on_its_first_axis(name):
     assert len(expand(exp)) == 3 * n_n
 
 
-@pytest.mark.parametrize("name", TWINS)
+@pytest.mark.parametrize("name", PRESETS)
 def test_each_task_has_its_teacher_scale_centring_and_half_widths(name):
     for t, configs in _by_task(preset(name)).items():
         teacher, scale, width = TASKS[t]
@@ -71,7 +73,7 @@ def test_each_task_has_its_teacher_scale_centring_and_half_widths(name):
             assert d.n_latents == 3 and d.task == "linear_teacher"
 
 
-@pytest.mark.parametrize("name", TWINS)
+@pytest.mark.parametrize("name", FULL)
 def test_the_n_axis_is_as_stated_and_every_N_shares_one_step(name):
     exp = preset(name)
     for configs in _by_task(exp).values():
@@ -81,7 +83,7 @@ def test_the_n_axis_is_as_stated_and_every_N_shares_one_step(name):
             assert c.train.beta == BETA
 
 
-@pytest.mark.parametrize("name", TWINS)
+@pytest.mark.parametrize("name", FULL)
 def test_the_network_and_sgld_settings_follow_large_data(name):
     ld = setting_config(preset("large_data"), expand(preset("large_data"))[0])
     for configs in _by_task(preset(name)).values():
@@ -103,7 +105,7 @@ def test_the_finite_sizes_are_fixed_and_the_extensive_sizes_follow_N():
     assert preset(EXTENSIVE).large_data == ld.large_data
 
 
-@pytest.mark.parametrize("name", TWINS)
+@pytest.mark.parametrize("name", FULL)
 def test_the_schedule_is_a_hundred_relaxation_times_after_fifteen_of_burn_in(name):
     exp = preset(name)
     tau = _relaxation_epochs(exp)
@@ -141,7 +143,7 @@ def test_the_finite_data_is_the_same_at_every_N_of_a_task():
         assert len({c.section_hash("data") for c in configs}) == 1
 
 
-@pytest.mark.parametrize("name", TWINS.values())
+@pytest.mark.parametrize("name", TINY)
 def test_the_tiny_twins_share_the_rules_of_their_preset(name):
     exp = preset(name)
     assert exp.beta == BETA
@@ -152,7 +154,7 @@ def test_the_tiny_twins_share_the_rules_of_their_preset(name):
 
 def test_centred_data_has_the_stated_moments():
     """Exact centring and the variance-matched scale are in the data the presets build."""
-    cfg = _by_task(preset(TWINS[FINITE]))[0][0]
+    cfg = _by_task(preset(FINITE_TINY))[0][0]
     ds = make_dataset(cfg.data, torch.device("cpu"), torch.float64)
     z = torch.stack([ds.factors[f"z{k}"] for k in range(3)], dim=1)
     assert z.mean(0).abs().max() < 1e-12
@@ -161,12 +163,12 @@ def test_centred_data_has_the_stated_moments():
     torch.testing.assert_close(wx.T @ wx, (d / k) * torch.eye(k, dtype=wx.dtype))
 
 
-@pytest.mark.parametrize("name", TWINS)
+@pytest.mark.parametrize("name", FULL)
 def test_the_exp_hash_is_stable_for_the_preset(name):
     assert exp_hash(preset(name)) == exp_hash(ExpConfig.model_validate_json(preset(name).model_dump_json()))
 
 
-@pytest.mark.parametrize("twin", TWINS.values())
+@pytest.mark.parametrize("twin", TINY)
 def test_a_tiny_twin_trains_end_to_end_through_exp_run(twin, tmp_path):
     root = tmp_path / "exp"
     assert main(["exp", "init", str(root), "--preset", twin]) == 0
@@ -188,7 +190,7 @@ JOBS = Path(__file__).parents[1] / "jobs"
 SCRIPT_N_SETTINGS = {FINITE: 12, EXTENSIVE: 15}
 
 
-@pytest.mark.parametrize("name", TWINS)
+@pytest.mark.parametrize("name", FULL)
 def test_a_slurm_wrapper_sizes_one_gpu_task_per_setting_and_a_dry_run_submits_nothing(name, tmp_path):
     root = tmp_path / "exp"
     assert main(["exp", "init", str(root), "--preset", name]) == 0

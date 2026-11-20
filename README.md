@@ -96,7 +96,14 @@ the presets keep their activations, and a variant with `id` is `--axis 'net.phi=
 **Presets.** A preset is a base experiment stored as data: one JSON file per preset in `fct/presets/`, writing out every
 `ExpConfig` field (`tiny`, `full`, `modularity`, `lambda_exp`, `spatial_tiny`, `spatial_n_scan`, `spatial_exp`,
 `phase_transition`, `large_data_tiny`, `large_data`: the last two take `large_data: {nu, alpha}` instead of `P` and
-`n_features`, deriving each setting's P and D from its N; `jobs/large_data.sh` is the full preset's array), and `linear_variants_finite`, `linear_variants_extensive` and their tiny twins (`_tiny`; three centred linear-teacher tasks - orthonormal, Gaussian, anisotropic orthonormal - crossed with N, at a fixed SGLD step N lr = 0.0128, beta 15 and a schedule of 115 prior relaxation times; the finite one has P = 256, D = 16, the extensive one the `large_data` sizes; `jobs/linear_variants_finite.sh` and `jobs/linear_variants_extensive.sh` are their arrays). An axis key may link several fields with `+` (`"net.N+train.lr"`): its values are lists, one entry per field, set together, so a value of N carries its own lr. The file's
+`n_features`, deriving each setting's P and D from its N; `jobs/large_data.sh` is the full preset's array), and
+`linear_variants_finite`, `linear_variants_extensive` and their tiny twins (`_tiny`). These put three centred
+linear-teacher tasks (orthonormal, Gaussian, anisotropic orthonormal) on one axis, crossed with N, at a fixed SGLD
+step N lr = 0.0128, beta 15 and a schedule of 115 prior relaxation times; the finite one has P = 256 and D = 16, the
+extensive one the `large_data` sizes, and `jobs/linear_variants_finite.sh` and `jobs/linear_variants_extensive.sh`
+are their arrays. An axis key may link several fields with `+` (`"net.N+train.lr"`): its values are lists, one
+entry per field, set together, so a value of N carries its own lr; `exp init --set` of a field an axis varies is
+refused. The file's
 `description` says what the experiment is and keeps its caveats; read the JSON file for it rather than a copy here.
 `exp init ROOT --preset NAME` copies the file into `ROOT/exp.json`; with any `--set` or `--axis` it replaces the description
 with a derived one that lists the overrides (`Preset 'tiny' with overrides: --set N=16`). The description is

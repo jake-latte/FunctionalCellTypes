@@ -14,6 +14,9 @@
 #    bash jobs/linear_variants_extensive.sh ROOT --submit [--index X]   # X = i (one setting) or A:B
 #    bash jobs/linear_variants_extensive.sh ROOT --list | --status
 #
+#  ROOT must have been made from this preset: the wrapper cannot check it (exp.json does not
+#  record its preset), so confirm with --dry-run that the array is 0-14 (15 settings).
+#
 #  Resources. One GPU on the default gpu partition, any GPU except the excluded sm_61 (Quadro
 #  P5000) nodes. 134800 epochs per setting (115 prior relaxation times at the fixed SGLD step
 #  N lr = 0.0128), float32, B = 8. Measured on an NVIDIA RTX 4500 Ada (24 GB), by timing 300 and
@@ -24,6 +27,10 @@
 #    - the mir monitor (monitor_int 1000, 135 calls) and the 13 checkpoints (save_int 10000) cost
 #      about 0.1 s each at most; the 101 posterior samples are 101 file writes, 67 MB each at
 #      N = 1024 (6.8 GB per setting), negligible;
+#    - disk: 101 float32 samples per setting, 9.0 GB per task over the five N (as large_data:
+#      26 MB, 106 MB, 0.42 GB, 1.7 GB and 6.8 GB), so about 27 GB for the 3 tasks, plus the
+#      checkpoints; ROOT needs that much free, above the 20 GB default budget of train.max_sample_bytes
+#      only in total, since the budget is per setting;
 #    - so N = 1024 takes 134800 x 0.0171 s = 2305 s, about 38 minutes plus a few minutes of
 #      startup and writes, and every N <= 512 takes under 10 minutes.
 #  The limit is 3 h for every task. Margin on the slowest eligible card, a Quadro RTX 5000 (sm_75,

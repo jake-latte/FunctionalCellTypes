@@ -1265,18 +1265,18 @@
    "0ea63e9cc0b3"
   ],
   "relpaths": [
-   "linear_teacher/s0000_teacher+orthonormal_scale+center+latent_min+latent_max-e7cb3c_N+lr-b91e1d",
-   "linear_teacher/s0001_teacher+orthonormal_scale+center+latent_min+latent_max-e7cb3c_N+lr-fcb7c3",
-   "linear_teacher/s0002_teacher+orthonormal_scale+center+latent_min+latent_max-e7cb3c_N+lr-3b0bca",
-   "linear_teacher/s0003_teacher+orthonormal_scale+center+latent_min+latent_max-e7cb3c_N+lr-bbe20a",
-   "linear_teacher/s0004_teacher+orthonormal_scale+center+latent_min+latent_max-08feed_N+lr-b91e1d",
-   "linear_teacher/s0005_teacher+orthonormal_scale+center+latent_min+latent_max-08feed_N+lr-fcb7c3",
-   "linear_teacher/s0006_teacher+orthonormal_scale+center+latent_min+latent_max-08feed_N+lr-3b0bca",
-   "linear_teacher/s0007_teacher+orthonormal_scale+center+latent_min+latent_max-08feed_N+lr-bbe20a",
-   "linear_teacher/s0008_teacher+orthonormal_scale+center+latent_min+latent_max-120375_N+lr-b91e1d",
-   "linear_teacher/s0009_teacher+orthonormal_scale+center+latent_min+latent_max-120375_N+lr-fcb7c3",
-   "linear_teacher/s0010_teacher+orthonormal_scale+center+latent_min+latent_max-120375_N+lr-3b0bca",
-   "linear_teacher/s0011_teacher+orthonormal_scale+center+latent_min+latent_max-120375_N+lr-bbe20a"
+   "linear_teacher/s0000_ortho+vm+center+latent_min-1_-1_-1+latent_max1_1_1_N128+lr0.0001",
+   "linear_teacher/s0001_ortho+vm+center+latent_min-1_-1_-1+latent_max1_1_1_N256+lr5e-05",
+   "linear_teacher/s0002_ortho+vm+center+latent_min-1_-1_-1+latent_max1_1_1_N512+lr2.5e-05",
+   "linear_teacher/s0003_ortho+vm+center+latent_min-1_-1_-1+latent_max1_1_1_N1024+lr1.25e-05",
+   "linear_teacher/s0004_gauss+unit+center+latent_min-1_-1_-1+latent_max1_1_1_N128+lr0.0001",
+   "linear_teacher/s0005_gauss+unit+center+latent_min-1_-1_-1+latent_max1_1_1_N256+lr5e-05",
+   "linear_teacher/s0006_gauss+unit+center+latent_min-1_-1_-1+latent_max1_1_1_N512+lr2.5e-05",
+   "linear_teacher/s0007_gauss+unit+center+latent_min-1_-1_-1+latent_max1_1_1_N1024+lr1.25e-05",
+   "linear_teacher/s0008_ortho+vm+center+latent_min-1_-0.7_-0.4+latent_max1_0.7_0.4_N128+lr0.0001",
+   "linear_teacher/s0009_ortho+vm+center+latent_min-1_-0.7_-0.4+latent_max1_0.7_0.4_N256+lr5e-05",
+   "linear_teacher/s0010_ortho+vm+center+latent_min-1_-0.7_-0.4+latent_max1_0.7_0.4_N512+lr2.5e-05",
+   "linear_teacher/s0011_ortho+vm+center+latent_min-1_-0.7_-0.4+latent_max1_0.7_0.4_N1024+lr1.25e-05"
   ]
  },
  "linear_variants_finite_tiny": {
@@ -1299,12 +1299,12 @@
    "d565e943ab54"
   ],
   "relpaths": [
-   "linear_teacher/s0000_teacher+orthonormal_scale+center+latent_min+latent_max-e7cb3c_N+lr-bdfce9",
-   "linear_teacher/s0001_teacher+orthonormal_scale+center+latent_min+latent_max-e7cb3c_N+lr-349a3c",
-   "linear_teacher/s0002_teacher+orthonormal_scale+center+latent_min+latent_max-08feed_N+lr-bdfce9",
-   "linear_teacher/s0003_teacher+orthonormal_scale+center+latent_min+latent_max-08feed_N+lr-349a3c",
-   "linear_teacher/s0004_teacher+orthonormal_scale+center+latent_min+latent_max-120375_N+lr-bdfce9",
-   "linear_teacher/s0005_teacher+orthonormal_scale+center+latent_min+latent_max-120375_N+lr-349a3c"
+   "linear_teacher/s0000_ortho+vm+center+latent_min-1_-1_-1+latent_max1_1_1_N8+lr0.00625",
+   "linear_teacher/s0001_ortho+vm+center+latent_min-1_-1_-1+latent_max1_1_1_N16+lr0.003125",
+   "linear_teacher/s0002_gauss+unit+center+latent_min-1_-1_-1+latent_max1_1_1_N8+lr0.00625",
+   "linear_teacher/s0003_gauss+unit+center+latent_min-1_-1_-1+latent_max1_1_1_N16+lr0.003125",
+   "linear_teacher/s0004_ortho+vm+center+latent_min-1_-0.7_-0.4+latent_max1_0.7_0.4_N8+lr0.00625",
+   "linear_teacher/s0005_ortho+vm+center+latent_min-1_-0.7_-0.4+latent_max1_0.7_0.4_N16+lr0.003125"
   ]
  },
  "linear_variants_extensive": {
@@ -1345,21 +1345,21 @@
    "1cfb0b59b8ac"
   ],
   "relpaths": [
-   "linear_teacher/s0000_teacher+orthonormal_scale+center+latent_min+latent_max-e7cb3c_N+lr-68d8e8",
-   "linear_teacher/s0001_teacher+orthonormal_scale+center+latent_min+latent_max-e7cb3c_N+lr-b91e1d",
-   "linear_teacher/s0002_teacher+orthonormal_scale+center+latent_min+latent_max-e7cb3c_N+lr-fcb7c3",
-   "linear_teacher/s0003_teacher+orthonormal_scale+center+latent_min+latent_max-e7cb3c_N+lr-3b0bca",
-   "linear_teacher/s0004_teacher+orthonormal_scale+center+latent_min+latent_max-e7cb3c_N+lr-bbe20a",
-   "linear_teacher/s0005_teacher+orthonormal_scale+center+latent_min+latent_max-08feed_N+lr-68d8e8",
-   "linear_teacher/s0006_teacher+orthonormal_scale+center+latent_min+latent_max-08feed_N+lr-b91e1d",
-   "linear_teacher/s0007_teacher+orthonormal_scale+center+latent_min+latent_max-08feed_N+lr-fcb7c3",
-   "linear_teacher/s0008_teacher+orthonormal_scale+center+latent_min+latent_max-08feed_N+lr-3b0bca",
-   "linear_teacher/s0009_teacher+orthonormal_scale+center+latent_min+latent_max-08feed_N+lr-bbe20a",
-   "linear_teacher/s0010_teacher+orthonormal_scale+center+latent_min+latent_max-120375_N+lr-68d8e8",
-   "linear_teacher/s0011_teacher+orthonormal_scale+center+latent_min+latent_max-120375_N+lr-b91e1d",
-   "linear_teacher/s0012_teacher+orthonormal_scale+center+latent_min+latent_max-120375_N+lr-fcb7c3",
-   "linear_teacher/s0013_teacher+orthonormal_scale+center+latent_min+latent_max-120375_N+lr-3b0bca",
-   "linear_teacher/s0014_teacher+orthonormal_scale+center+latent_min+latent_max-120375_N+lr-bbe20a"
+   "linear_teacher/s0000_ortho+vm+center+latent_min-1_-1_-1+latent_max1_1_1_N64+lr0.0002",
+   "linear_teacher/s0001_ortho+vm+center+latent_min-1_-1_-1+latent_max1_1_1_N128+lr0.0001",
+   "linear_teacher/s0002_ortho+vm+center+latent_min-1_-1_-1+latent_max1_1_1_N256+lr5e-05",
+   "linear_teacher/s0003_ortho+vm+center+latent_min-1_-1_-1+latent_max1_1_1_N512+lr2.5e-05",
+   "linear_teacher/s0004_ortho+vm+center+latent_min-1_-1_-1+latent_max1_1_1_N1024+lr1.25e-05",
+   "linear_teacher/s0005_gauss+unit+center+latent_min-1_-1_-1+latent_max1_1_1_N64+lr0.0002",
+   "linear_teacher/s0006_gauss+unit+center+latent_min-1_-1_-1+latent_max1_1_1_N128+lr0.0001",
+   "linear_teacher/s0007_gauss+unit+center+latent_min-1_-1_-1+latent_max1_1_1_N256+lr5e-05",
+   "linear_teacher/s0008_gauss+unit+center+latent_min-1_-1_-1+latent_max1_1_1_N512+lr2.5e-05",
+   "linear_teacher/s0009_gauss+unit+center+latent_min-1_-1_-1+latent_max1_1_1_N1024+lr1.25e-05",
+   "linear_teacher/s0010_ortho+vm+center+latent_min-1_-0.7_-0.4+latent_max1_0.7_0.4_N64+lr0.0002",
+   "linear_teacher/s0011_ortho+vm+center+latent_min-1_-0.7_-0.4+latent_max1_0.7_0.4_N128+lr0.0001",
+   "linear_teacher/s0012_ortho+vm+center+latent_min-1_-0.7_-0.4+latent_max1_0.7_0.4_N256+lr5e-05",
+   "linear_teacher/s0013_ortho+vm+center+latent_min-1_-0.7_-0.4+latent_max1_0.7_0.4_N512+lr2.5e-05",
+   "linear_teacher/s0014_ortho+vm+center+latent_min-1_-0.7_-0.4+latent_max1_0.7_0.4_N1024+lr1.25e-05"
   ]
  },
  "linear_variants_extensive_tiny": {
@@ -1382,12 +1382,12 @@
    "ce188bc3bf81"
   ],
   "relpaths": [
-   "linear_teacher/s0000_teacher+orthonormal_scale+center+latent_min+latent_max-e7cb3c_N+lr-bdfce9",
-   "linear_teacher/s0001_teacher+orthonormal_scale+center+latent_min+latent_max-e7cb3c_N+lr-349a3c",
-   "linear_teacher/s0002_teacher+orthonormal_scale+center+latent_min+latent_max-08feed_N+lr-bdfce9",
-   "linear_teacher/s0003_teacher+orthonormal_scale+center+latent_min+latent_max-08feed_N+lr-349a3c",
-   "linear_teacher/s0004_teacher+orthonormal_scale+center+latent_min+latent_max-120375_N+lr-bdfce9",
-   "linear_teacher/s0005_teacher+orthonormal_scale+center+latent_min+latent_max-120375_N+lr-349a3c"
+   "linear_teacher/s0000_ortho+vm+center+latent_min-1_-1_-1+latent_max1_1_1_N8+lr0.00625",
+   "linear_teacher/s0001_ortho+vm+center+latent_min-1_-1_-1+latent_max1_1_1_N16+lr0.003125",
+   "linear_teacher/s0002_gauss+unit+center+latent_min-1_-1_-1+latent_max1_1_1_N8+lr0.00625",
+   "linear_teacher/s0003_gauss+unit+center+latent_min-1_-1_-1+latent_max1_1_1_N16+lr0.003125",
+   "linear_teacher/s0004_ortho+vm+center+latent_min-1_-0.7_-0.4+latent_max1_0.7_0.4_N8+lr0.00625",
+   "linear_teacher/s0005_ortho+vm+center+latent_min-1_-0.7_-0.4+latent_max1_0.7_0.4_N16+lr0.003125"
   ]
  }
 }

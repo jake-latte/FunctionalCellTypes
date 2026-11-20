@@ -63,6 +63,11 @@ commutation.
    K = 3), so the view compares pooled spans, not labelled modes, across seeds; and
    `fct.linear_ring.latent_angles` (modes u_2, u_3 of a K = 3 frame) assumes a mean direction as
    mode 1, which centred data lack.
+   View note: the presets use linked axes (`"net.N+train.lr"`, and a five-field task axis), so
+   `setting.axes["net.N"]` does not exist. Read N, the task's teacher, scale, centring and
+   widths from `setting_config(exp, setting)` (or `fct.exp.axis_items(setting.axes)` for
+   per-field values; `axis_values(exp.axes, "net.N")` for the axis's values), never from the
+   axis key.
 6. **The SLURM commands** go to the PI after 4 merges. Training does not wait for item 5.
 
 ## Questions for the PI (proposed answers in brackets)

@@ -58,6 +58,7 @@ from fct.exp import (
     Setting,
     Status,
     axes_of,
+    axis_items,
     expand,
     load_exp,
     same_value,
@@ -218,7 +219,7 @@ def setting_label(setting: Setting) -> str:
     """Every axis except the task, in index order, so two settings of an experiment never share
     a label."""
     parts = []
-    for axis, value in setting.axes.items():
+    for axis, value in axis_items(setting.axes):
         if axis == TASK_AXIS:
             continue
         template = _LABEL_FORMATS.get(axis, axis.rsplit(".", 1)[-1] + "={}")

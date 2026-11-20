@@ -529,6 +529,20 @@ def data_config(exp: ExpConfig, task: str) -> DataConfig:
     return DataConfig(**{**fields, "D_in": d_in})
 
 
+def overridden_axis_fields(before: ExpConfig, after: ExpConfig) -> dict[str, str]:
+    """Config field -> axis key, for every field whose base value differs between `before` and
+    `after` and which `after`'s axes set. Such an override is dead: the axis wins in every
+    setting, so the experiment would silently ignore it."""
+    old = _base_config(before, before.task).model_dump()
+    new = _base_config(after, after.task).model_dump()
+    owners = {f: axis for axis in (after.axes or {}) for f in axis_fields(axis)}
+    return {
+        field: owners[field]
+        for field in owners
+        if field not in EXP_OWNED_AXES and _dump_at(old, field) != _dump_at(new, field)
+    }
+
+
 def with_axes(exp: ExpConfig, axes: dict[str, list], description: str | None = None) -> ExpConfig:
     """A validated copy of `exp` over `axes`. The copy has `description` (None unless given): the
     description of `exp` describes its own axes, which no longer apply."""
@@ -795,6 +809,20 @@ def axis_fields(axis: str) -> list[str]:
     return axis.split(AXIS_LINK)
 
 
+def axis_items(axes: Mapping[str, Any]) -> list[tuple[str, Any]]:
+    """A setting's axes (`Setting.axes`: axis key -> value) as (field, value) pairs, a linked
+    axis split into its fields, in axis order."""
+    items: list[tuple[str, Any]] = []
+    for axis, value in axes.items():
+        fields = axis_fields(axis)
+        if len(fields) == 1:
+            items.append((axis, value))
+        else:
+            _check_linked_value(axis, fields, value)
+            items.extend(zip(fields, value, strict=True))
+    return items
+
+
 def axis_values(axes: Mapping[str, list], field: str) -> list | None:
     """The values `field` takes over the experiment's axes, whether it has its own axis or is one
     field of a linked one; None if no axis varies it."""
@@ -997,18 +1025,50 @@ def _validate_axes(exp: ExpConfig, axes: dict[str, list]) -> None:
     _validate_combinations(exp)
 
 
+def _hashed(value: Any) -> str:
+    digest = hashlib.sha256(json.dumps(value, sort_keys=True).encode()).hexdigest()
+    return f"-{digest[:LABEL_HASH_LENGTH]}"
+
+
+def _entry_label(field: str, value: Any) -> str:
+    """One field of a linked axis in a directory name. Numbers read `N1024`, `lr1.25e-05`; a
+    list of numbers `latent_max1_0.7_0.4`; a true flag is its field's name (`center`), a false
+    one `no<name>`; a string is abbreviated to the initials of its underscore-separated words
+    (`variance_matched` -> `vm`) or its first five letters (`orthonormal` -> `ortho`), with no
+    field name, so a task reads `ortho+vm+center+...`. Anything nested, or longer than
+    MAX_LABEL_VALUE, is a short hash."""
+    name = field.rsplit(".", 1)[-1]
+    if isinstance(value, bool):
+        return name if value else f"no{name}"
+    if isinstance(value, str):
+        words = value.split("_")
+        text = "".join(w[0] for w in words) if len(words) > 1 else value[:5]
+        return text if len(value) <= MAX_LABEL_VALUE else name + _hashed(value)
+    if isinstance(value, list | tuple) and all(isinstance(v, int | float) for v in value):
+        text = "_".join(f"{v:g}" for v in value)
+    elif isinstance(value, dict | list | tuple):
+        return name + _hashed(value)
+    else:
+        text = f"{value:g}" if isinstance(value, float) else str(value)
+    return name + (text if len(text) <= MAX_LABEL_VALUE else _hashed(value))
+
+
 def _label_part(axis: str, value: Any) -> str:
     """`<last part of the axis path><value>` for a directory name, e.g. `rate_lambda1e-06`; a
     dict or list value (or any text longer than MAX_LABEL_VALUE) is shown as a short hash of its
-    contents, so the name stays within NAME_MAX.
+    contents, so the name stays within NAME_MAX. A linked axis is its fields' `_entry_label`s
+    joined by `+`, so `net.N+train.lr` reads `N1024+lr1.25e-05`.
     Characters outside letters, digits and `._+-` become `-` so the name is a safe path
     component. The label is for people; uniqueness comes from the index prefix."""
+    fields = axis_fields(axis)
+    if len(fields) > 1:
+        _check_linked_value(axis, fields, value)
+        label = AXIS_LINK.join(_entry_label(f, v) for f, v in zip(fields, value, strict=True))
+        return re.sub(r"[^A-Za-z0-9._+-]", "-", label)
     text = f"{value:g}" if isinstance(value, float) else str(value)
     if isinstance(value, dict | list) or len(text) > MAX_LABEL_VALUE:
-        digest = hashlib.sha256(json.dumps(value, sort_keys=True).encode()).hexdigest()
-        text = f"-{digest[:LABEL_HASH_LENGTH]}"
-    name = AXIS_LINK.join(f.rsplit(".", 1)[-1] for f in axis_fields(axis))
-    return re.sub(r"[^A-Za-z0-9._+-]", "-", name + text)
+        text = _hashed(value)
+    return re.sub(r"[^A-Za-z0-9._+-]", "-", axis.rsplit(".", 1)[-1] + text)
 
 
 def _indexed_name(index: int, axes: Mapping[str, Any]) -> str:
