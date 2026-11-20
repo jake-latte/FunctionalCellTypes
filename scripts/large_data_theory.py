@@ -31,9 +31,9 @@ from scipy import stats
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "latex" / "notes" / "scripts"))
 
-import check_large_data_saddle_point as chk  # noqa: E402
+import check_large_data_saddle_point as chk
 
-from fct.large_data import phi_summary_from_features  # noqa: E402
+from fct.large_data import phi_summary_from_features
 
 PHI_CHUNK = 1000  # Q draws per batch of phi_statistics: memory is PHI_CHUNK x P x K floats
 MIN_ESS_FRACTION = 0.05  # importance sampling below this ESS / n is not trusted
@@ -156,9 +156,7 @@ def mse_terms(
     K = Q.shape[-1]
     tau_eff = effective_ridge(D, beta, lam, c2)
     resid = np.eye(K) - shrinkage(Q, m.Sigma_z, tau_eff)
-    bias = np.einsum(
-        "kl,...ml,mn,...nk->...", m.Omega_Y, resid, Sigma_eval, resid, optimize=True
-    )
+    bias = np.einsum("kl,...ml,mn,...nk->...", m.Omega_Y, resid, Sigma_eval, resid, optimize=True)
     kernel = Q @ np.linalg.inv(tau_eff * np.eye(K) + m.Sigma_z @ Q)
     variance = c2 * tau_eff / (lam * N) * np.einsum("...kl,lk->...", kernel, Sigma_eval)
     return bias, variance
@@ -212,3 +210,26 @@ def posterior_mean_mse(chain_means: np.ndarray, y: np.ndarray) -> tuple[float, f
     loo = np.array([estimate(np.delete(chain_means, b, axis=0)) for b in range(B)])
     se = np.sqrt((B - 1) / B * np.sum((loo - loo.mean()) ** 2))
     return full, float(se)
+
+
+def euler_variance_factor(curvature: np.ndarray, step: float) -> np.ndarray:
+    """The stationary variance of the Euler-Maruyama (SGLD) chain
+    x <- x - step H x + sqrt(2 step / beta) xi on a quadratic of curvature H, relative to the
+    exact 1 / (beta H): 1 / (1 - step H / 2). ValueError where the chain diverges (step H >= 2)."""
+    hH = step * np.asarray(curvature, dtype=float)
+    if np.any(hH >= 2):
+        raise ValueError(f"step x curvature {hH.max():.3g} >= 2: the Euler chain diverges")
+    return 1.0 / (1.0 - hH / 2.0)
+
+
+def readout_euler_excess(
+    a: np.ndarray, variance_term: float, step: float, beta: float, lam: float
+) -> float:
+    """The excess of the single-sample variance term caused by the SGLD step in the readout
+    alone, at fixed first layer: the readout mode along shrinkage eigenvalue a_k has loss
+    curvature lam / (beta (1 - a_k)) and carries a share a_k / sum(a) of `variance_term`
+    (c^2 tau_eff / (lam N) Tr A). The first layer's own modes, some stiffer, are left out, so
+    this is a partial estimate of the Euler bias of the mse, not all of it."""
+    a = np.asarray(a, dtype=float)
+    factor = euler_variance_factor(lam / (beta * (1.0 - a)), step)
+    return float(variance_term * np.sum(a * (factor - 1.0)) / np.sum(a))

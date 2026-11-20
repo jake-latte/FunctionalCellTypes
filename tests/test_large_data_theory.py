@@ -13,10 +13,10 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "scripts"))
 sys.path.insert(0, str(ROOT / "latex" / "notes" / "scripts"))
 
-import check_large_data_saddle_point as chk  # noqa: E402
-import large_data_theory as th  # noqa: E402
+import check_large_data_saddle_point as chk
+import large_data_theory as th
 
-from fct.large_data import phi_summary  # noqa: E402
+from fct.large_data import phi_summary
 
 N_SE = 4.0
 
@@ -131,3 +131,18 @@ def test_prior_q_has_the_wishart_mean():
     Q = th.prior_q(m, N=50, lam=1.3, n_draws=100_000, rng=rng)
     se = Q.std(axis=0) / np.sqrt(len(Q))
     assert np.all(np.abs(Q.mean(axis=0) - m.Omega_X / 1.3) < N_SE * se)
+
+
+def test_euler_variance_factor_is_the_ar1_stationary_variance():
+    rng = np.random.default_rng(6)
+    H, step, beta, n = 0.8, 0.3, 2.0, 400_000
+    x, xs = 0.0, np.empty(n)
+    noise = np.sqrt(2 * step / beta) * rng.normal(size=n)
+    for t in range(n):
+        x = (1 - step * H) * x + noise[t]
+        xs[t] = x
+    measured = xs[1000:].var() * beta * H
+    assert abs(measured / th.euler_variance_factor(H, step) - 1) < 0.02
+    assert th.euler_variance_factor(H, 0.0) == 1.0
+    with pytest.raises(ValueError, match="diverges"):
+        th.euler_variance_factor(H, 2.5)
