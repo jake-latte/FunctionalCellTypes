@@ -48,3 +48,25 @@ not build new machinery.
   those shared functions into `fct` (e.g. `fct/large_data_theory.py`) so the note's check script,
   this item's scripts and a future notebook theory line import one tested copy. The `mse_formula`
   of the check script also needs the readout gain c^2 in its variance term.
+- `scripts/large_data_compare.py` and `scripts/large_data_step_bias.py` import
+  `large_data_theory` from `scripts/` by `sys.path` as well; the same move into `fct` removes
+  that.
+
+## Review record
+
+- **Round 1 (fresh review): fix then merge.** The theory was verified independently
+  (`exponent_latent` at c^2 = D equals `exponent_kernel` at sqrt(D) U to 1e-15), the SEs over
+  chain means, the thresholds and the T1000 caches checked. Fixes required: the Euler-bias
+  attribution of the N = 1024 mse excess was unsupported (Phi argues against a uniform
+  temperature shift); duplicated Phi observables and the "15 observables / 75 comparisons"
+  count; the shrinkage was theory output called fitted; the "+7 to +84 SE" was conditional on
+  the held-out points; tests for the c^2 density, the readout Euler excess, the crossing, the
+  chain statistic and the comparison; a root-finder for the crossings (44.4, not "about 45");
+  the variance-term label; quoted numbers to be marked as quoted; the posterior-mean theory SE;
+  the chain-mean cache key; main() and the `chk` import; the P-independence of the mse; the
+  `fct/tasks.py` reference.
+- **Fix round 1.** All done (branch `large-data-results-2`). The discriminating step test was
+  run locally into the worktree's tmp/ (N = 1024 at half the step; N = 64 at N = 1024's step;
+  N = 1024 at beta = 15 at two steps). It shows the mse excess is O(h) and does not move Phi;
+  the report recommends lr = 1.25e-5 at N = 1024, a fixed step h = N lr = 0.0128 at every N.
+  Status stays `in review` for a fresh reviewer.
