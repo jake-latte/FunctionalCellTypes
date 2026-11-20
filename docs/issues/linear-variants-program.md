@@ -1,0 +1,74 @@
+---
+type: data-science
+complexity: complex
+status: awaiting your confirmation
+---
+
+<!-- status: todo | in progress | in review | done | blocked |
+     awaiting your confirmation -->
+
+# Linear-teacher variants in the finite and extensive regimes (PI's todo.md, 2026-11-20)
+
+Single hidden layer, phi = id, linear_teacher, no spatial prior. Three tasks:
+- (i) orthonormal W_X, W_Y, with isotropic and centred Z;
+- (ii) Gaussian W_X, W_Y ~ N(0, 1/K), with isotropic and centred Z;
+- (iii) orthonormal W_X, W_Y, with anisotropic and centred Z.
+
+Two sub-experiments:
+- finite P, D;
+- extensive P, D proportional to N (the `large_data` regime).
+
+Each task gets an SGLD ensemble. The notebook shows six analyses:
+1. the task is solved (loss curves and example outputs);
+2. hidden-unit tuning to the latents (rates, MI, rate overlaps, MI overlaps);
+3. the empirical Phi, XXᵀ and YYᵀ with their spectra and eigenvectors;
+4. the spectrum of [XXᵀ, YYᵀ];
+5. the general mean-field Phi against the empirical Phi;
+6. the ansatz-restricted mean field against the general one.
+
+This waits on `large-data-results`, whose verdict decides whether that regime is fit for the
+extensive sub-experiment, and on `linear-meanfield-solver`.
+
+Note: with an exactly orthonormal teacher, XXᵀ = Z W_XᵀW_X Zᵀ = ZZᵀ = YYᵀ, so the commutator in
+(i) and (iii) is zero to rounding error whatever Z is. Only (ii) has a nonzero commutator; (i)
+and (iii) are its controls. Anisotropy in (iii) breaks the degeneracy of the spectrum, not the
+commutation.
+
+## Work items, in order
+1. **teacher-variants** (infrastructure, simple). Most of this already exists: `teacher:
+   gaussian | orthonormal`, and per-latent bounds `latent_min` / `latent_max`. Centred and
+   isotropic means bounds of [-a, a], the same a for every latent. Anisotropic means
+   [-a_k, a_k] with distinct a_k. To add: an optional `linear_teacher.center: bool`, which
+   subtracts the sample mean of Z exactly (hashed only when true), if the PI wants exact
+   centring (Q2).
+2. **meanfield-readout-gain** (infrastructure, complex). Put the readout gain of
+   `net.readout = "sqrt_D_over_N"` into the action, so the linear solve accepts the extensive
+   presets (today it refuses them). Test it against the saddle-point note's per-mode equations
+   at large N. Depends on `linear-meanfield-solver`.
+3. **ansatz-meanfield** (data-science, complex). The ansatz-restricted solve for the iid prior:
+   Phi is diagonal in a fixed basis (Q4), which gives one scalar equation per mode. Report it
+   and its distance from the general solve. When XXᵀ and YYᵀ commute the two must agree exactly
+   (this is the test). Synthetic-first.
+4. **linear-variants-presets** (infrastructure, simple). Two presets, `linear_variants_finite`
+   and `linear_variants_extensive`, each with the 3 tasks on an axis (crossed with N where
+   relevant). The SGLD settings follow `large_data`: beta, B, the sample schedule, float32 and
+   the readout. Pinned hashes, and SLURM job wrappers sized from a timing.
+5. **linear-variants-view and notebook** (data-science, complex). `fct/linear_variants_view.py`
+   reuses `fct.tuning`, `fct.modularity` (MI and overlaps), `fct.large_data_view` (losses,
+   samples) and `fct.meanfield`. `notebooks/build_linear_variants.py` writes
+   `linear_variants.ipynb` with sections 1-6 for each (task, sub-experiment). Validated first on
+   synthetic or tiny-trained ensembles with known answers: for (i), the commutator = 0 and
+   ansatz = general.
+6. **The SLURM commands** go to the PI after 4 merges. Training does not wait for item 5.
+
+## Questions for the PI (proposed answers in brackets)
+- Q1. Finite regime sizes? [P = 256, D_in = D_out = 16, K = 3, with N in {128, 256, 512, 1024}
+  as an axis, so mean-field agreement can be watched as N grows.]
+- Q2. Centred and isotropic: in distribution (symmetric, equal-width uniform latents), or exactly
+  in the sample (subtract the sample mean; whiten Z)? [Centre exactly, isotropic in
+  distribution.]
+- Q3. Anisotropic widths? [Half-widths 1, 0.7, 0.4: the large_data widths, centred.]
+- Q4. The ansatz basis when XXᵀ and YYᵀ do not commute (task ii)? [The eigenbasis of XXᵀ, which
+  carries the prior. YYᵀ's is reported as an alternative.]
+- Q5. Same SGLD settings as large_data in both regimes (beta 10, B 8, float32, readout
+  sqrt_D_over_N, the sample schedule)? [Yes, unless large-data-results says otherwise.]
