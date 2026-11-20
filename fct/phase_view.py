@@ -173,7 +173,8 @@ def _check_matches_training(data_cfg: DataConfig, train: Dataset) -> None:
             "data_cfg does not match the training set: regenerating it from data_cfg "
             f"(P={data_cfg.P}, D_in={data_cfg.D_in}, n_latents={data_cfg.n_latents}, "
             f"latent_min={data_cfg.latent_min}, latent_max={data_cfg.latent_max}, "
-            f"teacher={data_cfg.teacher}, seed={data_cfg.seed}) gives different data"
+            f"teacher={data_cfg.teacher}, orthonormal_scale={data_cfg.orthonormal_scale}, "
+            f"center={data_cfg.center}, seed={data_cfg.seed}) gives different data"
         )
 
 

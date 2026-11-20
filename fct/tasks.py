@@ -135,8 +135,8 @@ def linear_teacher(cfg: DataConfig, device: torch.device, dtype: torch.dtype) ->
     if cfg.teacher == "orthonormal":
         w_x, w_y = _orthonormal_columns(w_x), _orthonormal_columns(w_y)
         if cfg.orthonormal_scale == "variance_matched":
-            # Each map has its own row count; here both are m = D_in.
-            w_x, w_y = w_x * (m / k) ** 0.5, w_y * (m / k) ** 0.5
+            # Each map is scaled by its own row count D (W^T W = (D / K) I).
+            w_x, w_y = (w * (w.shape[0] / k) ** 0.5 for w in (w_x, w_y))
     extras = {"W_X": w_x, "W_Y": w_y}
     if cfg.center:
         z_mean = z.mean(dim=0)

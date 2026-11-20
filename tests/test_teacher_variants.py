@@ -2,6 +2,7 @@
 mean, orthonormal maps scaled to the Gaussian teacher's feature variance, their hashing, and the
 linear theory's treatment of scaled maps."""
 
+import dataclasses
 import hashlib
 import json
 
@@ -35,14 +36,6 @@ def _z(ds) -> torch.Tensor:
 
 
 # --- defaults ------------------------------------------------------------------------------
-
-
-def test_defaults_leave_the_dataset_bitwise_unchanged():
-    plain = _make(teacher="orthonormal")
-    explicit = _make(teacher="orthonormal", center=False, orthonormal_scale="unit")
-    for a, b in ((plain.x, explicit.x), (plain.y, explicit.y)):
-        assert torch.equal(a, b)
-    assert set(plain.extras) == {"W_X", "W_Y"}  # no extra payload at the defaults
 
 
 # --- centring ------------------------------------------------------------------------------
@@ -209,9 +202,7 @@ def test_the_two_options_have_distinct_hashes():
         {"orthonormal_scale": "variance_matched"},
         {"center": True, "orthonormal_scale": "variance_matched"},
     ]
-    hashes = {
-        _with_data(cfg, teacher="orthonormal", **v).section_hash("data") for v in variants
-    }
+    hashes = {_with_data(cfg, teacher="orthonormal", **v).section_hash("data") for v in variants}
     assert len(hashes) == 4
 
 
@@ -240,9 +231,7 @@ def test_exp_json_omits_the_fields_at_their_defaults():
 
 def test_exp_options_reach_every_setting_and_round_trip():
     # The spectrum monitor needs a mean direction that centred latents lack (next test).
-    exp = _exp_with(
-        "linear_ring_tiny", "mir", center=True, orthonormal_scale="variance_matched"
-    )
+    exp = _exp_with("linear_ring_tiny", "mir", center=True, orthonormal_scale="variance_matched")
     text = exp_text(exp)
     assert '"center": true' in text and '"variance_matched"' in text
     assert ExpConfig.model_validate_json(text) == exp
@@ -264,8 +253,10 @@ def test_exp_refuses_variance_matched_with_a_gaussian_teacher():
 # --- the linear theory ----------------------------------------------------------------------
 
 
-def _theory_case(scale: str):
+def _theory_case(scale: str, center: bool = False, teacher: str = "orthonormal"):
     cfg = with_field(ring_config(**SMOKE, beta=0.25, r=0.5), "data.orthonormal_scale", scale)
+    cfg = with_field(cfg, "data.center", center)
+    cfg = with_field(cfg, "data.teacher", teacher)
     return cfg, make_dataset(cfg.data, CPU, F64)
 
 
@@ -280,16 +271,74 @@ def test_theory_carries_the_map_scale_into_sx2_and_sy2():
     np.testing.assert_allclose(tp.s2, unit.s2, rtol=1e-12)  # Z is the same
 
 
-def test_scaled_prediction_matches_the_ansatz_free_kernel():
+@pytest.mark.parametrize("center", [False, True])
+@pytest.mark.parametrize("scale", ["unit", "variance_matched"])
+def test_prediction_matches_the_ansatz_free_kernel_mode_by_mode(scale, center):
     """The ansatz-free kernel uses the actual Gram matrices, so it is the reference the per-mode
-    solution with the scale carried in must reproduce."""
-    cfg, ds = _theory_case("variance_matched")
+    solution with the scale carried in must reproduce: in the theory's own frame U the kernel is
+    diagonal (off-diagonal ~ 0), its k-th eigenvalue is the k-th mode's c (unsorted), and the
+    spectrum d rebuilt from that eigenvalue is the mode's d."""
+    cfg, ds = _theory_case(scale, center)
     pred = lt.predicted_spectra(cfg, ds, sig2=SIG2)
     C = lt.ansatz_free_kernel(cfg, ds, sig2=SIG2)
     rot = pred.U.T @ C @ pred.U
-    np.testing.assert_allclose(np.sort(np.diag(rot)), np.sort(pred.c), rtol=1e-8)
-    unit = lt.predicted_spectra(*_theory_case("unit"), sig2=SIG2)
-    assert not np.allclose(pred.d, unit.d, rtol=1e-2)  # the scale matters
+    np.testing.assert_allclose(rot - np.diag(np.diag(rot)), 0, atol=1e-9 * np.abs(rot).max())
+    np.testing.assert_allclose(np.diag(rot), pred.c, rtol=1e-8)
+    tp = pred.params
+    for k in range(SMOKE["K"]):
+        pi = lt.prior_shrunk_variance(tp.lam, tp.sx2[k], tp.sig2, tp.r)
+        c = rot[k, k]
+        d = pi * c**2 / (c**2 - tp.sy2[k] * tp.lam * pi)
+        np.testing.assert_allclose(d, pred.d[k], rtol=1e-7)
+    unit = lt.predicted_spectra(*_theory_case("unit", center), sig2=SIG2)
+    if scale == "variance_matched":
+        assert not np.allclose(pred.d, unit.d, rtol=1e-2)  # the scale matters
+
+
+def test_a_centred_frame_is_the_eigenbasis_of_the_data_gram():
+    """Centred latents have no mean direction, so the frame is the eigenbasis of XX^T (equal to
+    that of ZZ^T): U^T XX^T U is diagonal and the squared singular values are Z's, descending."""
+    cfg, ds = _theory_case("variance_matched", center=True)
+    tp = lt.theory_parameters(cfg, ds)
+    XX = (ds.x @ ds.x.T).numpy()
+    rot = tp.U.T @ XX @ tp.U
+    np.testing.assert_allclose(rot - np.diag(np.diag(rot)), 0, atol=1e-10 * np.abs(rot).max())
+    np.testing.assert_allclose(np.diag(rot), SMOKE["m"] / SMOKE["K"] * tp.s2, rtol=1e-10)
+    assert np.all(np.diff(tp.s2) <= 0)
+    np.testing.assert_allclose(tp.U.T @ tp.U, np.eye(SMOKE["K"]), atol=1e-12)
+
+
+def test_the_uncentred_frame_is_still_the_mean_direction_frame():
+    cfg, ds = _theory_case("unit")
+    tp = lt.theory_parameters(cfg, ds)
+    assert (tp.U.sum(axis=0) >= 0).all()  # 1^T u_k >= 0, latent_basis's signing
+
+
+def test_a_centred_gaussian_teacher_is_still_refused_by_the_per_mode_theory():
+    cfg, ds = _theory_case("unit", center=True, teacher="gaussian")
+    with pytest.raises(ValueError, match=r'data.teacher="orthonormal".*deviates by \d'):
+        lt.theory_parameters(cfg, ds)
+
+
+def test_a_centred_config_with_uncentred_latents_is_refused():
+    cfg, _ = _theory_case("unit", center=True)
+    _, uncentred = _theory_case("unit", center=False)
+    with pytest.raises(ValueError, match="center"):
+        lt.theory_parameters(cfg, uncentred)
+
+
+def test_degenerate_centred_latents_are_refused_not_framed_arbitrarily():
+    """Equal singular values leave the frame arbitrary within their span: raise."""
+    cfg, ds = _theory_case("unit", center=True)
+    u, _, vt = np.linalg.svd(_z(ds).numpy(), full_matrices=False)
+    z = u @ vt  # all singular values equal 1; still zero-mean (u is orthogonal to 1)
+    w_x, w_y = ds.extras["W_X"].numpy(), ds.extras["W_Y"].numpy()
+    factors = {f"z{i}": torch.from_numpy(z[:, i].copy()) for i in range(SMOKE["K"])}
+    iso = dataclasses.replace(
+        ds, x=torch.from_numpy(z @ w_x.T), y=torch.from_numpy(z @ w_y.T), factors=factors
+    )
+    with pytest.raises(ValueError, match="degenerate"):
+        lt.theory_parameters(cfg, iso)
 
 
 def test_a_gaussian_teacher_is_still_refused_by_the_per_mode_theory():

@@ -24,7 +24,8 @@ c = D / K) are accepted too: X X^T = c_X Z Z^T and Y Y^T = c_Y Z Z^T, so s_X^2 =
 s_Y^2 = c_Y s^2, s^2 the squared singular values of Z. For any other teacher the Gram matrices
 of X and Y are Z (W^T W) Z^T, not Z Z^T, and sX2, sY2 from the singular values of Z are wrong
 in scale (by about m / K for a Gaussian teacher), so `theory_parameters` and `predicted_spectra`
-refuse a dataset whose teacher maps are not orthonormal (up to the scale c). `ansatz_free_kernel` uses the actual Gram matrices and holds for any teacher.
+refuse a dataset whose teacher maps are not orthonormal (up to the scale c). `ansatz_free_kernel`
+uses the actual Gram matrices and holds for any teacher.
 
 sigma -> 0 is a first-class case: the input noise is a formal regulariser (the limits note's
 Section sec:sigma0), so `sig2` defaults to 0 everywhere and nothing divides by it. At sig2 = 0 a
@@ -44,8 +45,11 @@ casts M to float32 and trains with a prior whose coarse lam_q are off by 1-2%.
 
 The latent frame is `fct.spectrum.latent_basis`, the one the measurement uses: U (column k - 1 is
 u_k, signed so that 1^T u_k >= 0) and s2 descending. It needs latents on [0, a] (u_1 the mean
-direction), so the per-mode theory refuses symmetric latents and rank-deficient Z, and its
-summaries use `fct.spectrum`'s `half_power_q` and `autocorrelation` (unitary DFT, FFT order).
+direction), so the per-mode theory refuses symmetric latents and rank-deficient Z. For centred
+data (`data.center`, Z exactly mean-free: no mean direction exists) the frame is instead the
+eigenbasis of X X^T, equal to that of Z Z^T since X X^T = c_X Z Z^T, with s2 descending; it is
+refused when two singular values coincide (the frame would be an arbitrary rotation of their span).
+The summaries use `fct.spectrum`'s `half_power_q` and `autocorrelation` (unitary DFT, FFT order).
 
 Dictionary (the plan's Section sec:dictionary): N = net.N; m = data.D_in; n = D_out of the task;
 P = data.P; K latents = data.n_latents, Z from dataset.factors z0..z{K-1}; the hidden prior is
@@ -85,6 +89,7 @@ CIRCULANT_TOL = 1e-10  # relative agreement required between the FFT of row 0 an
 SYMMETRY_TOL = 1e-12  # relative: max |K - K^T| allowed of a kernel
 SCALAR_KERNEL_TOL = 1e-12  # relative: an input/output kernel must be amplitude * I to this
 ORTHONORMAL_TOL = 1e-10  # max |W^T W - c I| of an orthonormal teacher map, relative to max(1, c)
+CENTRED_MEAN_TOL = 1e-10  # max |column mean of Z| of centred latents, relative to max(1, max |Z|)
 TEACHER_TOL = 1e-10  # max |x - Z W_X^T| (and for y) relative to max(1, max |x|)
 # The ansatz-free solver: Newton on the upper triangle of C~ with a finite-difference Jacobian.
 NEWTON_STEPS = 100
@@ -248,6 +253,46 @@ def _orthonormal_teacher_scales(dataset: Dataset) -> tuple[float, float]:
     return scales[0], scales[1]
 
 
+CENTRED_GAP_TOL = 1e-8  # relative gap below which two centred singular values are one eigenvalue
+
+
+def _centred_frame(Z: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    """(U, s2) of mean-free latents Z (P, K): the eigenbasis of Z Z^T, which is that of X X^T
+    (X X^T = c_X Z Z^T), with s2 descending. Centred latents have no mean direction, so unlike
+    `latent_basis` this fixes no frame by it; the sign of each u_k makes the largest-magnitude
+    entry of its latent loading v_k positive. Raises unless Z has zero column means, is of full
+    rank, and has distinct singular values: equal ones leave the frame an arbitrary rotation of
+    their span (for isotropic Z, any frame within it is an eigenbasis)."""
+    P, K = Z.shape
+    if K >= P - 1:
+        raise ValueError(f"need K < P - 1 for centred latents, got K = {K}, P = {P}")
+    if np.abs(Z.mean(axis=0)).max() > CENTRED_MEAN_TOL * max(1.0, np.abs(Z).max()):
+        raise ValueError(
+            "data.center is true but the latents have a nonzero mean "
+            f"(max |mean| = {np.abs(Z.mean(axis=0)).max():.3g}); they are not the centred dataset's"
+        )
+    U, S, Vt = np.linalg.svd(Z, full_matrices=False)
+    if S[-1] <= P * np.finfo(Z.dtype).eps * S[0]:
+        raise ValueError(f"Z is rank-deficient: singular values {S.tolist()}")
+    gaps = (S[:-1] - S[1:]) / S[:-1]
+    if gaps.size and gaps.min() < CENTRED_GAP_TOL:
+        raise ValueError(
+            f"the centred latents have degenerate singular values {S.tolist()} (smallest relative "
+            f"gap {gaps.min():.3g}): the frame is arbitrary within the degenerate span"
+        )
+    loading = Vt[np.arange(K), np.abs(Vt).argmax(axis=1)]
+    return U * np.where(loading >= 0, 1.0, -1.0), S**2
+
+
+def _data_frame(Z: np.ndarray, centred: bool) -> tuple[np.ndarray, np.ndarray]:
+    """The latent frame (U, s2) of the per-mode theory: `fct.spectrum.latent_basis` (u_1 the mean
+    direction, latents on [0, a]) for uncentred data, `_centred_frame` for centred data."""
+    if centred:
+        return _centred_frame(Z)
+    frame = latent_basis({f"z{i}": torch.from_numpy(Z[:, i].copy()) for i in range(Z.shape[1])})
+    return frame.U.numpy(), frame.s2.numpy()
+
+
 def _check_generated_by_teacher(dataset: Dataset, Z: np.ndarray) -> None:
     """Raise unless x = Z W_X^T and y = Z W_Y^T for the W in dataset.extras, to TEACHER_TOL."""
     for name, data, key in (("x", dataset.x, "W_X"), ("y", dataset.y, "W_Y")):
@@ -356,16 +401,17 @@ def theory_parameters(
     """`network_parameters` plus the per-mode weights from the SVD of Z; raises unless the
     dataset's teacher is orthonormal (at either `orthonormal_scale`: sX2 and sY2 carry the maps'
     scales c_X, c_Y, W^T W = c I) and generated x and y from the latents, the case in which
-    those weights are the theory, and unless the latents have a mean direction
-    (`fct.spectrum.latent_basis`: latents on [0, a], Z of full rank)."""
+    those weights are the theory. The latent frame is `fct.spectrum.latent_basis` (latents on
+    [0, a], Z of full rank, u_1 the mean direction) for uncentred data, and for `data.center`
+    the eigenbasis of X X^T (= that of Z Z^T, no mean direction needed; refused when its
+    singular values are degenerate)."""
     net = network_parameters(cfg, dataset, sig2, exact_kernel)
     scale_x, scale_y = _orthonormal_teacher_scales(dataset)
     Z = latent_matrix(dataset.factors, cfg.data.n_latents)
     if Z.shape[0] != net.P:
         raise ValueError(f"the latents have {Z.shape[0]} rows, expected data.P = {net.P}")
     _check_generated_by_teacher(dataset, Z)
-    frame = latent_basis({f"z{i}": torch.from_numpy(Z[:, i].copy()) for i in range(Z.shape[1])})
-    U, s2 = frame.U.numpy(), frame.s2.numpy()
+    U, s2 = _data_frame(Z, centred=cfg.data.center)
     return TheoryParameters(
         **{f.name: getattr(net, f.name) for f in fields(NetworkParameters)},
         n_latents=cfg.data.n_latents,

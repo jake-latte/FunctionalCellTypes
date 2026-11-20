@@ -1872,7 +1872,7 @@ and x and y to be Z W_X^T and Z W_Y^T for them (to 1e-10 relative). c = 1 is `or
 "variance_matched": the scales are carried into sx2 and sy2 (accepted, not refused; the per-mode c matches the ansatz-free
 kernel's, tested). The Gaussian teacher is refused, for which sx2 and sy2 would be off in scale by about m / K. The latent frame
 U, s2 is `fct.spectrum.latent_basis`, the measurement's own, so the per-mode theory also refuses symmetric latents (no
-mean direction) and rank-deficient Z; the presets draw the latents on [0, 1]. `ansatz_free_kernel` uses the actual Gram matrices and holds for any teacher: it is
+mean direction) and rank-deficient Z; for centred data (`data.center`, Z exactly mean-free) it is the eigenbasis of X X^T (= that of Z Z^T), s2 descending, signed by the largest latent loading, and refused when two singular values coincide (relative gap below 1e-8: the frame would be arbitrary); the presets draw the latents on [0, 1]. `ansatz_free_kernel` uses the actual Gram matrices and holds for any teacher: it is
 solved by Newton (finite-difference Jacobian, steps halved until admissible and descending) on the subspace spanned by the
 data and set to the prior value delta + sigma_0^2 lam_bar on its complement, which is exact. Each per-frequency covariance
 is evaluated as S (I + S T S)^{-1} S with S = (lam_q A + sig2 I)^{1/2} from one eigendecomposition of A, the form that

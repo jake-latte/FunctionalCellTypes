@@ -667,7 +667,9 @@ EXP_JSON_OMITTED_AT_DEFAULT: dict[str, Any] = {
     "init": NetConfig().init,
     "readout": NetConfig().readout,
     "linear_teacher.teacher": LinearTeacherParams.model_fields["teacher"].default,
-    "linear_teacher.orthonormal_scale": LinearTeacherParams.model_fields["orthonormal_scale"].default,
+    "linear_teacher.orthonormal_scale": LinearTeacherParams.model_fields[
+        "orthonormal_scale"
+    ].default,
     "linear_teacher.center": LinearTeacherParams.model_fields["center"].default,
     "spatial.parametrisation": SpatialConfig().parametrisation,
     "monitor_kind": TrainConfig().monitor_kind,

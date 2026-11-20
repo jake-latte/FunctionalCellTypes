@@ -259,7 +259,7 @@ def test_an_sgld_hash_records_the_step_rule():
     # LOSS_VERSION 5. Pinned as literals so that a version bump is a visible edit here.
     payload |= {"model_version": 2, "loss_version": 5}
     del payload["net"]["B"], payload["net"]["init"], payload["net"]["readout"]
-    del payload["data"]["teacher"]
+    del payload["data"]["teacher"], payload["data"]["orthonormal_scale"], payload["data"]["center"]
     del payload["train"]["monitor_kind"]
     for field in (
         "sample_start",
