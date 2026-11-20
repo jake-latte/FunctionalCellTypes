@@ -27,7 +27,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 import numpy as np
-from scipy import stats
+from scipy import optimize, stats
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "latex" / "notes" / "scripts"))
 
@@ -233,3 +233,58 @@ def readout_euler_excess(
     a = np.asarray(a, dtype=float)
     factor = euler_variance_factor(lam / (beta * (1.0 - a)), step)
     return float(variance_term * np.sum(a * (factor - 1.0)) / np.sum(a))
+
+
+def delta_method_se(fun, X: np.ndarray, w: np.ndarray, eps: float = 1e-6) -> np.ndarray:
+    """The importance-sampling standard error of fun(E_w[X]), a smooth function of a weighted
+    mean, by the delta method: the influence of draw s is the directional derivative of `fun`
+    at the mean along X_s - mean, taken by a forward difference of relative size `eps`."""
+    mean = weighted_mean(X, w)
+    f0 = np.asarray(fun(mean), dtype=float)
+    infl = np.stack([(np.asarray(fun(mean + eps * (x - mean))) - f0) / eps for x in X])
+    return np.sqrt(np.tensordot(w**2, infl**2, axes=(0, 0)))
+
+
+def posterior_mean_bias(A_mean: np.ndarray, m: Moments, Sigma_eval: np.ndarray) -> float:
+    """The mse of the posterior-mean predictor W_Y E[A]^T z on inputs of latent second moment
+    Sigma_eval: Tr[Omega_Y (I - E[A])^T Sigma_eval (I - E[A])]."""
+    resid = np.eye(A_mean.shape[-1]) - A_mean
+    return float(np.trace(m.Omega_Y @ resid.T @ Sigma_eval @ resid))
+
+
+@dataclass(frozen=True)
+class LimitTeacher:
+    """The preset's teacher as P, D -> infinity (the note's Section 6.2): its moments, the
+    latent covariance Cov z (for the training-mean baseline) and weight_lambda."""
+
+    moments: Moments
+    C_z: np.ndarray
+    lam: float
+
+
+def limit_teacher() -> LimitTeacher:
+    p = chk.preset()
+    return LimitTeacher(Moments(p.Sigma_z, p.Omega_X, p.Omega_Y), p.C_z, p.lam)
+
+
+def limit_mse(t: LimitTeacher, beta: float, D: int = 4096) -> tuple[float, float]:
+    """(one sample, posterior mean) mse on the teacher's distribution in the limit, gamma = 1
+    and readout gain c^2 = D, where the saddle point does not depend on N (eq:S-c) and the
+    fluctuations of Q vanish."""
+    Q = saddle_point(t.moments, D, D, beta, t.lam, float(D))
+    bias, var = mse_terms(Q, t.moments, t.moments.Sigma_z, D, D, beta, t.lam, float(D))
+    return float(bias + var), float(bias)
+
+
+def beta_crossing(fun, level: float, lo: float, hi: float) -> float:
+    """The beta in [lo, hi] at which the decreasing fun(beta) falls to `level`, by Brent's
+    method on log beta. ValueError unless fun(lo) > level > fun(hi): a crossing outside the
+    bracket is not silently reported as the bracket's end."""
+    f_lo, f_hi = fun(lo) - level, fun(hi) - level
+    if not (f_lo > 0 > f_hi):
+        raise ValueError(
+            f"no crossing of {level:g} in beta in [{lo:g}, {hi:g}]: f - level is {f_lo:+.3g} at "
+            f"lo and {f_hi:+.3g} at hi"
+        )
+    root = optimize.brentq(lambda t: fun(np.exp(t)) - level, np.log(lo), np.log(hi), xtol=1e-6)
+    return float(np.exp(root))

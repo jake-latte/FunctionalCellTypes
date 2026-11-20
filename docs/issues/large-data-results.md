@@ -41,3 +41,10 @@ not build new machinery.
 - Every disagreement with theory is stated with its size in MC-error units and a candidate
   cause. None is smoothed over.
 - A fresh reviewer checks the report against the executed notebook.
+
+## Follow-up (not in this item)
+- `scripts/large_data_theory.py` reaches into `latex/notes/scripts/check_large_data_saddle_point.py`
+  through `sys.path` for `solve_saddle`, `exponent_latent`, `latent_moments` and `preset`. Move
+  those shared functions into `fct` (e.g. `fct/large_data_theory.py`) so the note's check script,
+  this item's scripts and a future notebook theory line import one tested copy. The `mse_formula`
+  of the check script also needs the readout gain c^2 in its variance term.

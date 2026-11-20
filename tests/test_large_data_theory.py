@@ -146,3 +146,51 @@ def test_euler_variance_factor_is_the_ar1_stationary_variance():
     assert th.euler_variance_factor(H, 0.0) == 1.0
     with pytest.raises(ValueError, match="diverges"):
         th.euler_variance_factor(H, 2.5)
+
+
+def test_the_latent_exponent_with_a_readout_gain_is_the_kernel_exponent_of_scaled_weights():
+    # A readout gain c multiplies F, so Phi by c^2: the P x P exponent at U scaled by c is the
+    # K x K exponent at c2 = c^2 (the density the importance sampler targets).
+    rng = np.random.default_rng(7)
+    P, N, D, beta, lam = 11, 6, 7, 4.0, 1.3
+    Z, W_X, W_Y, m = small_teacher(rng, P, D, (1.0, 0.7, 0.4))
+    U = rng.normal(size=(N, D))
+    u = U @ W_X / np.sqrt(D)
+    Q = u.T @ u / N
+    for c2 in (1.0, float(D), 3.7):
+        kernel = chk.exponent_kernel(np.sqrt(c2) * U, Z, W_X, W_Y, beta, lam)
+        latent = chk.exponent_latent(Q, m.Sigma_z, m.Omega_Y, N, D, beta, lam, c2)
+        assert abs(kernel - latent) < 1e-9 * max(1.0, abs(kernel))
+
+
+def test_readout_euler_excess_weights_each_mode_by_its_share_of_the_variance():
+    a, var, step, beta, lam = np.array([0.6, 0.2]), 0.08, 0.1, 10.0, 1.0
+    expected = var * sum(
+        ak / a.sum() * (1 / (1 - step * lam / (beta * (1 - ak)) / 2) - 1) for ak in a
+    )
+    assert th.readout_euler_excess(a, var, step, beta, lam) == pytest.approx(expected, rel=1e-12)
+    assert th.readout_euler_excess(a, var, 0.0, beta, lam) == 0.0
+
+
+def test_delta_method_se_of_a_linear_function_is_the_weighted_se():
+    rng = np.random.default_rng(8)
+    X = rng.normal(size=(5000, 2, 2))
+    w = rng.uniform(size=5000)
+    w /= w.sum()
+
+    def fun(A):
+        return 2.0 * A[0, 1] - A[1, 1]
+
+    expected = th.weighted_se(2.0 * X[:, 0, 1] - X[:, 1, 1], w)
+    assert th.delta_method_se(fun, X, w) == pytest.approx(expected, rel=1e-6)
+
+
+def test_beta_crossing_finds_the_root_and_refuses_a_bracket_without_one():
+    def fun(b):
+        return 1.0 / b
+
+    assert th.beta_crossing(fun, 0.02, 1.0, 1e4) == pytest.approx(50.0, rel=1e-6)
+    with pytest.raises(ValueError, match="no crossing"):
+        th.beta_crossing(fun, 2.0, 1.0, 1e4)  # already below the level at the first point
+    with pytest.raises(ValueError, match="no crossing"):
+        th.beta_crossing(fun, 1e-6, 1.0, 1e4)  # never reaches it
