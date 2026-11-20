@@ -1232,5 +1232,162 @@
    "linear_teacher/s0000_N8",
    "linear_teacher/s0001_N16"
   ]
+ },
+ "linear_variants_finite": {
+  "exp_hash": "fa2abaa8349d",
+  "n_settings": 12,
+  "train": [
+   "9e1cd4e8b9d4",
+   "5deede0cb57a",
+   "d52ed386dfa4",
+   "0817e6d86eda",
+   "0d825cb4373e",
+   "e3368bdac601",
+   "577131e411c4",
+   "a1305a9a6b5c",
+   "8e7f74039482",
+   "b42040685cde",
+   "331e272940c0",
+   "d4f7d1c87c8a"
+  ],
+  "solve": [
+   "800d384e779f",
+   "192ff8febb91",
+   "86deba080542",
+   "34440c28096f",
+   "48e19b5c8728",
+   "893856e04fd8",
+   "94d28470bd4d",
+   "c7175d8c9e08",
+   "39dd22ace8f9",
+   "595fbddb6cab",
+   "222ec812e5fe",
+   "0ea63e9cc0b3"
+  ],
+  "relpaths": [
+   "linear_teacher/s0000_teacher+orthonormal_scale+center+latent_min+latent_max-e7cb3c_N+lr-b91e1d",
+   "linear_teacher/s0001_teacher+orthonormal_scale+center+latent_min+latent_max-e7cb3c_N+lr-fcb7c3",
+   "linear_teacher/s0002_teacher+orthonormal_scale+center+latent_min+latent_max-e7cb3c_N+lr-3b0bca",
+   "linear_teacher/s0003_teacher+orthonormal_scale+center+latent_min+latent_max-e7cb3c_N+lr-bbe20a",
+   "linear_teacher/s0004_teacher+orthonormal_scale+center+latent_min+latent_max-08feed_N+lr-b91e1d",
+   "linear_teacher/s0005_teacher+orthonormal_scale+center+latent_min+latent_max-08feed_N+lr-fcb7c3",
+   "linear_teacher/s0006_teacher+orthonormal_scale+center+latent_min+latent_max-08feed_N+lr-3b0bca",
+   "linear_teacher/s0007_teacher+orthonormal_scale+center+latent_min+latent_max-08feed_N+lr-bbe20a",
+   "linear_teacher/s0008_teacher+orthonormal_scale+center+latent_min+latent_max-120375_N+lr-b91e1d",
+   "linear_teacher/s0009_teacher+orthonormal_scale+center+latent_min+latent_max-120375_N+lr-fcb7c3",
+   "linear_teacher/s0010_teacher+orthonormal_scale+center+latent_min+latent_max-120375_N+lr-3b0bca",
+   "linear_teacher/s0011_teacher+orthonormal_scale+center+latent_min+latent_max-120375_N+lr-bbe20a"
+  ]
+ },
+ "linear_variants_finite_tiny": {
+  "exp_hash": "5447215de4fe",
+  "n_settings": 6,
+  "train": [
+   "3c9b040f8473",
+   "b77177b0c638",
+   "9b5ff41897d5",
+   "2074a1f12af5",
+   "82f087073368",
+   "0ac99bef5b22"
+  ],
+  "solve": [
+   "9f534080d2ba",
+   "dff2d72c74d4",
+   "d48d96d71c07",
+   "e89d133e78a5",
+   "6dc868af1f88",
+   "d565e943ab54"
+  ],
+  "relpaths": [
+   "linear_teacher/s0000_teacher+orthonormal_scale+center+latent_min+latent_max-e7cb3c_N+lr-bdfce9",
+   "linear_teacher/s0001_teacher+orthonormal_scale+center+latent_min+latent_max-e7cb3c_N+lr-349a3c",
+   "linear_teacher/s0002_teacher+orthonormal_scale+center+latent_min+latent_max-08feed_N+lr-bdfce9",
+   "linear_teacher/s0003_teacher+orthonormal_scale+center+latent_min+latent_max-08feed_N+lr-349a3c",
+   "linear_teacher/s0004_teacher+orthonormal_scale+center+latent_min+latent_max-120375_N+lr-bdfce9",
+   "linear_teacher/s0005_teacher+orthonormal_scale+center+latent_min+latent_max-120375_N+lr-349a3c"
+  ]
+ },
+ "linear_variants_extensive": {
+  "exp_hash": "c278b7eb604e",
+  "n_settings": 15,
+  "train": [
+   "fe36f94cbb0e",
+   "d68654bbcc2c",
+   "fecf2db6233c",
+   "cc570c7a4385",
+   "dd6060ef703f",
+   "26446de7d0d5",
+   "b45adc9e70e3",
+   "b2769d7755e9",
+   "3fde66365cb7",
+   "4603a1621806",
+   "4643d9eea7ff",
+   "cb810470ac63",
+   "81ce9c570fe0",
+   "a77d525dfc59",
+   "8bc1d3c3b9b2"
+  ],
+  "solve": [
+   "8082d9934eae",
+   "ca27484b31ee",
+   "d2eaa84c6f87",
+   "ea569c66079e",
+   "bcd3a3ec2a41",
+   "7fcd6b98487e",
+   "155615bae641",
+   "da231be80e06",
+   "64960706e2aa",
+   "05b40b3c6e79",
+   "858bd0de24c5",
+   "03a26b86a80f",
+   "92fe609793fb",
+   "2547e92aec3a",
+   "1cfb0b59b8ac"
+  ],
+  "relpaths": [
+   "linear_teacher/s0000_teacher+orthonormal_scale+center+latent_min+latent_max-e7cb3c_N+lr-68d8e8",
+   "linear_teacher/s0001_teacher+orthonormal_scale+center+latent_min+latent_max-e7cb3c_N+lr-b91e1d",
+   "linear_teacher/s0002_teacher+orthonormal_scale+center+latent_min+latent_max-e7cb3c_N+lr-fcb7c3",
+   "linear_teacher/s0003_teacher+orthonormal_scale+center+latent_min+latent_max-e7cb3c_N+lr-3b0bca",
+   "linear_teacher/s0004_teacher+orthonormal_scale+center+latent_min+latent_max-e7cb3c_N+lr-bbe20a",
+   "linear_teacher/s0005_teacher+orthonormal_scale+center+latent_min+latent_max-08feed_N+lr-68d8e8",
+   "linear_teacher/s0006_teacher+orthonormal_scale+center+latent_min+latent_max-08feed_N+lr-b91e1d",
+   "linear_teacher/s0007_teacher+orthonormal_scale+center+latent_min+latent_max-08feed_N+lr-fcb7c3",
+   "linear_teacher/s0008_teacher+orthonormal_scale+center+latent_min+latent_max-08feed_N+lr-3b0bca",
+   "linear_teacher/s0009_teacher+orthonormal_scale+center+latent_min+latent_max-08feed_N+lr-bbe20a",
+   "linear_teacher/s0010_teacher+orthonormal_scale+center+latent_min+latent_max-120375_N+lr-68d8e8",
+   "linear_teacher/s0011_teacher+orthonormal_scale+center+latent_min+latent_max-120375_N+lr-b91e1d",
+   "linear_teacher/s0012_teacher+orthonormal_scale+center+latent_min+latent_max-120375_N+lr-fcb7c3",
+   "linear_teacher/s0013_teacher+orthonormal_scale+center+latent_min+latent_max-120375_N+lr-3b0bca",
+   "linear_teacher/s0014_teacher+orthonormal_scale+center+latent_min+latent_max-120375_N+lr-bbe20a"
+  ]
+ },
+ "linear_variants_extensive_tiny": {
+  "exp_hash": "5447215de4fe",
+  "n_settings": 6,
+  "train": [
+   "ec46e226dd98",
+   "1b32b5d4be1d",
+   "d4241d9b28e8",
+   "0cb84c262cca",
+   "647139052d4d",
+   "1a5d74f1d9c9"
+  ],
+  "solve": [
+   "21da7b2db966",
+   "68ea4e885be7",
+   "c3f75c49a7a0",
+   "378136f5fcd4",
+   "c96d792b6d31",
+   "ce188bc3bf81"
+  ],
+  "relpaths": [
+   "linear_teacher/s0000_teacher+orthonormal_scale+center+latent_min+latent_max-e7cb3c_N+lr-bdfce9",
+   "linear_teacher/s0001_teacher+orthonormal_scale+center+latent_min+latent_max-e7cb3c_N+lr-349a3c",
+   "linear_teacher/s0002_teacher+orthonormal_scale+center+latent_min+latent_max-08feed_N+lr-bdfce9",
+   "linear_teacher/s0003_teacher+orthonormal_scale+center+latent_min+latent_max-08feed_N+lr-349a3c",
+   "linear_teacher/s0004_teacher+orthonormal_scale+center+latent_min+latent_max-120375_N+lr-bdfce9",
+   "linear_teacher/s0005_teacher+orthonormal_scale+center+latent_min+latent_max-120375_N+lr-349a3c"
+  ]
  }
 }
