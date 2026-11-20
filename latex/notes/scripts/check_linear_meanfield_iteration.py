@@ -31,9 +31,10 @@ def rel(a: torch.Tensor, b: torch.Tensor) -> float:
 
 
 def solve_quietly(prob, settings=SETTINGS, reference=None, on_sweep=None):
-    """solve_linear without the round-off warning (several checks run at tiny learned parts)."""
+    """solve_linear without PriorToWorkingPrecisionWarning (several checks run at tiny learned
+    parts); every other warning still shows."""
     with warnings.catch_warnings():
-        warnings.simplefilter("ignore")
+        warnings.simplefilter("ignore", lin.PriorToWorkingPrecisionWarning)
         return lin.solve_linear(prob, settings, on_sweep, reference)
 
 
@@ -159,10 +160,15 @@ def check_abc() -> list[Row]:
     Phi_g, Ph_g = Phi.clone().requires_grad_(), Phi_hat.clone().requires_grad_()
     gP = torch.autograd.grad(action(prob, Phi_g, Ph_g), Phi_g)[0]
     gP = 0.5 * (gP + gP.mT)
-    T1 = Phi_hat[1] + prob.rate_tilt * eye
-    inner = -0.5 * Phi_hat[0] + 0.5 * prob.s * torch.linalg.solve(eye + T1 @ (prob.s * Phi[0]), T1)
-    last = -0.5 * Phi_hat[-1] - prob.learning_prefactor * A @ prob.Y @ prob.Y.T @ A
     sym = lambda M: 0.5 * (M + M.mT)
+    inner_err = 0.0
+    for l in range(2):  # layers 1 and 2 of L = 3: the middle layer too
+        T_next = Phi_hat[l + 1] + prob.rate_tilt * eye
+        inner = -0.5 * Phi_hat[l] + 0.5 * prob.s * torch.linalg.solve(
+            eye + T_next @ (prob.s * Phi[l]), T_next
+        )
+        inner_err = max(inner_err, rel(gP[l], sym(inner)))
+    last = -0.5 * Phi_hat[-1] - prob.learning_prefactor * A @ prob.Y @ prob.Y.T @ A
     return [
         ("(a) = (Sigma^-1 + T)^-1", a_err, 1e-10),
         (
@@ -172,27 +178,31 @@ def check_abc() -> list[Row]:
         ),
         ("(b) = s T(I+Sigma T)^-1 = s(Sigma^-1 - Sigma^-1 Phi^a Sigma^-1)", b_err, 1e-9),
         (
-            "dS/dPhi_l = -1/2 Phi_hat_l + 1/2 s (I+T Sigma)^-1 T (autograd)",
-            rel(gP[0], sym(inner)),
+            "dS/dPhi_l = -1/2 Phi_hat_l + 1/2 s (I+T Sigma)^-1 T (autograd, l = 1, 2 of 3)",
+            inner_err,
             1e-10,
         ),
         ("dS/dPhi_L = -1/2 Phi_hat_L - c A Y Y^T A (autograd)", rel(gP[-1], sym(last)), 1e-10),
     ]
 
 
-def check_stationarity_and_blocks(L: int) -> list[Row]:
-    """The solver's point is stationary (autograd), kernels live on range(Phi0), and the lifted
-    tilts are the block forms (c_blocks), (b_blocks)."""
-    prob = make_problem(L=L)
-    pt = solve_quietly(prob)
+def check_stationarity(L: int, prob: lin.LinearProblem, pt: lin.Point) -> list[Row]:
+    """The solver's point is stationary for the Gaussian action (autograd)."""
     Phi, Ph = pt.Phi.clone().requires_grad_(), pt.Phi_hat_new.clone().requires_grad_()
     gP, gH = torch.autograd.grad(action(prob, Phi, Ph), [Phi, Ph])
     sym = lambda M: 0.5 * (M + M.mT)
     nrm = lambda M: torch.linalg.matrix_norm(M).max().item()
-    rows = [
+    return [
         (f"dS/dPhi_hat = 0 at the returned point, L={L}", nrm(sym(gH)) / nrm(pt.Phi), 1e-10),
         (f"dS/dPhi = 0 at the returned point, L={L}", nrm(sym(gP)) / nrm(pt.Phi_hat_new), 1e-10),
     ]
+
+
+def check_blocks(L: int, prob: lin.LinearProblem, pt: lin.Point) -> list[Row]:
+    """Kernels live on range(Phi0), and the lifted tilts are the block forms (c_blocks),
+    (b_blocks)."""
+    nrm = lambda M: torch.linalg.matrix_norm(M).max().item()
+    rows = []
     _, basis = lin.range_basis(prob.Phi0, prob.Y)
     r = basis.V_r.shape[1]
     V = torch.cat([basis.V_r, basis.V_n], 1)
@@ -490,9 +500,12 @@ def check_large_data_L1() -> list[Row]:
 
 
 # ----------------------------------------------------------------------------- error and learned part
-def check_error_estimate_and_learned(ysc: float = 1.0) -> list[Row]:
+def check_error_estimate_and_learned(ysc: float, abs_tol: float) -> list[Row]:
     """A slow problem (L=3, s0=50, rate tilt): the estimate of eq. est against the actual error
-    (a 1e-14 solve), and the learned part against the same tight solve."""
+    (a 1e-14 solve), and the learned part against the same tight solve. The learned part cancels
+    the solve error only if the data and Y = 0 solves stop together (eq. cancel): at Y x 1e-3
+    they do (same sweep), at full data they do not; `abs_tol` is the absolute error the row
+    asserts."""
     P = 6
     gen = torch.Generator().manual_seed(7)
     U, _ = torch.linalg.qr(torch.randn(P, P, generator=gen, dtype=F64))
@@ -503,25 +516,23 @@ def check_error_estimate_and_learned(ysc: float = 1.0) -> list[Row]:
     prob = lin.LinearProblem(X @ X.T / P, Y, 3, 50.0, 1.0, 0.4, 0.2, 0.5)
     loose = lin.IterationSettings(1e-8, 1.0, 1e-6, 20000)
     tight = lin.IterationSettings(1e-14, 1.0, 1e-6, 200000)
-    ref_t, ref_l = lin.reference_saddle(prob, tight).Phi, lin.reference_saddle(prob, loose).Phi
+    ref_t, ref_l = lin.reference_saddle(prob, tight), lin.reference_saddle(prob, loose)
     sweeps = []
-    pt_l = solve_quietly(prob, loose, lin.Reference(ref_l, 0), lambda k, sw: sweeps.append(sw))
-    pt_t = solve_quietly(prob, tight, lin.Reference(ref_t, 0))
+    pt_l = solve_quietly(prob, loose, ref_l, lambda k, sw: sweeps.append(sw))
+    pt_t = solve_quietly(prob, tight, ref_t)
+    ref_t = ref_t.Phi
     layer_norm = torch.linalg.matrix_norm
     err = max(
         (layer_norm(pt_l.Phi[l] - pt_t.Phi[l]) / layer_norm(pt_t.Phi[l])).item() for l in range(3)
     )
     last = sweeps[-1]
     estimate = last.error_estimate
-    print(
-        f"  Y x {ysc:g}: {len(sweeps)} sweeps, residual {last.point.resid.max():.2e}, kernel error {err:.2e}, estimate {estimate:.2e}"
-    )
     learned_t = (layer_norm(pt_t.Phi - ref_t) / layer_norm(pt_t.Phi)).numpy()
     abs_err = np.abs(last.learned - learned_t)
-    print(
-        f"  learned {learned_t}, absolute error {abs_err.max():.2e} (kernels: {err:.2e}), relative {(abs_err / learned_t).max():.2e}"
-    )
+    tag = f"Y x {ysc:g}; data solve {len(sweeps)} sweeps, Y = 0 solve {ref_l.n_sweeps}"
     return [
+        (f"kernel error ({tag}; residual {last.point.resid.max():.2e})", err, 2e-7),
+        (f"learned part: absolute error ({tag}; kernel error {err:.2e})", abs_err.max(), abs_tol),
         (
             f"error estimate within a factor 3 of the kernel error (Y x {ysc:g})",
             abs(np.log(estimate / err)),
@@ -539,12 +550,15 @@ def check_error_estimate_and_learned(ysc: float = 1.0) -> list[Row]:
 def run_all() -> list[Row]:
     rows = check_single_site() + check_abc()
     for L in (1, 2, 3):
-        rows += check_stationarity_and_blocks(L)
+        prob = make_problem(L=L)
+        pt = solve_quietly(prob)
+        rows += check_stationarity(L, prob, pt) + check_blocks(L, prob, pt)
     rows += check_iteration()
     for L in (1, 2, 3):
         rows += check_per_mode(L, [0.5, 1.0, 2.0, 0.0, 0.3], [0.4, 0.7, 1.0, 1.3, 1.6])[0]
     rows += check_L1()
-    rows += check_error_estimate_and_learned() + check_error_estimate_and_learned(1e-3)
+    rows += check_error_estimate_and_learned(1.0, 1e-7)
+    rows += check_error_estimate_and_learned(1e-3, 1e-9)
     return rows
 
 

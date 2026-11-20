@@ -86,8 +86,6 @@ With φ = id the site density is N(0, Σ_l) · exp(-½ hᵀT_l h), so ln Z_l = -
   it); and the Y = 0 reference solve, which doubles the runtime at λ_r > 0, depends only on
   (Φ0, L, s0, g, λ_r), so it could be cached or reused across settings that share those.
   Found while writing the note (code unchanged):
-  - `_iterate` runs `_check_infinite_residuals` before the convergence test, so a sweep with a
-    finite residual below tol could still raise if 50 of the last 100 were infinite.
   - The lifted `Point.Phi_hat` (the iterate) has zero null blocks, while `Phi_hat_new` has the
     exact ones from `lift_tilts`; only `Phi_hat_new` is the saddle tilt, and consumers of a lifted
     point could mix them up.

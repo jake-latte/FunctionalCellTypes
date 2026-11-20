@@ -43,7 +43,7 @@ lift of the null blocks of $\hat\Phi$, and states the damped Picard iteration of
 implemented: initialisation, ordering, damping and its acceptance rule, the guard against infinite residuals, and the
 stopping residual. The stopping tolerance \code{linear_tol} bounds a \emph{residual}, not the error of
 the kernels, which is about residual$/(1-\rho)$; we say how \code{exact_error_estimate} is formed, why the
-\emph{learned part} (the movement of the kernels away from the saddle point without data) is nevertheless accurate, and what its round-off floor is. When
+\emph{learned part} (the movement of the kernels away from the saddle point without data) can be more accurate (in absolute terms, when the two solves stop together; otherwise its error is $O(\texttt{linear\_tol})$), and what its round-off floor is. When
 $\Phi_0$ and $YY^\T$ share an eigenbasis the problem decouples into $2L$ scalar equations per mode, which are the test oracle; for
 $L=1$ they are the existing equations of \code{linear_solution_limits.tex} (same equation, other notation) and of
 \code{large_data_saddle_point.tex} (the same equation without that note's log-determinant term). Every displayed equation has been evaluated on random
@@ -91,8 +91,9 @@ rate penalty $\lambda_r$, $P$ points and $D_{\rm out}$ outputs is described by
 \end{equation}
 The weights are $\Nor(0,1/\lambda_w)$ for every $\beta$, so the kernels carry the factor $s_0$ (the kernels $\Phi_l$ of the action are
 unscaled second moments of $h$, and \eqref{eq:sigma} puts the prior scale into $\Sigma$). The readout is a Gaussian likelihood of precision $\kappa N$, $\kappa=\beta/(PD_{\rm out})$, with
-$\Nor(0,1/\lambda_w)$ weights; integrating it out (\code{large_data_saddle_point.tex}, Lemma~1 and \texttt{eq:readout}) gives, per unit of width, $\frac12\sum_\alpha y_\alpha^\T(\Phi_L/\lambda_w+\kappa^{-1})^{-1}y_\alpha=\frac{\lambda_w}2\Tr[Y^\T(\Phi_L+\alpha)^{-1}Y]$ with
-$\alpha=\lambda_w/\kappa$, which is the data term of \eqref{eq:action} with $c=\lambda_w/2$. The rate penalty enters the law as $\exp(-\frac12\lambda_r\sum\phi^2)$, a tilt of
+$\Nor(0,1/\lambda_w)$ weights; integrating it out (\code{large_data_saddle_point.tex}, Lemma~1 and \texttt{eq:readout}) gives, per unit of width, $\frac12\sum_{o=1}^{D_{\rm out}} y_o^\T(\Phi_L/\lambda_w+\kappa^{-1})^{-1}y_o=\frac{\lambda_w}2\Tr[Y^\T(\Phi_L+\alpha)^{-1}Y]$ ($y_o$ the $o$-th column of $Y$) with
+$\alpha=\lambda_w/\kappa$, which is the data term of \eqref{eq:action} with $c=\lambda_w/2$.
+The same equation of that note also carries the factor $\det(I+\kappa\Phi/\lambda_w)^{-D_{\rm out}/2}$, that is a term $\frac{D_{\rm out}}{2N}\ln\det(I+\kappa\Phi_L/\lambda_w)$ per unit of width; the action \eqref{eq:action} drops it. It is $O(D_{\rm out}/N)$, negligible at fixed $D_{\rm out}$ but not in the extensive regime $\gamma=D_{\rm out}/N=O(1)$ (see that note's Remark on the determinant and its \texttt{eq:backward}, and Section~\ref{sec:modes} below). The rate penalty enters the law as $\exp(-\frac12\lambda_r\sum\phi^2)$, a tilt of
 $\lambda_r$ whatever $\beta$. Each constant can be overridden in \code{MeanFieldConfig}; the solver only ever sees $(s_0,g,\alpha,\lambda_r,c)$
 (\code{LinearProblem}: \code{prior_scale}, \code{g}, \code{alpha}, \code{rate_tilt}, \code{learning_prefactor}).
 
@@ -109,8 +110,8 @@ Let $\Sigma\succeq0$ (possibly singular), $S=\Sigma^{1/2}$ and $T$ symmetric. Th
 \end{lemma}
 \begin{proof}
 Write $h=S\xi$ with $\xi\sim\Nor(0,I)$; this is the law $\Nor(0,\Sigma)$ also when $\Sigma$ is singular (the density then lives on $\mathrm{range}\,\Sigma$). Then
-$Z=\int(2\pi)^{-n/2}e^{-\frac12\xi^\T(I+STS)\xi}\,\dd\xi$, which converges iff $I+STS\succ0$ and equals $\det(I+STS)^{-1/2}$. Sylvester's identity,
-$\det(I+(ST)S)=\det(I+S(ST))$, gives $\det(I+STS)=\det(I+T\Sigma)$. The tilted $\xi$ is $\Nor(0,(I+STS)^{-1})$, so $\langle hh^\T\rangle=S(I+STS)^{-1}S$. For $\Sigma\succ0$ this is the covariance
+$Z=\int(2\pi)^{-n/2}e^{-\frac12\xi^\T(I+STS)\xi}\,\dd\xi$, which converges iff $I+STS\succ0$ and equals $\det(I+STS)^{-1/2}$. Sylvester's identity
+$\det(I+MN)=\det(I+NM)$ with $M=S$, $N=TS$ gives $\det(I+STS)=\det(I+TS\,S)=\det(I+T\Sigma)$, and $\det(I+T\Sigma)=\det(I+\Sigma T)$ by the same identity. The tilted $\xi$ is $\Nor(0,(I+STS)^{-1})$, so $\langle hh^\T\rangle=S(I+STS)^{-1}S$. For $\Sigma\succ0$ this is the covariance
 $(\Sigma^{-1}+T)^{-1}=\Sigma(I+T\Sigma)^{-1}$ of the Gaussian of precision $\Sigma^{-1}+T$; the $S$-form needs no inverse of $\Sigma$, and is finite when $\Sigma$ is singular.
 \end{proof}
 
@@ -149,13 +150,14 @@ With \eqref{eq:action-gauss}, the stationarity conditions are as follows.
 \emph{Code:} \code{linear_meanfield.py:last_tilt} (a linear solve for $AY$, then $-2c\,(AY)(AY)^\T$).
 
 \paragraph{(b) $\partial\Sact/\partial\Phi_l=0$, $l<L$.} $\Phi_l$ enters $-\frac12\Tr\Phi_l\hat\Phi_l$ and $\Sigma_{l+1}=s\Phi_l$ in the term $+\frac12\ln\det(I+T_{l+1}\Sigma_{l+1})$.
-Since $\dd\ln\det(I+sT\Phi)=\Tr[(I+sT\Phi)^{-1}sT\,\dd\Phi]$, the gradient (symmetrised) is $\frac s2\,T(I+\Sigma T)^{-1}$ and
+Since $\dd\ln\det(I+sT\Phi)=\Tr[(I+sT\Phi)^{-1}sT\,\dd\Phi]$, the gradient is $\frac s2\,T(I+\Sigma T)^{-1}$ and
 $0=-\frac12\hat\Phi_l+\frac s2T_{l+1}(I+\Sigma_{l+1}T_{l+1})^{-1}$:
 \begin{equation}
   \tag{b}\label{eq:b}
   \hat\Phi_l = s\,T_{l+1}\big(I+\Sigma_{l+1}T_{l+1}\big)^{-1} = s\,\big(I+T_{l+1}\Sigma_{l+1}\big)^{-1}T_{l+1},\qquad \Sigma_{l+1}=s\Phi_l .
 \end{equation}
-(The two forms are equal by the push-through identity $T(I+\Sigma T)^{-1}=(I+T\Sigma)^{-1}T$.) This is the Woodbury form. It is the existing ``direct'' form
+(The two forms are equal by the push-through identity $T(I+\Sigma T)^{-1}=(I+T\Sigma)^{-1}T$, so $\hat\Phi_l$ is symmetric.) This is the push-through form; the Woodbury identity is what gets the existing
+``direct'' expression to it. It is the existing ``direct'' form
 $s(\Sigma^{-1}-\Sigma^{-1}\Phi_{l+1}\Sigma^{-1})$, with $\Phi_{l+1}$ replaced by (a) at the tilt $T_{l+1}$, without $\Sigma^{-1}$: from $\Sigma^{-1}\Phi_{l+1}\Sigma^{-1}=(I+T\Sigma)^{-1}\Sigma^{-1}$ we get
 $\Sigma^{-1}-(I+T\Sigma)^{-1}\Sigma^{-1}=(I+T\Sigma)^{-1}[(I+T\Sigma)-I]\Sigma^{-1}=(I+T\Sigma)^{-1}T$. So no kernel is inverted: $\Phi_l$ is singular whenever $\Phi_0$ is ($P>D_{\rm in}$), and $\Phi_l^{-1}$ does not exist. It is a single linear solve.\\
 \emph{Code:} \code{linear_meanfield.py:inner_tilt}: $T=\hat\Phi_{l+1}+\lambda_rI$ (the next layer's tilt), then $s\cdot\texttt{solve}(I+T(s\Phi_l),T)$, symmetrised.
@@ -212,7 +214,7 @@ Iterated on the full space, their round-off would leak into the range block thro
   \item \code{lift_tilts}: the full tilts $G(\Phi)\in\R^{L\times P\times P}$ of the kernels $\Phi_{l,r}$, whose range blocks $G_{l,rr}$ are those the iteration computed. The null blocks are exactly \eqref{eq:c-blocks} and \eqref{eq:b-blocks}, going backward from layer $L$ with $T_{rr}=G_{l+1,rr}+\lambda_rI$, $T_{rn}=G_{l+1,rn}$, $T_{nn}=G_{l+1,nn}+\lambda_rI_n$.
 \end{itemize}
 They are what $\partial\Sact/\partial\Phi=0$ defines in the null directions; no kernel depends on them. The point returned by the solver is $(\Phi,G(\Phi))$ with $G(\Phi)=$ \code{Point.Phi_hat_new}, lifted. (The lifted \emph{iterate} \code{Point.Phi_hat} has zero null blocks and is
-not the saddle tilt.) Orthogonal embedding preserves Frobenius norms, so every residual and norm below is the same on the range block as on the full space.
+not the saddle tilt.) Orthogonal embedding preserves Frobenius norms, so the kernel norms and the residuals $\varrho_l$ below (which involve kernels only, with the range blocks of the tilts) are the same on the range block as on the full space; the tilts' full norms are not (their null blocks are large).
 
 \section{The damped Picard iteration}
 \label{sec:iteration}
@@ -234,7 +236,7 @@ Hence (b) and (c) hold at $(\Phi,G(\Phi))$ exactly, and $\partial\Sact/\partial\
 \end{equation}
 Since $\partial\Sact/\partial\hat\Phi_l=\frac12(\Phi_l^a-\Phi_l)$ at $(\Phi,G(\Phi))$, $\varrho_l$ is the relative gradient with respect to $\hat\Phi_l$. And $\varrho=0$ iff $\hat\Phi=G(\Phi(\hat\Phi))$ ((a) is injective in $T_{rr}$ for $\Sigma_r\succ0$), i.e.\ iff $(\Phi,G(\Phi))$ is a saddle point.
 \code{evaluate} bundles the iterate, $\Phi(\hat\Phi)$, $G$, $\varrho_l$ and the margin ($\min$ of $\lmin(I+STS)$ over the layers with $\varrho_l=\infty$, else $+\infty$) as a \code{Point}. Note that $\varrho$ is a function of the point, not of the step: it does not shrink with the damping.
-(A residual on the fixed-point map itself, $\Frob{G-\hat\Phi}/\Frob{\hat\Phi}$, was rejected: at the preset prior scales ($s=g^2/\lambda_w$ in the thousands) the deep sweep map has an eigenvalue near $1$ along which $\Phi$ moves while $\hat\Phi$ changes by $10^{-8}$ of its norm.)
+(The residual is taken on the kernels rather than on the fixed-point map, $\Frob{G-\hat\Phi}/\Frob{\hat\Phi}$, because at the preset prior scales ($s=g^2/\lambda_w$ in the thousands) the deep sweep map has an eigenvalue near $1$ along which $\Phi$ moves while $\hat\Phi$ changes by only $10^{-8}$ of its norm.)
 
 \subsection{One sweep}
 \paragraph{Initialisation} (\code{_start}). $\hat\Phi=0$, the prior. \code{evaluate} at $0$; if \eqref{eq:normalisable} fails there ($I+\lambda_r\Sigma_l\not\succ0$, possible only for $\lambda_r<0$), \code{LinearIterationError}. No residual of this point enters any window.
@@ -257,8 +259,8 @@ rise-test against the last sweep rejects every damping down to the floor althoug
 only while the window already holds one ($b=\infty$): after finite residuals alone it is a step back; and (v) for ten sweeps after an infinite residual was accepted, $b=\infty$, so every finite residual is accepted.
 
 \paragraph{Halving} If the candidate is not normalisable or not acceptable, $\eta\leftarrow\eta/2$ and the candidate is recomputed from the \emph{same} point, while $\eta\ge\eta_{\min}$; if $\eta<\eta_{\min}$ the sweep raises \code{LinearIterationError} (``the damping fell below \code{linear_eta_min}'', with the reason for the last rejection).
-$\eta$ is carried into the next sweep and never grows back (growth to $2\eta$ made several problems, also at $L=1$, oscillate).
-The kernel change $\Frob{\Delta\Phi_l}/(\eta\Frob{\Phi_l})$ of each accepted sweep is recorded (\code{Sweep.step}, history \code{exact_step}), with $\eta$ and the number of halvings.
+$\eta$ is carried into the next sweep and never grows back: regrowth to $2\eta$ makes several problems, also at $L=1$, oscillate.
+The kernel change $\Frob{\Delta\Phi_l}/(\eta\Frob{\Phi_l})$ of each accepted sweep (the norm in the denominator is that of the \emph{old} kernel $\Phi_l$ of the point it started from) is recorded (\code{Sweep.step}, history \code{exact_step}), with $\eta$ and the number of halvings.
 
 \subsection{The outer loop}
 \code{_iterate} for sweeps $k=0,1,\dots,\texttt{max\_sweeps}-1$:
@@ -303,7 +305,7 @@ At $L\ge2$ with a rate tilt, $\rho$ can be $0.9$ to $0.999$ and the error ten to
   \hat\varepsilon=\frac{\varrho^{(n)}}{1-\hat\rho},
   \label{eq:est}
 \end{equation}
-the mean ratio of successive residuals. It is \texttt{NaN} for $n<3$ and $+\infty$ unless the residuals are all finite, positive and $\varrho^{(n)}<\varrho^{(1)}$. It assumes one real slow mode and a steady damping; it is unreliable while $\eta$ is being halved, when the residuals oscillate (complex eigenvalues of the sweep map), and at round-off where the ratios are noise.
+the geometric mean of the ratios of successive residuals. It is \texttt{NaN} for $n<3$ and $+\infty$ unless the residuals are all finite, positive and $\varrho^{(n)}<\varrho^{(1)}$. It assumes one real slow mode and a steady damping; it is unreliable while $\eta$ is being halved, when the residuals oscillate (complex eigenvalues of the sweep map), and at round-off where the ratios are noise.
 It is stored per sweep as \code{Sweep.error_estimate}, history key \code{exact_error_estimate}. On a slow problem (Section~\ref{sec:checks}: $L=3$, $s_0=50$, $\lambda_r=0.2$, \texttt{tol}$=10^{-8}$) the sweeps stopped at $\varrho=9.7\times10^{-9}$ with $\hat\rho=0.912$, the estimate was $1.10\times10^{-7}$ and the actual error (against a $10^{-14}$ solve) was $1.10\times10^{-7}$: eleven times \texttt{tol}.
 
 \section{The learned part}
@@ -313,13 +315,21 @@ The question a trained-network comparison asks is how far the \emph{data} moved 
 \paragraph{The $Y=0$ reference saddle} (\code{reference_saddle}). $\Phi^{(0)}$ is the same iteration at $Y=0$ in the same reduced basis, run first. It is not the starting point $\Phi(\hat\Phi=0)$: at $Y=0$, (c) gives $\hat\Phi_L=0$ and (b) gives $\hat\Phi_{L-1}=s\lambda_r(I+\lambda_r\Sigma_L)^{-1}\ne0$, so a rate tilt reaches the inner layers through (b) (for $\lambda_r=0$ the $Y=0$ saddle is the prior, $\Phi_l=s_0s^{l-1}\Phi_0$, reached in one sweep; for $L=1$ it is the kernel at $\hat\Phi=0$).
 If that solve does not converge, \code{ReferenceSolveFailedWarning} (with the reason) is issued, $\ell$ is \texttt{NaN}, \code{prior_converged} is \texttt{False}, and the data solve goes on.
 
-\paragraph{The round-off floor.} $\ell$ is resolved only above $\texttt{learned\_floor}=\texttt{LEARNED\_FLOOR\_EPS}\cdot\epsilon$, $\texttt{LEARNED\_FLOOR\_EPS}=100$, $\epsilon=2.2\times10^{-16}$, i.e.\ $2.2\times10^{-14}$ (\code{learned_floor}). This is round-off, not \texttt{linear\_tol}: measured against 50-digit per-mode oracles the absolute round-off of the learned part was at most $6.5\times10^{-15}$ ($\approx30\epsilon$) up to $L=5$.
+\paragraph{The round-off floor.} $\ell$ is resolved only above $\texttt{learned\_floor}=\texttt{LEARNED\_FLOOR\_EPS}\cdot\epsilon$, $\texttt{LEARNED\_FLOOR\_EPS}=100$, $\epsilon=2.2\times10^{-16}$, i.e.\ $2.2\times10^{-14}$ (\code{learned_floor}). This is round-off, not \texttt{linear\_tol}: measured against 50-digit per-mode oracles the absolute round-off of the learned part was at most $6.5\times10^{-15}$ ($\approx30\epsilon$) up to $L=5$. The floor is the round-off of $\ell$ alone; it does not include the $O(\texttt{tol})$ error that remains when the two solves do not stop together (next paragraph).
 Below the floor the solve is the saddle point without data to working precision, and \code{solve_linear} issues \code{PriorToWorkingPrecisionWarning} (\code{_warn_if_unresolved}); the flag is \code{Sweep.learned_resolved}, history \code{exact_learned_resolved}, per layer.
 
-\paragraph{Why it is accurate when the kernels are not.} Write $\Phi=\Phi^\star+e$ and $\Phi^{(0)}=\Phi^{(0)\star}+e^{(0)}$ for the two solves, $\star$ the exact saddle points. The error of $\Phi-\Phi^{(0)}$ is $e-e^{(0)}$. Both solves start from $\hat\Phi=0$, run the same map
-(they differ by the data term only, which moves the kernels by $O(\ell)$) and stop at the same residual \texttt{tol}; so both stop a distance $\varepsilon\approx\varrho/(1-\rho)$ short of their saddle points along the same slowest direction of the sweep map, and $e-e^{(0)}\approx(\varepsilon-\varepsilon^{(0)})v+\varepsilon(v-v^{(0)})$ where $v-v^{(0)}=O(\ell)$:
-the leading terms of the two errors cancel. This is an argument, not a proof; it is checked numerically against per-mode oracles in \code{tests/test_linear_meanfield.py} and in Section~\ref{sec:checks}: with the data scaled to $10^{-3}$ the kernels were off by $1.1\times10^{-7}$ while the learned part was off by $1.4\times10^{-10}$ in absolute value
-($2\times10^{-6}$ relative to $\ell\sim10^{-4}$). What remains, once the solve error cancels, is round-off, which is the floor above.
+\paragraph{When it is more accurate than the kernels.} Write $\Phi=\Phi^\star+e$ and $\Phi^{(0)}=\Phi^{(0)\star}+e^{(0)}$ for the two solves, $\star$ the exact saddle points. The error of $\Phi-\Phi^{(0)}$ is $e-e^{(0)}$. Both solves start from $\hat\Phi=0$, run the same map
+(they differ by the data term only, which moves the kernels by $O(\ell)$) and each stops a distance $\varepsilon\approx\varrho/(1-\rho)$ short of its saddle point along the same slowest direction $v$ of the sweep map, $e\approx\varepsilon v$, $e^{(0)}\approx\varepsilon^{(0)}v^{(0)}$, with $v-v^{(0)}=O(\ell)$. Then
+\begin{equation}
+  e-e^{(0)}\approx(\varepsilon-\varepsilon^{(0)})\,v+\varepsilon^{(0)}(v-v^{(0)}),
+  \label{eq:cancel}
+\end{equation}
+so the error of the learned part is $O(|\varepsilon-\varepsilon^{(0)}|)+O(\varepsilon\ell)$ and the leading, $O(\texttt{tol})$, terms cancel \emph{only if the two solves stop at the same point of their convergence}, i.e.\ with $\varepsilon\approx\varepsilon^{(0)}$ (the same sweep, at the same residual). If they do not, the learned part keeps an $O(\texttt{tol})$ error. This is an argument, not a proof; both cases occur in Section~\ref{sec:checks} (slow problem, $L=3$, $s_0=50$, $\lambda_r=0.2$, $\texttt{tol}=10^{-8}$):
+\begin{itemize}[nosep]
+  \item data $\times10^{-3}$: both solves stop at sweep $182$ with residuals $9.14\times10^{-9}$ and $9.15\times10^{-9}$; the kernels are off by $1.1\times10^{-7}$ and the learned part ($\ell\sim10^{-4}$) by $1.4\times10^{-10}$ in absolute value ($2\times10^{-6}$ relative);
+  \item full data: they stop at sweeps $176$ and $182$, with residuals $9.66\times10^{-9}$ and $9.15\times10^{-9}$; the kernels are off by $1.1\times10^{-7}$ and the learned part ($\ell\approx0.05$--$0.17$) by $3.7\times10^{-8}$ in absolute value, an $O(\texttt{tol})$ error that did not cancel.
+\end{itemize}
+The accuracy of $\ell$ is therefore an \emph{absolute} one, $O(\texttt{tol})$ in general and $O(\varepsilon\ell)$ when the two solves stop together; its relative accuracy is poor when $\ell$ is small and they do not.
 
 \section{Per-mode equations: the test oracle}
 \label{sec:modes}
@@ -337,10 +347,10 @@ We do not claim the per-mode system has a unique solution for $L\ge2$; the itera
 \paragraph{$L=1$.} With $\sigma=s_0x_k$ and $y=y_k$, \eqref{eq:a-k}, \eqref{eq:c-k} give
 \begin{equation}
   \varphi=\frac{\sigma}{1+\big(\lambda_r-\frac{2cy}{(\alpha+\varphi)^2}\big)\sigma},\qquad
-  D(\varphi)\equiv1+\Big(\lambda_r-\frac{2cy}{(\alpha+\varphi)^2}\Big)\sigma>0 ,
+  \Delta(\varphi)\equiv1+\Big(\lambda_r-\frac{2cy}{(\alpha+\varphi)^2}\Big)\sigma>0 ,
   \label{eq:L1}
 \end{equation}
-and $\varphi D(\varphi)=\sigma$ is solved on the branch $D>0$ (normalisability), where $\varphi D(\varphi)$ is increasing, so the root is unique (bisection in the test). Modes with $\sigma=0$ have $\varphi=0$.
+and $\varphi \Delta(\varphi)=\sigma$ is solved on the branch $\Delta>0$ (normalisability), where $\varphi \Delta(\varphi)$ is increasing, so the root is unique (bisection in the test). Modes with $\sigma=0$ have $\varphi=0$.
 
 \subsection{Relation to the existing linear notes}
 \paragraph{\code{linear_solution_limits.tex}} (a spatially embedded hidden layer of $N$ units, lattice kernel $K=F\Lambda F^\dagger$, input noise $\sigma_{\rm n}^2$, rate penalty $r$, readout prior scale $k_1$). Its per-mode equation (\texttt{eq:per-mode}) is
@@ -376,7 +386,21 @@ $\lambda_r$ & rate tilt & \code{rate_tilt}\\
 $c$ & data-term prefactor, $\lambda_w/2$ & \code{learning_prefactor}\\
 $\beta,\lambda_w$ & inverse temperature; weight precision & \code{meanfield.network_constants} arguments \code{beta}, \code{weight_lambda}\\
 $\Phi_l$, $\Phi_{l,r}$ & kernel of layer $l$ (a); its range block & \code{Phi[l-1]}; \code{Point.Phi} (reduced) / lifted\\
-$\hat\Phi_l$ & tilt: the iterate & \code{Point.Phi_hat}\\
+$\hat\Phi_l$ & tilt, in two roles: the iterate of the sweep, and (at a converged point, as $G_l$) the saddle tilt & the iterate: \code{Point.Phi_hat} (lifted: zero null blocks); the saddle tilt: \code{Point.Phi_hat_new}\\
+$\hat\Phi^{+}$ & the damped candidate of \eqref{eq:picard} & \code{here.Phi_hat + eta * (here.Phi_hat_new - here.Phi_hat)} in \code{damped_sweep}\\
+$\Phi_l^{a}$ & kernel (a) at the implied tilt $G_l$ and the given prior & \code{Phi_a} in \code{saddle_residual}\\
+$Z_l$ & single-site normaliser \eqref{eq:Z} & not computed; $\ln Z_l$ enters only the action (\code{action} in the check script)\\
+$\xi$ & standard normal, $h=S\xi$ (proof of Lemma~\ref{lem:site}) & none\\
+$\kappa$ & readout precision per width, $\beta/(PD_{\rm out})$ & none (\code{alpha}$=\lambda_w/\kappa$)\\
+$N$ & width of the network (the action is per unit width) & none\\
+$D_{\rm in}$, $D_{\rm out}$ & input and output dimensions & \code{X.shape[1]}, \code{Y.shape[1]}\\
+$X$ & inputs, $\Phi_0=XX^\T/D_{\rm in}$ & argument of \code{meanfield.solve}\\
+$w$ & retained eigenvalues of $\Phi_0$ ($r$ of them) & \code{w} in \code{range_basis}; \code{diag(w)} is the reduced \code{Phi0}\\
+$\rho$ & contraction rate of the sweep map per sweep & none ($\hat\rho$ is \code{rho} in \code{error_estimate})\\
+$\varepsilon$, $e$, $v$ & distance to the saddle point (eq.~\eqref{eq:error}), the error $\Phi-\Phi^\star$, and the slowest direction of the sweep map ($e\approx\varepsilon v$) & none; $\hat\varepsilon$ is the return value of \code{error_estimate}\\
+$\epsilon$ & machine epsilon, float64 & \code{torch.finfo(F64).eps}\\
+$a_l,b_l$ & oracle variables $\varphi_l/\sigma_l$, $h_l\sigma_l$ & \code{a}, \code{b} ($=$ \code{v[:L]}, \code{v[L:]}) in \code{mode_saddle}\\
+$\Delta(\varphi)$ & $L=1$ normalisability function \eqref{eq:L1} & \code{D} in \code{scalar_mode}\\
 $G_l=G(\Phi)_l$ & tilt implied by the kernels, (c)+(b) & \code{Point.Phi_hat_new}; \code{tilts}\\
 $\Sigma_l$, $S_l$ & prior covariance and its square root & \code{prior_cov}; \code{_psd_sqrt}\\
 $T_l$ & $\hat\Phi_l+\lambda_rI$ & \code{Phi_hat[l] + rate_tilt * eye}\\
@@ -418,13 +442,14 @@ $\partial\Sact/\partial\Phi_l$ and $\partial\Sact/\partial\Phi_L$ from \eqref{eq
 $\partial\Sact/\partial\hat\Phi=0$, $\partial\Sact/\partial\Phi=0$ at the returned point, $L=1,2,3$ & autograd & $\le2.5\times10^{-14}$, $\le6\times10^{-16}$\\
 kernels vanish off the range; \code{lift_tilts}$=$ full-space (c),(b) & full-space \code{tilts} & $3\times10^{-16}$; $10^{-15}$\\
 block forms \eqref{eq:c-blocks}, \eqref{eq:b-blocks} & blocks of the full tilt & $\le4\times10^{-15}$\\
-the iteration of Section~\ref{sec:iteration} written from the text alone (numpy, direct inverses): sequence of $(\eta,\#\text{halvings})$ & \code{_iterate} & identical on 5 problems ($L=1,2,3$; up to 3 halvings; one infinite residual); residuals $3\times10^{-7}$--$3\times10^{-6}$ (round-off at \texttt{tol}$=10^{-9}$)\\
+the iteration of Section~\ref{sec:iteration} written from the text alone (numpy: \texttt{solve} and an \texttt{eigh} square root): sequence of $(\eta,\#\text{halvings})$ & \code{_iterate} & identical on 5 problems ($L=1,2,3$; up to 3 halvings; one infinite residual); residuals $3\times10^{-7}$--$3\times10^{-6}$ (round-off at \texttt{tol}$=10^{-9}$)\\
 the $2L$ per-mode equations \eqref{eq:a-k}--\eqref{eq:c-k} at the solver's point, $L=1,2,3$, with $\sigma=0$ modes & the solver & $\le1.4\times10^{-13}$\\
-$L=1$ per-mode root of \eqref{eq:L1} & Brent on the branch $D>0$ & $1.2\times10^{-13}$\\
+$L=1$ per-mode root of \eqref{eq:L1} & Brent on the branch $\Delta>0$ & $1.2\times10^{-13}$\\
 $L=1$ vs \code{linear_solution_limits.tex} \texttt{eq:linear-soln} (white kernel) & mapping of Section~\ref{sec:modes} & $1.1\times10^{-13}$\\
 $L=1$ vs \code{large_data_saddle_point.tex} \texttt{eq:saddle-Q} with $\gamma=0$ ($K=3$, $P=9$, $D=6$): $\Phi=ZQZ^\T$, $\hat\Phi_{\rm here}=-\hat\Phi_{\rm there}$ & fsolve on $Q$ & $9\times10^{-16}$, $9\times10^{-16}$\\
 error estimate \eqref{eq:est} vs actual error, $L=3$, $s_0=50$, $\lambda_r=0.2$ & a $10^{-14}$ solve & $1.10\times10^{-7}$ vs $1.10\times10^{-7}$ at $\varrho=9.7\times10^{-9}$\\
-learned part, same problem, data $\times10^{-3}$ & a $10^{-14}$ solve & $1.4\times10^{-10}$ abs.\ (kernels: $1.1\times10^{-7}$)\\
+learned part, same problem, data $\times10^{-3}$ (both solves stop at sweep 182) & a $10^{-14}$ solve & $1.4\times10^{-10}$ abs.\ (kernels: $1.1\times10^{-7}$)\\
+learned part, same problem, full data (solves stop at sweeps 176 and 182) & a $10^{-14}$ solve & $3.7\times10^{-8}$ abs.\ (kernels: $1.1\times10^{-7}$)\\
 \bottomrule
 \end{tabular}
 \end{center}
