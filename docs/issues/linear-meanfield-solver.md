@@ -1,0 +1,85 @@
+---
+type: infrastructure
+complexity: complex
+status: awaiting your confirmation
+---
+
+<!-- status: todo | in progress | in review | done | blocked |
+     awaiting your confirmation -->
+
+# Solve the linear mean field exactly; raise for every other activation
+
+PI request, 2026-11-20. `relu-tilt-rule` is deferred: the mean-field solver raises whenever
+`phi` is not `id`. For `phi = id` the single site is Gaussian, so no sampling is needed: the
+solver iterates the saddle-point equations to convergence. A switch keeps the sampling route
+for linear networks as a future cross-check (exact vs sampled single site, once trained
+networks are compared to the mean field), but that route raises deliberately for now; its
+correctness is out of scope.
+
+## The equations (from the action in `fct/meanfield.py`)
+
+S = -½ Σ_l Tr Φ_l Φ̂_l + c Tr[Yᵀ(αI + Φ_L)⁻¹Y] - Σ_l ln Z_l, layers l = 1..L,
+Σ_1 = prior_scale·Φ0, Σ_l = s Φ_{l-1} (s = prior_scale·g²), tilt T_l = Φ̂_l + λ_r I.
+With φ = id the site density is N(0, Σ_l) · exp(-½ hᵀT_l h), so ln Z_l = -½ ln det(I + T_l Σ_l) exactly, and:
+
+- (a) Φ_l = ⟨hhᵀ⟩_l = Σ_l (I + T_l Σ_l)⁻¹, evaluated as S(I + S T_l S)⁻¹S with S = Σ_l^{1/2},
+  which is finite when Σ_l is singular (P > D_in makes Φ0 singular). Normalisable iff
+  I + S T_l S ≻ 0.
+- (b) l < L: Φ̂_l = s · T_{l+1}(I + Σ_{l+1} T_{l+1})⁻¹. This is the existing "direct" form
+  s(Σ⁻¹ - Σ⁻¹⟨hhᵀ⟩Σ⁻¹) rewritten without Σ⁻¹ (Woodbury), so no Φ_l is inverted.
+- (c) Φ̂_L = -2c A Y Yᵀ A, A = (αI + Φ_L)⁻¹ (unchanged, `_last_stein_target`).
+
+## Iteration (proposed)
+- Start at Φ̂ = 0 (the prior; always normalisable).
+- One sweep: forward through (a) for l = 1..L, then back through (c), (b) to get Φ̂_new. Damped
+  update Φ̂ ← (1-η)Φ̂ + η Φ̂_new, η from `solver` settings (start 1).
+- Convergence: max_l ||Φ_l^new - Φ_l|| / ||Φ_l|| < tol (default 1e-10, float64).
+- If a sweep loses normalisability or the residual grows, revert and halve η. Below a floor,
+  raise `UnconvergedSolveError`, as the solver does now. A cap on sweeps raises the same way.
+- Returns the same `SolveResult` (Φ, Φ̂, history), with `samplers = []`, and a short history
+  (residual and η per sweep). `run_meanfield` and `load_meanfield` work on it and cache it, and
+  `exp run --stage solve` and `jobs/fct_solve.sh` run it unchanged.
+
+## Interface
+- `solve(...)` and `run_meanfield(...)` raise `NotImplementedError` (a named subclass,
+  for example `NonlinearMeanFieldDeferred`), naming `relu-tilt-rule`, whenever phi is not
+  `fct.activations.identity` / `net.phi != "id"`. They raise before any work is done.
+- New field `meanfield.linear_single_site: Literal["exact", "sampled"] = "exact"`. "sampled"
+  raises `NotImplementedError("sampled linear single site: deliberately disabled until ...")`.
+  The field enters the result hash only at its non-default value, under the existing
+  conventions for hashed fields.
+- The exact result's hash covers the problem constants and the iteration's tolerances, and not
+  the sampler fields. No existing cache can be a linear exact solve, so none goes stale.
+- The sampling code stays in the module, unreachable from the public API. The existing tests of
+  the sampled solver call a private entry (for example `_solve_sampled`), the old body of
+  `solve`, so that the machinery keeps being tested and does not rot.
+- Out of scope: the scaled readout (`net.readout = "sqrt_D_over_N"`, the large_data presets) is
+  still refused by the solver. Comparing large_data networks with the mean field later needs
+  the readout gain in the action, which is a follow-up item.
+
+## Acceptance criteria (tests written first)
+- tanh, relu and sigmoid each raise the deferral error from `solve`, `run_meanfield` and the
+  CLI solve stage. `id` with "sampled" raises its own error.
+- L = 1 against an independent oracle: with an orthonormal teacher (XXᵀ ∝ YYᵀ, a shared
+  eigenbasis), (a)+(c) reduce per eigenmode to the scalar equation
+  φ = σ / (1 + (λ_r - 2c y/(α+φ)²)σ), with σ = prior_scale·x-eigenvalue. Solve it by scalar
+  root-finding on the physical branch. The matrix iteration must match it to 1e-8 relative,
+  including modes with σ = 0 (P > D_in).
+- Any L (test L = 1, 2, 3, with g ≠ 1 and λ_r > 0): at the returned point, autograd of the
+  closed-form Gaussian action S(Φ, Φ̂) gives ∂S/∂Φ and ∂S/∂Φ̂ ≈ 0 (relative 1e-8). This is
+  an oracle independent of how (a) and (b) are coded.
+- The prior limit: Y = 0 gives Φ_l = the prior kernels exactly (c = 0 also).
+- Normalisability: a strong data term that makes the undamped step non-normalisable is cured by
+  halving η and still converges. One with no normalisable fixed point raises
+  `UnconvergedSolveError` and does not return garbage.
+- Cache round trip through `run_meanfield` / `load_meanfield`, and the hash of a default
+  config is pinned.
+- The full suite passes. The sampled-solver tests are moved to the private entry and still pass.
+- Notebooks and docs that call the solve on tanh networks (modularity etc.) are listed in the
+  report. Their cells now raise by design, and they are not edited unless trivial.
+
+## Follow-ups
+- `linear-meanfield-note`: the latex note on this iteration.
+- `relu-tilt-rule`: deferred, still blocked.
+</content>
+</invoke>
