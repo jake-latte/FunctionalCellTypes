@@ -16,10 +16,11 @@ chain are autocorrelated, the chains independent); z = (run - theory) / SE. It a
   of the held-out error against beta for the preset's teacher (skipped with --no-limit, as
   for the single-setting step tests).
 
-Phi observables that duplicate another are compared once: diag_mean is phi_trace, and
-phi_top_eigs[0] is P lambda_max_over_P (`DUPLICATES`). The rest are still strongly correlated,
-being functions of the 3 x 3 overlap Q; `effective_count` says how many independent quantities
-they amount to.
+Phi observables that duplicate another are compared once (`DUPLICATES`): diag_mean is
+phi_trace, phi_top_eigs[0] is P lambda_max_over_P, and fro_over_P equals lambda_max_over_P to
+within about 1% because Phi is nearly rank one. The rest are still strongly correlated, being
+functions of the 3 x 3 overlap Q; `effective_count` says how many independent quantities they
+amount to.
 
 Run from the git root (the observables and Phi caches in ROOT are written by the notebook, and
 by this script on a miss, in SETTING/analysis/; the chain-mean predictions are cached in OUT):
@@ -64,8 +65,9 @@ PHI_STATS = (
 )
 PHI_VECTORS = ("phi_trace", "phi_top_eigs", "phi_proj")
 COMPARED = ("mse", "test_mse", *PHI_VECTORS, *PHI_STATS)
-# Observables equal to one compared already: phi_trace, and P lambda_max_over_P.
-DUPLICATES = ("diag_mean", "phi_top_eigs[0]")
+# Observables equal to one compared already (phi_trace, P lambda_max_over_P), or nearly so
+# (fro_over_P: Phi is close to rank one, so its Frobenius norm is about its top eigenvalue).
+DUPLICATES = ("diag_mean", "phi_top_eigs[0]", "fro_over_P")
 # The notebook's mixing arguments, so the summary reproduces its tables.
 MIX_SEED, MIX_PERMUTATIONS = 0, 999
 # Bump when chain_mean_predictions changes what it computes: its cache key holds it.
@@ -365,6 +367,8 @@ def analyse_setting(root: Path, setting, args, rng: np.random.Generator) -> dict
         "N": setting.N,
         "P": setting.P,
         "D": setting.D,
+        "beta": prob["beta"],
+        "lr": setting.cfg.train.lr,
         "c2": prob["c2"],
         "n_draws": args.n_draws,
         "is_ess": post.ess,
@@ -595,7 +599,7 @@ def test_rows(r: dict) -> str:
     z = (pm - b["posterior_mean_test_theory"]) / np.hypot(se, b["posterior_mean_test_theory_se"])
     return (
         f"| {r['N']} | {b['sample_test']:.4f} ± {b['sample_test_se']:.4f} | "
-        f"{b['sample_test_theory']:.4f} | {b['train_variance_term_theory']:.4f} | "
+        f"{b['sample_test_theory']:.4f} | {b['test_variance_term_theory']:.4f} | "
         f"{pm:.4f} ± {se:.4f} | {b['posterior_mean_test_theory']:.4f} ± "
         f"{b['posterior_mean_test_theory_se']:.1e} | {z:+.1f} | {b['mean_test']:.4f} | "
         f"{(pm - b['mean_test']) / se:+.1f} | {b['zero_test']:.4f} |"
@@ -645,7 +649,7 @@ def summary_tables(results: list[dict]) -> str:
     ]
     test = [
         (
-            "| N | one sample: run ± SE | theory | (gamma/beta) Tr A (train variance term) "
+            "| N | one sample: run ± SE | theory | of which the variance term (held-out latents) "
             "| posterior mean: run ± SE | theory ± IS SE | z | training-mean baseline "
             "| (post. mean - baseline) / SE | zero baseline |"
         ),
@@ -701,7 +705,6 @@ def draw_figures(results: list[dict], limit, curves, fig_dir: Path) -> None:
         "diag_std",
         "offdiag_mean",
         "offdiag_std",
-        "fro_over_P",
         "mse",
         "test_mse",
     ]

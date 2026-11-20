@@ -49,9 +49,9 @@ def test_comparison_flattens_vectors_drops_duplicates_and_scores_z():
     run, theory, prior = synthetic_inputs(np.random.default_rng(1))
     rows = cmp.comparison(run, theory, prior)
     names = [r["observable"] for r in rows]
-    assert "diag_mean" not in names and "phi_top_eigs[0]" not in names
+    assert not {"diag_mean", "phi_top_eigs[0]", "fro_over_P"} & set(names)
     assert {"phi_top_eigs[1]", "phi_proj[0]", "phi_trace", "lambda_max_over_P"} <= set(names)
-    assert len(names) == len(set(names)) == 13  # 2 errors and 11 Phi observables
+    assert len(names) == len(set(names)) == 12  # 2 errors and 10 Phi observables
     for r in rows:
         assert r["z"] == pytest.approx((r["run"] - r["theory"]) / r["run_se"])
         assert (r["prior"] is None) == ("mse" in r["observable"])
