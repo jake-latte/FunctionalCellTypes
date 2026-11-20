@@ -11,10 +11,12 @@ The oracles here never call the code under test to build their reference:
 
 import json
 import math
+import time
 from collections import deque
 
 import numpy as np
 import pytest
+import scipy.optimize
 import torch
 
 import fct.linear_meanfield as lin
@@ -318,6 +320,7 @@ def test_a_non_normalisable_undamped_step_is_cured_by_halving_and_converges():
     assert max(h["exact_resid"][-1]) < cfg.solver.linear_tol
 
 
+@pytest.mark.filterwarnings("ignore::fct.linear_meanfield.ReferenceSolveFailedWarning")
 def test_a_problem_without_a_normalisable_fixed_point_raises_and_writes_nothing(tmp_path):
     """λ_r = -2 with Σ = I: every tilt Φ̂ ≼ 0 (which (c) always gives at L = 1) leaves
     I + Σ^½ T Σ^½ ≼ (1 + λ_r) I = -I, so no normalisable fixed point exists."""
@@ -338,6 +341,7 @@ def test_reaching_the_damping_floor_raises():
         solve_id(X, Y, 1, cfg)
 
 
+@pytest.mark.filterwarnings("ignore::fct.linear_meanfield.ReferenceSolveFailedWarning")
 def test_reaching_the_sweep_cap_raises():
     X = torch.randn(6, 6, generator=seeded(50), **F64)
     Y = torch.randn(6, 2, generator=seeded(51), **F64)
@@ -513,51 +517,145 @@ def _flags(pattern):
 
 
 def test_the_guard_counts_infinite_residuals_in_its_window_not_in_a_row():
-    """Alternating infinite and finite residuals never make a run, but fill half the window;
-    the converging problems of the survey have at most 39 in any window of 100."""
+    """Alternating infinite and finite residuals never make a run, but fill half the window:
+    the guard raises at MAX_INF_IN_WINDOW of the last INF_WINDOW, wherever they are."""
     point = _point([0.1, float("inf")], -0.3)
     with pytest.raises(lin.LinearIterationError, match=r"layer\(s\) \[1\]"):
         lin._check_infinite_residuals(_flags([True, False] * 50), point, 99)
-    lin._check_infinite_residuals(_flags([True] * 39 + [False] * 61), point, 99)
+    lin._check_infinite_residuals(_flags([True] * 49 + [False] * 51), point, 99)
     with pytest.raises(lin.LinearIterationError, match="50 of the last 100"):
         lin._check_infinite_residuals(_flags([False] * 50 + [True] * 50), point, 99)
 
 
 def test_an_iteration_that_stays_at_infinite_residuals_raises_early():
     """P = D_in = 12, alpha = 1e-3, L = 2: the tilts the kernels imply stay non-normalisable;
-    the solve raises once half of its last 100 sweeps had them, instead of running to the cap."""
+    the solve raises once half of its last INF_WINDOW sweeps had them, instead of running to
+    the cap."""
     X = torch.randn(12, 12, generator=seeded(72), **F64)
     Y = 0.3 * torch.randn(12, 3, generator=seeded(82), **F64)
     seen = []
     with pytest.raises(UnconvergedSolveError, match="50 of the last"):
         solve_id(X, Y, 2, constants(alpha=1e-3), g=1.3, on_outer=seen.append)
-    assert len(seen) < 1000
+    assert len(seen) <= lin.INF_WINDOW
 
 
-# ----------------------------------------------------------------------------- the learned part
-def test_the_learned_part_is_measured_from_the_saddle_point_without_data():
-    """The reference is the converged Y = 0 solve, not the kernels at Phi_hat = 0: with a rate
-    tilt, (b) carries it back through the layers (Phi_hat_{L-1} = s lam / (1 + lam Sigma_L) at
-    Y = 0), so those differ from the Y = 0 saddle by the rate tilt alone."""
-    P, D_in = 6, 6
-    X = torch.randn(P, D_in, generator=seeded(91), **F64)
-    Y = 0.3 * torch.randn(P, 2, generator=seeded(92), **F64)
-    result = solve_id(X, Y, 2, constants())
+# ----------------------------------------------------------------------------- per-mode oracle
+def mode_saddle(sigma1, y, L, s, alpha, c, lam, steps=20):
+    """The saddle point of one eigenmode (sigma1 > 0) of a problem whose X X^T and Y Y^T share an
+    eigenbasis: phi_l and Phi_hat_l (h_l) solve (a), (b), (c) as 2L scalar equations, here in
+    the dimensionless a_l = phi_l / sigma_l, b_l = h_l sigma_l (sigma_{l+1} = s phi_l). Solved
+    by scipy root-finding with continuation from lam = 0, y = 0, where a = 1, b = 0 is exact:
+    lam up first, then y, each step from the last solution. Independent of the solver: no
+    matrices, no damping, no residual window."""
+
+    def unpack(v):
+        a, b = v[:L], v[L:]
+        sig, phi = [sigma1], []
+        for l in range(L):
+            phi.append(a[l] * sig[l])
+            if l + 1 < L:
+                sig.append(s * phi[l])
+        return np.array(sig), np.array(phi), b / np.array(sig)
+
+    def equations(v, lam_t, y_t):
+        a, b = v[:L], v[L:]
+        sig, phi, h = unpack(v)
+        out = [a[l] * (1 + b[l] + lam_t * sig[l]) - 1 for l in range(L)]  # (a)
+        for l in range(L - 1):  # (b), divided by its scale
+            T = h[l + 1] + lam_t
+            out.append((h[l] * (1 + sig[l + 1] * T) - s * T) / (s * max(abs(T), 1 / sig[l + 1])))
+        out.append(b[L - 1] + 2 * c * y_t * sig[L - 1] / (alpha + phi[L - 1]) ** 2)  # (c)
+        return np.array(out)
+
+    v = np.r_[np.ones(L), np.zeros(L)]
+    path = [(lam * t, 0.0) for t in np.linspace(0, 1, steps + 1)[1:]]
+    path += [(lam, y * t) for t in np.linspace(0, 1, steps + 1)[1:]]
+    for lam_t, y_t in path:
+        v = scipy.optimize.root(equations, v, args=(lam_t, y_t), method="hybr", tol=1e-15).x
+    assert np.abs(equations(v, lam, y)).max() < 1e-12
+    return unpack(v)[1]
+
+
+def oracle_kernels(U, x_eig, y_eig, L, s0, g, alpha, c, lam):
+    """Phi_l (L, P, P) of an orthonormal teacher (`orthonormal_teacher`), mode by mode; sigma = 0
+    modes have phi = 0 in every layer."""
+    phis = np.zeros((L, U.shape[0]))
+    for k, x in enumerate(x_eig):
+        phis[:, k] = mode_saddle(s0 * x, y_eig[k], L, s0 * g**2, alpha, c, lam)
+    return torch.stack([U @ torch.diag(torch.tensor(phis[l], **F64)) @ U.T for l in range(L)])
+
+
+def kernel_error(Phi, ref):
+    return (torch.linalg.matrix_norm(Phi - ref) / torch.linalg.matrix_norm(ref)).max().item()
+
+
+# A slow problem: at prior scale s0 = 50 with a rate tilt the sweep map of L = 3 contracts by
+# about 0.91 per sweep, so the kernels' error at a residual of 1e-10 is about ten times that.
+SLOW = {"prior_scale": 50.0, "alpha": 0.4, "learning_prefactor": 0.5, "rate_tilt": 0.2}
+
+
+@pytest.mark.parametrize("L", [2, 3])
+def test_the_saddle_point_without_data_matches_the_per_mode_oracle(L):
+    """Y = 0 with a rate tilt: (b) carries the tilt back through the layers, so this is not the
+    start Phi_hat = 0, and the oracle solves it from its own equations."""
+    X, Y, U = orthonormal_teacher(10, 6, X_EIG, Y_EIG, seed=3)
     with pytest.warns(lin.PriorToWorkingPrecisionWarning):
-        prior = solve_id(X, torch.zeros(P, 1, **F64), 2, constants())
-    h = result.history
-    expected = torch.linalg.matrix_norm(result.Phi - prior.Phi) / torch.linalg.matrix_norm(
-        result.Phi
-    )
-    np.testing.assert_allclose(h["exact_learned"][-1], expected.numpy(), rtol=1e-6)
+        result = solve_id(X, 0 * Y, L, constants(), g=1.3)
+    ref = oracle_kernels(U, X_EIG, [0.0] * 10, L, 1.5, 1.3, 0.4, 0.5, 0.2)
+    assert kernel_error(result.Phi, ref) < 1e-8
+
+
+@pytest.mark.parametrize("L", [2, 3])
+def test_the_learned_part_matches_the_per_mode_oracle(L):
+    X, Y, U = orthonormal_teacher(10, 6, X_EIG, Y_EIG, seed=3)
+    h = solve_id(X, Y, L, constants(), g=1.3).history
+    ref = oracle_kernels(U, X_EIG, Y_EIG, L, 1.5, 1.3, 0.4, 0.5, 0.2)
+    ref0 = oracle_kernels(U, X_EIG, [0.0] * 10, L, 1.5, 1.3, 0.4, 0.5, 0.2)
+    learned = (torch.linalg.matrix_norm(ref - ref0) / torch.linalg.matrix_norm(ref)).numpy()
+    np.testing.assert_allclose(h["exact_learned"][-1], learned, rtol=1e-6)
     assert h["exact_prior_converged"][-1] is True
     assert h["exact_learned_resolved"][-1].all()
 
 
+def test_the_learned_part_is_accurate_far_below_the_kernels_error_by_cancellation():
+    """At slow contraction the kernels are off by about ten times the residual tolerance, but
+    the data solve and the Y = 0 solve share the slow direction and their errors cancel in the
+    learned part: here 1e-7 of the kernel, known to a relative 1e-6 although the kernels' own
+    error is 1e-9."""
+    X, Y, U = orthonormal_teacher(10, 6, X_EIG, Y_EIG, seed=3)
+    weak = 1e-6
+    result = solve_id(X, weak**0.5 * Y, 3, constants(**SLOW))
+    ref = oracle_kernels(U, X_EIG, [weak * y for y in Y_EIG], 3, 50.0, 1.0, 0.4, 0.5, 0.2)
+    ref0 = oracle_kernels(U, X_EIG, [0.0] * 10, 3, 50.0, 1.0, 0.4, 0.5, 0.2)
+    assert kernel_error(result.Phi, ref) > 10 * 1e-10  # far above linear_tol
+    learned = (torch.linalg.matrix_norm(ref - ref0) / torch.linalg.matrix_norm(ref)).numpy()
+    assert (learned < 1e-6).all()
+    np.testing.assert_allclose(result.history["exact_learned"][-1], learned, rtol=1e-6)
+
+
+def test_the_error_estimate_follows_the_kernels_error_at_slow_contraction():
+    """linear_tol bounds the residual, not the error: the kernels' error is about
+    residual / (1 - rho), and exact_error_estimate tracks it (here within a factor of 3)."""
+    X, Y, U = orthonormal_teacher(10, 6, X_EIG, Y_EIG, seed=3)
+    result = solve_id(X, Y, 3, constants(**SLOW))
+    ref = oracle_kernels(U, X_EIG, Y_EIG, 3, 50.0, 1.0, 0.4, 0.5, 0.2)
+    error, estimate = kernel_error(result.Phi, ref), result.history["exact_error_estimate"][-1]
+    assert error > 5e-10  # five times linear_tol
+    assert error / 3 < estimate < 3 * error
+
+
+def test_the_error_estimate_is_undefined_before_three_sweeps():
+    X = torch.randn(6, 6, generator=seeded(98), **F64)
+    with pytest.warns(lin.PriorToWorkingPrecisionWarning):
+        h = solve_id(X, torch.zeros(6, 1, **F64), 2, constants(rate_tilt=0.0)).history
+    assert len(h["outer_step"]) == 1 and np.isnan(h["exact_error_estimate"][0])
+
+
+# ----------------------------------------------------------------------------- the learned part
 @pytest.mark.parametrize("L", [2, 3])
 def test_without_targets_nothing_is_learned_also_under_a_rate_tilt(L):
     X = torch.randn(6, 6, generator=seeded(93), **F64)
-    with pytest.warns(lin.PriorToWorkingPrecisionWarning, match="working precision"):
+    with pytest.warns(lin.PriorToWorkingPrecisionWarning, match="round-off"):
         h = solve_id(X, torch.zeros(6, 1, **F64), L, constants(rate_tilt=0.2), g=1.3).history
     assert (h["exact_learned"][-1] == 0).all()
     assert not h["exact_learned_resolved"][-1].any()
@@ -566,20 +664,22 @@ def test_without_targets_nothing_is_learned_also_under_a_rate_tilt(L):
 def test_a_learned_part_below_the_floor_is_flagged_and_warned_about():
     """Data far too weak to move the kernels at float64: the answer is the prior."""
     X = torch.randn(6, 6, generator=seeded(94), **F64)
-    Y = 1e-9 * torch.randn(6, 1, generator=seeded(95), **F64)
-    with pytest.warns(lin.PriorToWorkingPrecisionWarning, match="working precision"):
+    Y = 1e-12 * torch.randn(6, 1, generator=seeded(95), **F64)
+    with pytest.warns(lin.PriorToWorkingPrecisionWarning, match="round-off"):
         h = solve_id(X, Y, 2, constants()).history
-    assert (h["exact_learned"][-1] < lin.learned_floor(1e-10)).all()
+    assert (h["exact_learned"][-1] < lin.learned_floor()).all()
     assert not h["exact_learned_resolved"][-1].any()
 
 
-def test_the_floor_is_the_tolerance_or_the_round_off_whichever_is_larger():
-    eps = torch.finfo(torch.float64).eps
-    assert lin.learned_floor(1e-10) == 1e-10
-    assert lin.learned_floor(1e-20) == lin.LEARNED_FLOOR_EPS * eps
+def test_the_floor_is_round_off_alone():
+    """Not linear_tol: a learned part far below it is still correct (the cancellation above)."""
+    assert lin.learned_floor() == lin.LEARNED_FLOOR_EPS * torch.finfo(torch.float64).eps
+    assert lin.learned_floor() < 1e-12
 
 
-def test_a_learned_part_without_a_reference_is_recorded_as_undefined(monkeypatch):
+def test_a_failed_reference_solve_is_warned_about_and_leaves_the_learned_part_undefined(
+    monkeypatch,
+):
     """If the Y = 0 solve does not converge the learned part is undefined; the data solve
     still returns."""
     real = lin._iterate
@@ -592,7 +692,26 @@ def test_a_learned_part_without_a_reference_is_recorded_as_undefined(monkeypatch
     monkeypatch.setattr(lin, "_iterate", no_prior)
     X = torch.randn(6, 6, generator=seeded(96), **F64)
     Y = 0.3 * torch.randn(6, 2, generator=seeded(97), **F64)
-    h = solve_id(X, Y, 2, constants()).history
+    with pytest.warns(lin.ReferenceSolveFailedWarning, match="the test's Y = 0 solve fails"):
+        h = solve_id(X, Y, 2, constants()).history
     assert h["exact_prior_converged"][-1] is False
     assert np.isnan(h["exact_learned"][-1]).all()
     assert not h["exact_learned_resolved"][-1].any()
+
+
+def test_the_reference_solve_is_logged_and_not_timed_with_the_data_solve(monkeypatch):
+    X = torch.randn(6, 6, generator=seeded(96), **F64)
+    Y = 0.3 * torch.randn(6, 2, generator=seeded(97), **F64)
+    real = lin._iterate
+
+    def slow_reference(reduced, settings, on_sweep=None):
+        if torch.count_nonzero(reduced.Y) == 0:
+            time.sleep(0.5)
+        return real(reduced, settings, on_sweep)
+
+    monkeypatch.setattr(lin, "_iterate", slow_reference)
+    lines = []
+    result = solve(X, Y, 2, 1.0, 0.0, identity, 1.0, constants(), log=lines.append)
+    assert any(line.startswith("Y = 0 reference solve") for line in lines)
+    assert any("Y = 0 reference solve converged" in line for line in lines)
+    assert result.history["time"][0] < 0.4  # the reference's half second is not in it

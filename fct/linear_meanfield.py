@@ -37,15 +37,27 @@ residual: it is taken only while the window holds another (`_acceptable`), and M
 of them among the last INF_WINDOW accepted sweeps raise (`_check_infinite_residuals`). It
 converges when the residual is below linear_tol. η does not grow back after a halving.
 
-The learned part. The residual is relative to ||Φ||, so a converged solve resolves Φ to about
-linear_tol of its norm, not the part of it the data moved. That part is measured against the
-saddle point without data, Φ_prior: the same iteration at Y = 0 (`_prior_saddle`), which is not
-the starting point Φ(0): a rate tilt reaches the inner layers through (b) (at Y = 0,
-Φ̂_{L-1} = s λ_r (I + λ_r Σ_L)⁻¹ ≠ 0). `Sweep.learned` is ||Φ_l - Φ_prior,l|| / ||Φ_l||, and it is
-resolved only above `learned_floor` (linear_tol, or LEARNED_FLOOR_EPS · eps if that is larger);
-below it the answer is the prior to working precision, which `solve_linear` warns about
+Residual and error. linear_tol bounds the residual, not the kernels' error. Near the saddle
+point the iteration contracts by some ρ < 1 per sweep, and the error is about
+residual / (1 - ρ): at L ≥ 2 with a rate tilt ρ can be 0.9 to 0.999, and the error ten to a
+thousand times linear_tol. `Sweep.error_estimate` is residual / (1 - ρ̂), ρ̂ the mean ratio of
+successive residuals over the last RESID_WINDOW accepted sweeps (`error_estimate`); NaN before
+three sweeps, inf if the residuals did not fall. It assumes one real slow mode and a steady
+damping: it is unreliable while η is being halved, when the residuals oscillate (complex
+eigenvalues), and at round-off, where the ratios are noise.
+
+The learned part. `Sweep.learned` is ||Φ_l - Φ_prior,l|| / ||Φ_l||, the part of the kernels the
+data moved, against the saddle point without data Φ_prior: the same iteration at Y = 0
+(`reference_saddle`), which is not the starting point Φ(0), since a rate tilt reaches the inner
+layers through (b) (at Y = 0, Φ̂_{L-1} = s λ_r (I + λ_r Σ_L)⁻¹ ≠ 0). It is far more accurate
+than either solve's kernels: the data solve and the Y = 0 solve converge along the same slow
+direction and stop at about the same distance from their saddle points, so their errors cancel
+in the difference (tested against a per-mode oracle). What is left is round-off: it is resolved
+only above `learned_floor` = LEARNED_FLOOR_EPS · eps; below it the answer is the saddle point
+without data to working precision, which `solve_linear` warns about
 (PriorToWorkingPrecisionWarning). If the Y = 0 solve does not converge, the learned part is
-undefined (NaN, `Sweep.prior_converged` False) and the data solve goes on.
+undefined (NaN, `Sweep.prior_converged` False), `reference_saddle` warns
+(ReferenceSolveFailedWarning) and the data solve goes on.
 """
 
 import warnings
@@ -63,33 +75,38 @@ F64 = torch.float64
 # rejects every damping down to the floor although the iteration is converging.
 RESID_WINDOW = 10
 # A point whose tilts G(Φ) are not normalisable has an infinite residual. The path to the saddle
-# point can pass through such points (at most 39 in any 100 accepted sweeps on the converging
-# synthetic problems of the survey), but an iteration that stays there does not come back (all
-# 100 of every 100, then the floor or the cap). MAX_INF_IN_WINDOW of the last INF_WINDOW accepted
-# sweeps raise: counted in a window, not in a row, so alternating ones are caught too.
+# point can pass through a few such points, but an iteration that keeps returning to them does
+# not reach it: MAX_INF_IN_WINDOW of the last INF_WINDOW accepted sweeps raise, counted in the
+# window rather than in a row so that alternating ones are caught too
+# (`_check_infinite_residuals`; the measurements behind the numbers are in the issue file).
 INF_WINDOW = 100
 MAX_INF_IN_WINDOW = 50
 # Eigenvalues of Φ0 at or below RANK_RTOL · λ_max are its null space. The exact zeros of
 # XXᵀ/D_in (P > D_in) come out of eigh at about P · eps · λ_max (1e-14 at P = 100); a direction
 # of Φ0 below 1e-12 of the largest is below the round-off of every kernel built on it.
 RANK_RTOL = 1e-12
-# The learned part ||Φ - Φ_prior|| / ||Φ|| is resolved only above max(linear_tol, this times eps).
-# linear_tol: Φ and Φ_prior are each converged to that, relative to ||Φ||. The eps term, for a
-# linear_tol set below round-off: the kernels pass through an eigh square root and a Cholesky
-# solve per layer, and on the modularity settings at L = 5 the solver's learned parts (3e-16 to
-# 1e-15) were off from a 50-digit oracle's (1e-20) by more than 1e3 eps.
-LEARNED_FLOOR_EPS = 1e4
+# The learned part ||Φ - Φ_prior|| / ||Φ|| is resolved only above LEARNED_FLOOR_EPS · eps, its
+# round-off (not linear_tol: the two solves' iteration errors cancel in it). Measured against
+# 50-digit per-mode oracles, its absolute round-off error was at most 6.5e-15, about 30 eps, up
+# to L = 5 (learned parts of 3e-16 to 6.5e-15 where the oracle gives 1e-20 or less); 100 eps
+# (2.2e-14) leaves a factor of 3 above that.
+LEARNED_FLOOR_EPS = 100.0
 
 
 class PriorToWorkingPrecisionWarning(RuntimeWarning):
-    """The data moved the kernels by less than `learned_floor`: the solve is the saddle point
-    without data to working precision, and its learned part is round-off."""
+    """The data moved the kernels by less than `learned_floor`, the round-off of the learned
+    part: the solve is the saddle point without data to working precision."""
+
+
+class ReferenceSolveFailedWarning(RuntimeWarning):
+    """The Y = 0 solve did not converge, so the learned part is undefined (NaN)."""
 
 
 class LinearIterationError(RuntimeError):
     """The damped iteration did not reach the saddle point: the prior is not normalisable, the
-    damping fell below its floor, or the sweep cap was reached. `fct.meanfield` reports it as
-    an UnconvergedSolveError."""
+    damping fell below its floor, the sweep cap was reached, or the tilts kept failing to be
+    normalisable (`_check_infinite_residuals`). `fct.meanfield` reports it as an
+    UnconvergedSolveError."""
 
 
 class _NotNormalisable(ArithmeticError):
@@ -159,15 +176,17 @@ class Point:
 @dataclass(frozen=True)
 class Sweep:
     """An accepted sweep: the point it reached; the kernel change ||ΔΦ_l|| / (η ||Φ_l||) per
-    layer it made; the damping η it was taken with and how often η was halved before; and,
-    filled by `solve_linear`, the learned part ||Φ_l - Φ_prior,l|| / ||Φ_l|| against the saddle
-    point without data, whether it is above `learned_floor`, and whether that Y = 0 solve
-    converged (if not, the learned part is NaN and never resolved)."""
+    layer it made; the damping η it was taken with and how often η was halved before; the
+    estimate residual / (1 - ρ̂) of the kernels' error (`error_estimate`); and, filled by
+    `solve_linear`, the learned part ||Φ_l - Φ_prior,l|| / ||Φ_l|| against the saddle point
+    without data, whether it is above `learned_floor`, and whether that Y = 0 solve converged
+    (if not, the learned part is NaN and never resolved)."""
 
     point: Point
     step: np.ndarray  # (L,)
     eta: float
     n_halved: int
+    error_estimate: float = float("nan")
     learned: np.ndarray | None = None  # (L,)
     learned_resolved: np.ndarray | None = None  # (L,) bool
     prior_converged: bool | None = None
@@ -319,22 +338,38 @@ def saddle_residual(
     return np.array(resid), margin
 
 
-def learned_floor(tol: float) -> float:
-    """The smallest learned part a solve to linear_tol `tol` resolves (see LEARNED_FLOOR_EPS)."""
-    return max(tol, LEARNED_FLOOR_EPS * torch.finfo(F64).eps)
+def learned_floor() -> float:
+    """The smallest learned part that is not round-off (see LEARNED_FLOOR_EPS)."""
+    return LEARNED_FLOOR_EPS * torch.finfo(F64).eps
 
 
-def learned_part(prior: torch.Tensor | None, point: Point, floor: float) -> dict:
+def learned_part(prior: torch.Tensor | None, Phi: torch.Tensor) -> dict:
     """The learned part ||Φ_l - Φ_prior,l|| / ||Φ_l|| per layer against `prior`, the kernels of
     the saddle point without data (None if that solve did not converge: NaN, unresolved), and
-    whether it is above `floor`."""
+    whether it is above `learned_floor`."""
     if prior is None:
-        nan = np.full(point.Phi.shape[0], np.nan)
-        unresolved = np.zeros(point.Phi.shape[0], dtype=bool)
+        nan = np.full(Phi.shape[0], np.nan)
+        unresolved = np.zeros(Phi.shape[0], dtype=bool)
         return {"learned": nan, "learned_resolved": unresolved, "prior_converged": False}
-    norm = torch.linalg.matrix_norm(point.Phi)
-    learned = (torch.linalg.matrix_norm(point.Phi - prior) / norm).cpu().numpy()
-    return {"learned": learned, "learned_resolved": learned > floor, "prior_converged": True}
+    learned = (torch.linalg.matrix_norm(Phi - prior) / torch.linalg.matrix_norm(Phi)).cpu().numpy()
+    return {
+        "learned": learned,
+        "learned_resolved": learned > learned_floor(),
+        "prior_converged": True,
+    }
+
+
+def error_estimate(resids: Sequence[float]) -> float:
+    """residual / (1 - ρ̂) for the residuals of the last accepted sweeps (oldest first), ρ̂ their
+    mean ratio (r_n / r_1)^(1/(n-1)): NaN for fewer than three, inf unless they are finite,
+    positive and fell. See the module docstring for when it is unreliable."""
+    r = np.asarray(resids, dtype=float)
+    if len(r) < 3:
+        return float("nan")
+    if not (np.isfinite(r).all() and (r > 0).all() and r[-1] < r[0]):
+        return float("inf")
+    rho = (r[-1] / r[0]) ** (1.0 / (len(r) - 1))
+    return float(r[-1] / (1.0 - rho))
 
 
 def evaluate(prob: LinearProblem, Phi_hat: torch.Tensor) -> Point:
@@ -418,39 +453,31 @@ def _iterate(
     prob: LinearProblem,
     settings: IterationSettings,
     on_sweep: Callable[[int, Sweep], object] | None = None,
-) -> Point:
-    """The damped iteration from Φ̂ = 0 to the converged point (on whatever block `prob` is).
-    At least one sweep, also when the start is the answer (no data, no rate tilt), so the
-    history has the sweep that confirmed it; the first sweep has no accepted sweep before it
-    and is judged on normalisability alone."""
+) -> Sweep:
+    """The damped iteration from Φ̂ = 0; returns the last sweep, whose point is converged (on
+    whatever block `prob` is). At least one sweep, also when the start is the answer (no data,
+    no rate tilt), so the history has the sweep that confirmed it; the first sweep has no
+    accepted sweep before it and is judged on normalisability alone."""
     here = _start(prob)
     recent: deque[float] = deque(maxlen=RESID_WINDOW)
     infinite: deque[bool] = deque(maxlen=INF_WINDOW)
     eta = settings.eta
     for k in range(settings.max_sweeps):
         sweep = damped_sweep(prob, here, max(recent, default=float("inf")), eta, settings)
-        if on_sweep is not None:
-            on_sweep(k, sweep)
         here, eta = sweep.point, sweep.eta
         recent.append(float(here.resid.max()))
+        sweep = replace(sweep, error_estimate=error_estimate(recent))
+        if on_sweep is not None:
+            on_sweep(k, sweep)
         infinite.append(not np.isfinite(recent[-1]))
         _check_infinite_residuals(infinite, here, k)
         if converged(here, settings.tol):
-            return here
+            return sweep
     raise LinearIterationError(
         f"exact linear solve: not converged after linear_max_sweeps={settings.max_sweeps} "
         f"sweeps (residual {here.resid.max():.3g}, kernel change per unit damping "
         f"{sweep.step.max():.3g}, damping {eta:g}; linear_tol={settings.tol:g})"
     )
-
-
-def _prior_saddle(prob: LinearProblem, settings: IterationSettings) -> torch.Tensor | None:
-    """The kernels of the saddle point without data (the same iteration at Y = 0), or None if it
-    does not converge."""
-    try:
-        return _iterate(replace(prob, Y=torch.zeros_like(prob.Y)), settings).Phi
-    except LinearIterationError:
-        return None
 
 
 def lift(prob: LinearProblem, basis: Basis, sweep: Sweep) -> Sweep:
@@ -467,15 +494,49 @@ def lift(prob: LinearProblem, basis: Basis, sweep: Sweep) -> Sweep:
     return replace(sweep, point=point)
 
 
-def _warn_if_unresolved(sweep: Sweep, floor: float) -> None:
-    """PriorToWorkingPrecisionWarning if the converged sweep's learned part is at or below
-    `floor` in some layer (not if it is undefined: that is recorded, not warned about)."""
+@dataclass(frozen=True)
+class Reference:
+    """The saddle point without data: its kernels (P × P per layer, None if the Y = 0 solve did
+    not converge), its sweeps, and why it failed ("" if it did not)."""
+
+    Phi: torch.Tensor | None
+    n_sweeps: int
+    failure: str = ""
+
+
+def reference_saddle(
+    prob: LinearProblem, settings: IterationSettings, log: Callable[[str], object] | None = None
+) -> Reference:
+    """The same iteration at Y = 0, on the range block, lifted. ReferenceSolveFailedWarning
+    (with the reason) if it does not converge; `log` gets a line at its start and end."""
+    say = log if log is not None else (lambda _message: None)
+    say("Y = 0 reference solve (the saddle point without data, for the learned part)")
+    reduced, basis = reduce(replace(prob, Y=torch.zeros_like(prob.Y)))
+    n_sweeps = [0]
+    try:
+        last = _iterate(reduced, settings, lambda k, _sweep: n_sweeps.__setitem__(0, k + 1))
+    except LinearIterationError as err:
+        warnings.warn(
+            f"the Y = 0 reference solve did not converge ({err}); the learned part is undefined",
+            ReferenceSolveFailedWarning,
+            stacklevel=2,
+        )
+        say(f"Y = 0 reference solve failed: {err}")
+        return Reference(None, n_sweeps[0], str(err))
+    say(f"Y = 0 reference solve converged in {n_sweeps[0]} sweeps")
+    return Reference(lift_kernels(basis, last.point.Phi), n_sweeps[0])
+
+
+def _warn_if_unresolved(sweep: Sweep) -> None:
+    """PriorToWorkingPrecisionWarning if the converged sweep's learned part is at or below the
+    round-off floor in some layer (not if it is undefined: that is warned about by
+    `reference_saddle`)."""
     if sweep.prior_converged and not sweep.learned_resolved.all():
         warnings.warn(
             f"exact linear solve: the data moved the kernels by "
             f"{np.array2string(sweep.learned, precision=2)} (per layer, relative), at or below "
-            f"the resolvable {floor:.2g}: the solve is the saddle point without data to working "
-            "precision",
+            f"the round-off floor {learned_floor():.2g} of the learned part: the solve is the "
+            "saddle point without data to working precision",
             PriorToWorkingPrecisionWarning,
             stacklevel=3,
         )
@@ -485,24 +546,27 @@ def solve_linear(
     prob: LinearProblem,
     settings: IterationSettings,
     on_sweep: Callable[[int, Sweep], object] | None = None,
+    reference: Reference | None = None,
 ) -> Point:
     """Iterate from Φ̂ = 0 to the saddle point on the range block (`reduce`); returns the
     converged point lifted to P × P, whose saddle point is (point.Phi, point.Phi_hat_new).
-    `on_sweep(k, sweep)` is called with every accepted sweep k, lifted and with its learned part
-    against the saddle point without data (`_prior_saddle`, solved first). LinearIterationError
-    if Φ̂ = 0 is not normalisable, at the damping floor, after settings.max_sweeps sweeps, or
-    when the tilts stay non-normalisable (`_check_infinite_residuals`).
-    PriorToWorkingPrecisionWarning if the learned part is not resolved (`learned_floor`)."""
+    `on_sweep(k, sweep)` is called with every accepted sweep k, lifted, with its error estimate
+    and its learned part against `reference` (`reference_saddle`, solved here if not given).
+    LinearIterationError if Φ̂ = 0 is not normalisable, at the damping floor, after
+    settings.max_sweeps sweeps, or when the tilts keep failing to be normalisable
+    (`_check_infinite_residuals`). PriorToWorkingPrecisionWarning if the learned part is round-off
+    (`learned_floor`)."""
+    reference = reference_saddle(prob, settings) if reference is None else reference
     reduced, basis = reduce(prob)
-    prior = _prior_saddle(reduced, settings)
-    floor = learned_floor(settings.tol)
-    last: list[Sweep] = []
+
+    def full(sweep: Sweep) -> Sweep:
+        lifted = lift(prob, basis, sweep)
+        return replace(lifted, **learned_part(reference.Phi, lifted.point.Phi))
 
     def report(k: int, sweep: Sweep) -> None:
-        last[:] = [replace(sweep, **learned_part(prior, sweep.point, floor))]
         if on_sweep is not None:
-            on_sweep(k, lift(prob, basis, last[0]))
+            on_sweep(k, full(sweep))
 
-    _iterate(reduced, settings, report)
-    _warn_if_unresolved(last[0], floor)
-    return lift(prob, basis, last[0]).point
+    last = full(_iterate(reduced, settings, report))
+    _warn_if_unresolved(last)
+    return last.point

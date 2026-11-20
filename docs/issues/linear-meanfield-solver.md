@@ -81,6 +81,10 @@ With φ = id the site density is N(0, Σ_l) · exp(-½ hᵀT_l h), so ln Z_l = -
   report. Their cells now raise by design, and they are not edited unless trivial.
 
 ## Follow-ups
+- `linear-meanfield-convergence` (review round 3): a stopping rule on a step-based error estimate
+  (linear_tol bounds the residual, and at slow contraction the kernels' error is up to 300 times
+  it); and the Y = 0 reference solve, which doubles the runtime at λ_r > 0, depends only on
+  (Φ0, L, s0, g, λ_r), so it could be cached or reused across settings that share those.
 - `linear-meanfield-note`: the latex note on this iteration.
 - `relu-tilt-rule`: deferred, still blocked.
 

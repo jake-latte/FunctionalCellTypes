@@ -95,14 +95,17 @@ HISTORY_KEYS = (
 NET_KEYS = ("align_net", "dist_net")
 # The history of an exact linear solve, one entry per accepted sweep ("outer_step" is the
 # sweep): the saddle-point residual and the kernel change per unit damping, per layer; the
-# damping and how often it was halved before the sweep was accepted; the learned part
+# damping and how often it was halved before the sweep was accepted; an estimate of the
+# kernels' error, residual / (1 - rho) (linear_tol bounds the residual, not the error); the
+# learned part
 # ||Phi - Phi_prior|| / ||Phi|| per layer against the saddle point without data, whether it is
-# resolved (above `fct.linear_meanfield.learned_floor`) per layer, and whether that Y = 0 solve
+# above its round-off (`fct.linear_meanfield.learned_floor`) per layer, and whether that Y = 0 solve
 # converged (if not, the learned part is NaN); the train MSE of the theory (and of the net).
 # See `fct.linear_meanfield`.
 EXACT_HISTORY_KEYS = (
     "outer_step", "time", "exact_resid", "exact_step", "exact_eta", "exact_n_halved",
-    "exact_learned", "exact_learned_resolved", "exact_prior_converged", "train_mse_theory",
+    "exact_error_estimate", "exact_learned", "exact_learned_resolved", "exact_prior_converged",
+    "train_mse_theory",
     "train_mse_net", "align_net", "dist_net",
 )  # fmt: skip
 # Keys whose per-step entry is a per-layer numpy array (saved as a list, restored on load).
@@ -1438,7 +1441,8 @@ def solve(
     The single site is Gaussian, so the saddle-point equations are closed-form and are iterated
     by the damped Picard iteration of `fct.linear_meanfield` from the prior, with no sampling
     and no randomness; the settings are cfg.solver's linear_* fields. UnconvergedSolveError
-    when it cannot converge (damping floor, sweep cap, or a prior that is not normalisable).
+    when it cannot converge (damping floor, sweep cap, a prior that is not normalisable, or
+    tilts that keep failing to be normalisable: `fct.linear_meanfield._check_infinite_residuals`).
     The result is a SolveResult with no samplers and a history of EXACT_HISTORY_KEYS, one
     entry per sweep (NET_KEYS only when `net` is given, and train_mse_net None without one).
 
@@ -1518,6 +1522,7 @@ def _exact_record(
         "time": elapsed,
         "exact_resid": sweep.point.resid.copy(),
         "exact_step": sweep.step.copy(),
+        "exact_error_estimate": sweep.error_estimate,
         "exact_learned": sweep.learned.copy(),
         "exact_learned_resolved": sweep.learned_resolved.copy(),
         "exact_prior_converged": sweep.prior_converged,
@@ -1536,10 +1541,13 @@ def _solve_exact(
     prob: _Problem, net: MLP | None, log: Log, on_outer: OnOuter | None
 ) -> tuple[SolveResult, torch.Tensor | None]:
     """Run the exact linear iteration, recording the history; also returns the net's kernels
-    (None without a net) for the payload."""
+    (None without a net) for the payload. The Y = 0 reference solve runs first and is logged;
+    history["time"] counts from its end, so it times the data solve alone."""
     net_Phi, mse_net = _net_reference(prob, net)
     keys = [k for k in EXACT_HISTORY_KEYS if net is not None or k not in NET_KEYS]
     history: History = {k: [] for k in keys}
+    problem, settings = _linear_problem(prob), _iteration_settings(prob.solver)
+    reference = lin.reference_saddle(problem, settings, log)
     t_start = time.time()
 
     def on_sweep(k: int, sweep: lin.Sweep) -> None:
@@ -1557,7 +1565,7 @@ def _solve_exact(
             on_outer(OuterSnapshot(k, snapshot, p.Phi.clone(), p.Phi_hat_new.clone()))
 
     try:
-        last = lin.solve_linear(_linear_problem(prob), _iteration_settings(prob.solver), on_sweep)
+        last = lin.solve_linear(problem, settings, on_sweep, reference)
     except lin.LinearIterationError as err:
         raise UnconvergedSolveError(str(err)) from err
     log(f"exact linear solve converged in {len(history['outer_step'])} sweeps")

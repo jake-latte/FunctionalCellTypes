@@ -835,14 +835,21 @@ class SampledLinearSingleSiteDisabled(NotImplementedError)   # phi = id with mea
 def require_exact_linear(phi: Activation | str, cfg: MeanFieldConfig) -> None   # raises the two above; solve,
     # run_meanfield, `fct solve` (before the net is loaded) and exp.run_setting(stage="solve") (before anything is written) call it first
 EXACT_HISTORY_KEYS = ("outer_step", "time", "exact_resid", "exact_step", "exact_eta", "exact_n_halved",
-                      "exact_learned", "exact_learned_resolved", "exact_prior_converged",
+                      "exact_error_estimate", "exact_learned", "exact_learned_resolved",
+                      "exact_prior_converged",
                       "train_mse_theory", "train_mse_net", "align_net", "dist_net")   # NET_KEYS only with a net
+    # linear_tol is a threshold on the residual, not on the kernels' error: at slow contraction (L >= 2 with a rate
+    # tilt) the error is about residual / (1 - rho), ten to a thousand times linear_tol; exact_error_estimate is that,
+    # with rho from the ratio of the last 10 residuals (NaN before three sweeps, inf if they did not fall; unreliable
+    # while the damping is being halved, for oscillating residuals and at round-off).
     # exact_learned = ||Phi - Phi_prior|| / ||Phi|| per layer, Phi_prior the saddle point without data (the same
-    # iteration at Y = 0, solved first; not the kernels at Phi_hat = 0, which (b) moves under a rate tilt). It is
-    # resolved (exact_learned_resolved) only above linear_meanfield.learned_floor = max(linear_tol, 1e4 eps): Phi and
-    # Phi_prior are each converged to linear_tol relative to ||Phi||. Below it, solve_linear warns
-    # (PriorToWorkingPrecisionWarning): the answer is the prior to working precision. If the Y = 0 solve does not
-    # converge, exact_prior_converged is False and exact_learned NaN; the data solve still returns or raises as usual
+    # iteration at Y = 0, linear_meanfield.reference_saddle, solved first and logged, before history["time"] starts;
+    # not the kernels at Phi_hat = 0, which (b) moves under a rate tilt). It relies on the two solves' errors
+    # cancelling (they stop along the same slow direction; tested against a per-mode oracle), and is resolved
+    # (exact_learned_resolved) above its round-off, linear_meanfield.learned_floor = 100 eps. Below it solve_linear
+    # warns (PriorToWorkingPrecisionWarning): the answer is the prior to working precision. If the Y = 0 solve does
+    # not converge, ReferenceSolveFailedWarning (with the reason), exact_prior_converged False and exact_learned NaN;
+    # the data solve still returns or raises as usual
 def solve(X, Y, L, lambda_w, lambda_r, phi, g, cfg: MeanFieldConfig, net=None, log=print,
           checkpoint_dir: Path | None = None, config_hash: str = "",
           on_outer: Callable[[OuterSnapshot], Any] | None = None) -> SolveResult
@@ -854,7 +861,8 @@ def solve(X, Y, L, lambda_w, lambda_r, phi, g, cfg: MeanFieldConfig, net=None, l
     # an infinite one (the implied tilts not normalisable) is taken only while that window holds another; 50 of the last
     # 100 accepted sweeps with infinite residuals raise (`_check_infinite_residuals`, naming the layers). Result: Phi, Phi_hat = G(Phi) (the tilts (b)/(c) of the returned kernels), a history
     # of EXACT_HISTORY_KEYS (one entry per sweep), samplers = []. UnconvergedSolveError at the damping floor, the sweep
-    # cap, or a prior that is not normalisable. With checkpoint_dir: final.pt if present (logged "loaded finished
+    # cap, a prior that is not normalisable, or when the tilts keep failing to be normalisable
+    # (`_check_infinite_residuals`). With checkpoint_dir: final.pt if present (logged "loaded finished
     # solve from ... (n sweeps)"), else solve and write final.pt = {"single_site": "exact", "meanfield_config",
     # "Phi", "Phi_hat", "history", "net_Phi"}; no checkpoints. on_outer is called after every sweep.
 def _solve_sampled(...same signature...) -> SolveResult

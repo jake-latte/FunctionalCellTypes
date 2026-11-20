@@ -425,9 +425,12 @@ class SolverConfig(StrictModel):
     # and the largest residual of the last 10 accepted sweeps; it stops when the residual is
     # below linear_tol, and raises UnconvergedSolveError below linear_eta_min or after
     # linear_max_sweeps sweeps, or when 50 of its last 100 sweeps had non-normalisable tilts.
-    # linear_tol is relative to ||Phi||, so the part the data moved, ||Phi - Phi_prior|| / ||Phi||
-    # against the saddle point without data (solved by the same iteration at Y = 0), is
-    # resolved only above max(linear_tol, 1e4 eps); below it the solve warns that it is the
+    # linear_tol is a threshold on that residual, not on the kernels' error: at slow
+    # contraction (L >= 2 with a rate tilt) the error, about residual / (1 - rho), can be ten to
+    # a thousand times linear_tol (history: exact_error_estimate). The part the data moved,
+    # ||Phi - Phi_prior|| / ||Phi|| against the saddle point without data (the same iteration at
+    # Y = 0, solved first), is far more accurate, because the two solves' errors cancel in it;
+    # it is resolved above its round-off, 100 eps, below which the solve warns that it is the
     # prior to working precision (history: exact_learned, exact_learned_resolved,
     # exact_prior_converged). Only the exact solve reads these four, and only its hash holds them
     # (`EXACT_LINEAR_FIELDS`).
