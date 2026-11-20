@@ -20,6 +20,7 @@ from pathlib import Path
 import numpy as np
 
 OBSERVABLES = ("mse", "test_mse")  # train and held-out error of one sample
+MIN_Z = 3.0  # a coarse excess below this many SEs is too noisy for a halving ratio
 
 
 @dataclass(frozen=True)
@@ -72,9 +73,21 @@ def check_halving(coarse: Excess, fine: Excess) -> None:
         raise ValueError(f"step {fine.step:g} is not half of {coarse.step:g}")
 
 
+def is_significant(p: Excess) -> bool:
+    """|excess| at least MIN_Z standard errors from zero."""
+    return abs(p.value) >= MIN_Z * p.se
+
+
 def halving_ratio(coarse: Excess, fine: Excess) -> tuple[float, float]:
-    """excess(h/2) / excess(h) and its delta-method SE: 1/2 for an O(h) bias."""
+    """excess(h/2) / excess(h) and its delta-method SE: 1/2 for an O(h) bias. ValueError when
+    the coarse excess is not significant: the ratio of two noise values means nothing, and
+    the delta method fails near a zero denominator."""
     check_halving(coarse, fine)
+    if not is_significant(coarse):
+        raise ValueError(
+            f"the coarse excess {coarse.value:+.3g} ± {coarse.se:.2g} is not significant "
+            f"(|z| < {MIN_Z:g}): no halving ratio"
+        )
     ratio = fine.value / coarse.value
     return ratio, abs(ratio) * float(np.hypot(coarse.se / coarse.value, fine.se / fine.value))
 
@@ -125,21 +138,33 @@ def excess_table(points: list[Excess]) -> str:
     return "\n".join(lines)
 
 
+def pair_row(coarse: Excess, fine: Excess, target_bias: float | None) -> str:
+    """One row of `pair_table`. Where a number is undefined the cell says why (a coarse excess
+    that is not significant, a fine-run coefficient that is not positive) rather than failing
+    the whole table."""
+    if is_significant(coarse):
+        ratio, ratio_se = halving_ratio(coarse, fine)
+        ratio_cell = f"{ratio:.2f} ± {ratio_se:.2f}"
+    else:
+        ratio_cell = "n/a, coarse excess not significant"
+    value, se = richardson(coarse, fine)
+    row = (
+        f"| {coarse.N} | {coarse.beta:g} | {coarse.step:.4g}, {fine.step:.4g} | {ratio_cell} | "
+        f"{value:+.5f} ± {se:.5f} ({value / se:+.1f}) |"
+    )
+    if target_bias is None:
+        return row
+    coef = step_coefficient(fine)[0]
+    step = f"{step_for_bias(coef, target_bias):.4f}" if coef > 0 else "n/a, non-positive coefficient"
+    return row + f" {step} |"
+
+
 def pair_table(pairs: list[tuple[Excess, Excess]], target_bias: float | None) -> str:
     head = "| N | beta | steps | ratio h/2 : h ± SE | Richardson 2 m(h/2) - m(h) ± SE (z) |"
     if target_bias is not None:
         head += f" step for a bias of {target_bias:g} (from the h/2 run) |"
     lines = [head, "|" + "---|" * head.count(" | ") + "---|"]
-    for c, f in pairs:
-        ratio, ratio_se = halving_ratio(c, f)
-        value, se = richardson(c, f)
-        row = (
-            f"| {c.N} | {c.beta:g} | {c.step:.4g}, {f.step:.4g} | {ratio:.2f} ± {ratio_se:.2f} | "
-            f"{value:+.5f} ± {se:.5f} ({value / se:+.1f}) |"
-        )
-        if target_bias is not None:
-            row += f" {step_for_bias(step_coefficient(f)[0], target_bias):.4f} |"
-        lines.append(row)
+    lines += [pair_row(c, f, target_bias) for c, f in pairs]
     return "\n".join(lines)
 
 
