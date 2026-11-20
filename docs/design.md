@@ -835,11 +835,14 @@ class SampledLinearSingleSiteDisabled(NotImplementedError)   # phi = id with mea
 def require_exact_linear(phi: Activation | str, cfg: MeanFieldConfig) -> None   # raises the two above; solve,
     # run_meanfield, `fct solve` (before the net is loaded) and exp.run_setting(stage="solve") (before anything is written) call it first
 EXACT_HISTORY_KEYS = ("outer_step", "time", "exact_resid", "exact_step", "exact_eta", "exact_n_halved",
-                      "exact_learned", "exact_resid_learned",
+                      "exact_learned", "exact_learned_resolved", "exact_prior_converged",
                       "train_mse_theory", "train_mse_net", "align_net", "dist_net")   # NET_KEYS only with a net
-    # exact_learned = ||Phi - Phi_prior|| / ||Phi|| per layer (Phi_prior: the kernels at Phi_hat = 0, rate tilt only) and exact_resid_learned the
-    # residual relative to ||Phi - Phi_prior||: linear_tol is relative to ||Phi||, so a learned part at round-off level
-    # (e.g. 1e-13) is not resolved by a "converged" solve, which then returns the prior
+    # exact_learned = ||Phi - Phi_prior|| / ||Phi|| per layer, Phi_prior the saddle point without data (the same
+    # iteration at Y = 0, solved first; not the kernels at Phi_hat = 0, which (b) moves under a rate tilt). It is
+    # resolved (exact_learned_resolved) only above linear_meanfield.learned_floor = max(linear_tol, 1e4 eps): Phi and
+    # Phi_prior are each converged to linear_tol relative to ||Phi||. Below it, solve_linear warns
+    # (PriorToWorkingPrecisionWarning): the answer is the prior to working precision. If the Y = 0 solve does not
+    # converge, exact_prior_converged is False and exact_learned NaN; the data solve still returns or raises as usual
 def solve(X, Y, L, lambda_w, lambda_r, phi, g, cfg: MeanFieldConfig, net=None, log=print,
           checkpoint_dir: Path | None = None, config_hash: str = "",
           on_outer: Callable[[OuterSnapshot], Any] | None = None) -> SolveResult
@@ -847,7 +850,9 @@ def solve(X, Y, L, lambda_w, lambda_r, phi, g, cfg: MeanFieldConfig, net=None, l
     # constants (_make_problem). It iterates on the r x r range block of Phi0 (r = rank, eigenvalues above
     # linear_meanfield.RANK_RTOL = 1e-12 of the largest) and lifts the result; Phi_hat's null blocks come from the
     # closed-form block solution of (b), (c) (they affect no kernel). Line search: the saddle residual against the
-    # largest of the last 10 accepted sweeps; infinite residuals rank above finite ones by their margin. Result: Phi, Phi_hat = G(Phi) (the tilts (b)/(c) of the returned kernels), a history
+    # largest of the last 10 accepted sweeps (`_acceptable`): a finite residual must be at most max(that, linear_tol);
+    # an infinite one (the implied tilts not normalisable) is taken only while that window holds another; 50 of the last
+    # 100 accepted sweeps with infinite residuals raise (`_check_infinite_residuals`, naming the layers). Result: Phi, Phi_hat = G(Phi) (the tilts (b)/(c) of the returned kernels), a history
     # of EXACT_HISTORY_KEYS (one entry per sweep), samplers = []. UnconvergedSolveError at the damping floor, the sweep
     # cap, or a prior that is not normalisable. With checkpoint_dir: final.pt if present (logged "loaded finished
     # solve from ... (n sweeps)"), else solve and write final.pt = {"single_site": "exact", "meanfield_config",

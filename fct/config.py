@@ -424,10 +424,13 @@ class SolverConfig(StrictModel):
     # whenever a sweep's new tilts are not normalisable or its residual exceeds both linear_tol
     # and the largest residual of the last 10 accepted sweeps; it stops when the residual is
     # below linear_tol, and raises UnconvergedSolveError below linear_eta_min or after
-    # linear_max_sweeps sweeps. linear_tol is relative to ||Phi||: a learned part
-    # ||Phi - Phi_prior|| at round-off level is not resolved (the history's exact_learned and
-    # exact_resid_learned say how much is). Only the exact solve reads these four, and only its
-    # hash holds them (`EXACT_LINEAR_FIELDS`).
+    # linear_max_sweeps sweeps, or when 50 of its last 100 sweeps had non-normalisable tilts.
+    # linear_tol is relative to ||Phi||, so the part the data moved, ||Phi - Phi_prior|| / ||Phi||
+    # against the saddle point without data (solved by the same iteration at Y = 0), is
+    # resolved only above max(linear_tol, 1e4 eps); below it the solve warns that it is the
+    # prior to working precision (history: exact_learned, exact_learned_resolved,
+    # exact_prior_converged). Only the exact solve reads these four, and only its hash holds them
+    # (`EXACT_LINEAR_FIELDS`).
     linear_tol: PosFloat = 1e-10
     linear_eta: Annotated[float, Field(gt=0, le=1)] = 1.0
     linear_eta_min: PosFloat = 1e-6

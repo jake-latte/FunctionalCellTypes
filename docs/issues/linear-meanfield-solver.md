@@ -95,7 +95,8 @@ With φ = id the site density is N(0, Σ_l) · exp(-½ hᵀT_l h), so ln Z_l = -
 - Damping: start linear_eta, halve on loss of normalisability or when the residual exceeds the
   largest of the last 10 accepted sweeps (non-monotone; a strict comparison with the last sweep
   hit the floor on converging iterations whose residual falls like 1/k). η does not grow back
-  (regrowth to 2η made several problems oscillate, also at L = 1). Tilts are projected onto
+  (regrowth to 2η made several problems oscillate, also at L = 1). [Superseded in review round 1
+  by the range-block iteration: ] Tilts are projected onto
   range(Φ0) before (a): with P > D_in and small α, (c) is ~ −2cYYᵀ/α² in null(Φ0), whose
   round-off otherwise floors the residual near 1e-6.
 - Hash: `MeanFieldConfig.hash_payload(phi)`; the exact payload is the problem fields +

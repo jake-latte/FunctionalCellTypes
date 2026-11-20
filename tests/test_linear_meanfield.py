@@ -11,6 +11,7 @@ The oracles here never call the code under test to build their reference:
 
 import json
 import math
+from collections import deque
 
 import numpy as np
 import pytest
@@ -226,11 +227,26 @@ def gaussian_action(Phi, Phi_hat, Phi0, Y, s0, g, alpha, c, lam):
 
 
 def action_gradients(result, X, Y, s0, g, alpha, c, lam):
+    """dS/dPhi_l and dS/dPhi_hat_l at the returned point, in an eigenbasis V of Phi0 that this
+    test computes: the action is invariant under the rotation and the gradients' norms with it.
+    In that basis Phi0 and every Phi_l have exactly zero null blocks (Phi_l's are asserted to be
+    round-off, then zeroed), so the null blocks of the tilts, about -2c YY^T/alpha^2 for a small
+    alpha, multiply exact zeros instead of leaking their round-off into the oracle."""
     L = result.Phi.shape[0]
-    Phi = [result.Phi[l].clone().requires_grad_(True) for l in range(L)]
-    Phi_hat = [result.Phi_hat[l].clone().requires_grad_(True) for l in range(L)]
-    Phi0 = X @ X.T / X.shape[1]
-    S = gaussian_action(Phi, Phi_hat, Phi0, Y, s0, g, alpha, c, lam)
+    w, V = torch.linalg.eigh(X @ X.T / X.shape[1])
+    null = w <= 1e-12 * w.max()
+    w = torch.where(null, torch.zeros_like(w), w)
+    keep = (~null).to(torch.float64)
+    mask = keep[:, None] * keep[None, :]
+
+    def rotated_kernel(Phi_l):
+        R = V.T @ Phi_l @ V
+        assert (R * (1 - mask)).abs().max() <= 1e-12 * R.abs().max()
+        return R * mask
+
+    Phi = [rotated_kernel(result.Phi[l]).requires_grad_(True) for l in range(L)]
+    Phi_hat = [(V.T @ result.Phi_hat[l] @ V).requires_grad_(True) for l in range(L)]
+    S = gaussian_action(Phi, Phi_hat, torch.diag(w), V.T @ Y, s0, g, alpha, c, lam)
     grads = torch.autograd.grad(S, [*Phi, *Phi_hat])
     return grads[:L], grads[L:]
 
@@ -259,7 +275,8 @@ def test_without_targets_and_rate_tilt_the_kernels_are_the_prior_kernels(L):
     P, D_in, g, s0 = 7, 4, 1.2, 1.5
     X = torch.randn(P, D_in, generator=seeded(40), **F64)
     Y = torch.zeros(P, 2, **F64)
-    result = solve_id(X, Y, L, constants(rate_tilt=0.0), g=g)
+    with pytest.warns(lin.PriorToWorkingPrecisionWarning):  # nothing to learn
+        result = solve_id(X, Y, L, constants(rate_tilt=0.0), g=g)
     prior = s0 * X @ X.T / D_in
     for l in range(L):  # exact up to the round-off of Σ^½ (eigh) in (a)
         torch.testing.assert_close(result.Phi[l], prior, rtol=1e-12, atol=1e-14 * prior.abs().max())
@@ -271,7 +288,8 @@ def test_without_targets_a_rate_tilt_gives_the_tilted_gaussian_kernel():
     """Y = 0, L = 1: Φ = (Σ⁻¹ + λ_r I)⁻¹ = Σ(I + λ_r Σ)⁻¹, Φ̂ = 0."""
     P, D_in, s0, lam = 6, 6, 1.5, 0.2
     X = torch.randn(P, D_in, generator=seeded(41), **F64)
-    result = solve_id(X, torch.zeros(P, 1, **F64), 1, constants())
+    with pytest.warns(lin.PriorToWorkingPrecisionWarning):  # nothing to learn
+        result = solve_id(X, torch.zeros(P, 1, **F64), 1, constants())
     Sigma = s0 * X @ X.T / D_in
     expected = torch.linalg.inv(torch.linalg.inv(Sigma) + lam * torch.eye(P, **F64))
     torch.testing.assert_close(result.Phi[0], expected, rtol=1e-10, atol=0)
@@ -452,12 +470,10 @@ def test_a_deep_solve_with_many_more_points_than_inputs_and_a_small_alpha_is_sta
     result = solve_id(X, Y, L, constants(alpha=alpha), g=g)
     assert result.Phi_hat[-1].norm() > 1e5  # the huge null blocks are there
     d_Phi, d_Phi_hat = action_gradients(result, X, Y, s0, g, alpha, c, lam)
-    # The oracle works in the full space, so its own round-off is about eps ||Phi_hat_L|| ||Phi||
-    # times the size (3e-8 here, at ||Phi_hat_L|| = 1e6); the solve before the range basis did
-    # not converge on these problems at all (damping floor).
+    # The solve before the range basis did not converge on these problems (damping floor).
     for l in range(L):
-        assert d_Phi_hat[l].norm() / result.Phi[l].norm() < 1e-6, l
-        assert d_Phi[l].norm() / result.Phi_hat[l].norm() < 1e-6, l
+        assert d_Phi_hat[l].norm() / result.Phi[l].norm() < 1e-9, l
+        assert d_Phi[l].norm() / result.Phi_hat[l].norm() < 1e-9, l
 
 
 def test_the_rank_tolerance_keeps_eigenvalues_above_it_and_drops_those_at_or_below():
@@ -492,34 +508,91 @@ def test_an_infinite_residual_is_taken_only_while_the_window_holds_one():
     assert lin._acceptable(_point([5.0]), inf, tol)  # infinite to finite is progress
 
 
+def _flags(pattern):
+    return deque(pattern, maxlen=lin.INF_WINDOW)
+
+
+def test_the_guard_counts_infinite_residuals_in_its_window_not_in_a_row():
+    """Alternating infinite and finite residuals never make a run, but fill half the window;
+    the converging problems of the survey have at most 39 in any window of 100."""
+    point = _point([0.1, float("inf")], -0.3)
+    with pytest.raises(lin.LinearIterationError, match=r"layer\(s\) \[1\]"):
+        lin._check_infinite_residuals(_flags([True, False] * 50), point, 99)
+    lin._check_infinite_residuals(_flags([True] * 39 + [False] * 61), point, 99)
+    with pytest.raises(lin.LinearIterationError, match="50 of the last 100"):
+        lin._check_infinite_residuals(_flags([False] * 50 + [True] * 50), point, 99)
+
+
 def test_an_iteration_that_stays_at_infinite_residuals_raises_early():
     """P = D_in = 12, alpha = 1e-3, L = 2: the tilts the kernels imply stay non-normalisable;
-    the solve raises after MAX_INF_RUN such sweeps instead of running to the sweep cap."""
+    the solve raises once half of its last 100 sweeps had them, instead of running to the cap."""
     X = torch.randn(12, 12, generator=seeded(72), **F64)
     Y = 0.3 * torch.randn(12, 3, generator=seeded(82), **F64)
     seen = []
-    with pytest.raises(UnconvergedSolveError, match="not normalisable for 101 consecutive"):
+    with pytest.raises(UnconvergedSolveError, match="50 of the last"):
         solve_id(X, Y, 2, constants(alpha=1e-3), g=1.3, on_outer=seen.append)
     assert len(seen) < 1000
 
 
 # ----------------------------------------------------------------------------- the learned part
-def test_the_history_reports_the_learned_part_and_the_residual_relative_to_it():
+def test_the_learned_part_is_measured_from_the_saddle_point_without_data():
+    """The reference is the converged Y = 0 solve, not the kernels at Phi_hat = 0: with a rate
+    tilt, (b) carries it back through the layers (Phi_hat_{L-1} = s lam / (1 + lam Sigma_L) at
+    Y = 0), so those differ from the Y = 0 saddle by the rate tilt alone."""
     P, D_in = 6, 6
     X = torch.randn(P, D_in, generator=seeded(91), **F64)
     Y = 0.3 * torch.randn(P, 2, generator=seeded(92), **F64)
-    h = solve_id(X, Y, 2, constants()).history
-    # the reference: the kernels at Phi_hat = 0 (rate tilt 0.2, no data), g = 1
-    eye = torch.eye(P, **F64)
-    prior_1 = torch.linalg.inv(torch.linalg.inv(1.5 * X @ X.T / D_in) + 0.2 * eye)
-    prior_2 = torch.linalg.inv(torch.linalg.inv(1.5 * prior_1) + 0.2 * eye)
-    prior = torch.stack([prior_1, prior_2])
     result = solve_id(X, Y, 2, constants())
-    expected = torch.linalg.matrix_norm(result.Phi - prior) / torch.linalg.matrix_norm(result.Phi)
-    np.testing.assert_allclose(h["exact_learned"][-1], expected.numpy(), rtol=1e-8)
-    np.testing.assert_allclose(
-        h["exact_resid_learned"][-1], h["exact_resid"][-1] / h["exact_learned"][-1], rtol=1e-10
+    with pytest.warns(lin.PriorToWorkingPrecisionWarning):
+        prior = solve_id(X, torch.zeros(P, 1, **F64), 2, constants())
+    h = result.history
+    expected = torch.linalg.matrix_norm(result.Phi - prior.Phi) / torch.linalg.matrix_norm(
+        result.Phi
     )
-    # no data, no rate tilt: nothing is learned, and the relative residual is infinite
-    h0 = solve_id(X, torch.zeros(P, 1, **F64), 2, constants(rate_tilt=0.0)).history
-    assert (h0["exact_learned"][-1] < 1e-14).all()
+    np.testing.assert_allclose(h["exact_learned"][-1], expected.numpy(), rtol=1e-6)
+    assert h["exact_prior_converged"][-1] is True
+    assert h["exact_learned_resolved"][-1].all()
+
+
+@pytest.mark.parametrize("L", [2, 3])
+def test_without_targets_nothing_is_learned_also_under_a_rate_tilt(L):
+    X = torch.randn(6, 6, generator=seeded(93), **F64)
+    with pytest.warns(lin.PriorToWorkingPrecisionWarning, match="working precision"):
+        h = solve_id(X, torch.zeros(6, 1, **F64), L, constants(rate_tilt=0.2), g=1.3).history
+    assert (h["exact_learned"][-1] == 0).all()
+    assert not h["exact_learned_resolved"][-1].any()
+
+
+def test_a_learned_part_below_the_floor_is_flagged_and_warned_about():
+    """Data far too weak to move the kernels at float64: the answer is the prior."""
+    X = torch.randn(6, 6, generator=seeded(94), **F64)
+    Y = 1e-9 * torch.randn(6, 1, generator=seeded(95), **F64)
+    with pytest.warns(lin.PriorToWorkingPrecisionWarning, match="working precision"):
+        h = solve_id(X, Y, 2, constants()).history
+    assert (h["exact_learned"][-1] < lin.learned_floor(1e-10)).all()
+    assert not h["exact_learned_resolved"][-1].any()
+
+
+def test_the_floor_is_the_tolerance_or_the_round_off_whichever_is_larger():
+    eps = torch.finfo(torch.float64).eps
+    assert lin.learned_floor(1e-10) == 1e-10
+    assert lin.learned_floor(1e-20) == lin.LEARNED_FLOOR_EPS * eps
+
+
+def test_a_learned_part_without_a_reference_is_recorded_as_undefined(monkeypatch):
+    """If the Y = 0 solve does not converge the learned part is undefined; the data solve
+    still returns."""
+    real = lin._iterate
+
+    def no_prior(reduced, settings, on_sweep=None):
+        if torch.count_nonzero(reduced.Y) == 0:
+            raise lin.LinearIterationError("the test's Y = 0 solve fails")
+        return real(reduced, settings, on_sweep)
+
+    monkeypatch.setattr(lin, "_iterate", no_prior)
+    X = torch.randn(6, 6, generator=seeded(96), **F64)
+    Y = 0.3 * torch.randn(6, 2, generator=seeded(97), **F64)
+    h = solve_id(X, Y, 2, constants()).history
+    assert h["exact_prior_converged"][-1] is False
+    assert np.isnan(h["exact_learned"][-1]).all()
+    assert not h["exact_learned_resolved"][-1].any()
