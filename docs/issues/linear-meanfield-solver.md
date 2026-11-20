@@ -205,3 +205,41 @@ that the Y = 0 solve runs too; at 10000 in round 1 the residual was still 3e-6 �
 So 15 of 18 converge; the data-learned part is resolved in 9 (all L1, and L3 with λ_r 1e-3); 6
 return the prior to working precision (L ≥ 3, λ_r = 0: the data term is below round-off at
 prior scale (g²/λ_w)^L); 3 hit the cap with their Y = 0 reference.
+
+## Review round 3 (fixes, 2026-11-20)
+- (1) linear_tol is a threshold on the saddle residual, not on the kernels' error: at slow
+  contraction the error is about residual / (1 − ρ). New history key `exact_error_estimate`
+  (ρ̂ = mean ratio of the last 10 residuals; NaN before three sweeps, inf if they did not fall;
+  unreliable while η is halved, for oscillating residuals, at round-off). It tracks the error
+  within a factor 3 on a slow per-mode-oracle problem (ρ ≈ 0.91, error 11 × tol). The
+  learned-part floor is now round-off alone, `LEARNED_FLOOR_EPS = 100` eps (2.2e-14; the largest
+  round-off of the learned part seen against 50-digit oracles up to L = 5 was about 30 eps); the
+  learned part relies on the two solves' errors cancelling, which is tested (learned 1e-7 known
+  to 1e-6 relative while the kernels are off by 1e-9). Comments in the module, config.py and
+  design.md say so; the warning says "round-off floor".
+- (2) The Y = 0 reference solve (`reference_saddle`) warns with its reason when it fails
+  (`ReferenceSolveFailedWarning`), is logged at start and end, and runs before
+  `history["time"]` starts.
+- (3) Its cost and reuse are in Follow-ups.
+- (4) Per-mode oracle for any L (2L scalar equations per eigenmode, scipy root-finding with
+  continuation in λ_r and Y); the self-referential test is gone. Tested: the Y = 0 saddle
+  (L 2, 3, λ_r 0.2) to 1e-8, the learned part to 1e-6 relative, the cancellation, the estimate.
+- (5)–(8) Floor comment rewritten; `_check_infinite_residuals` in the docstrings and design.md;
+  the INF_WINDOW comment states the rule (measurements here: converging problems had at most
+  39 infinite residuals in any 100 sweeps, non-converging ones 100); `_iterate` returns its last
+  sweep; the guard test asserts at most INF_WINDOW sweeps.
+
+### Survey after round 3 (modularity grid, phi = id; L5 λ_r 1e-3 not re-run, capped in round 2)
+
+| setting | sweeps | residual | error estimate | learned (per layer) | resolved |
+|---|---|---|---|---|---|
+| L1 r0 (lt / oa / ww) | 1 | ≤ 9e-11 | — (1 sweep) | 2.1e-6 / 2.3e-6 / 1.6e-6 | yes |
+| L1 r1e-3 (lt / oa / ww) | 2 | ≤ 2e-11 | — (2 sweeps) | 1.5e-4 / 4.8e-6 / 4.5e-6 | yes |
+| L3 r0 (all three) | 1 | ≤ 4e-25 | — | 6e-14 – 3e-13 | yes (above 2.2e-14) |
+| L3 r1e-3 lt / oa / ww | 5623 / 4459 / 4767 | 1e-10 | 3.1e-8 / 2.6e-8 / 2.7e-8 | 4e-5 – 1.5e-4 / 6e-7 – 1.7e-6 / 6e-7 – 1.7e-6 | yes |
+| L5 r0 (all three) | 1 | ≤ 6e-33 | — | 0 – 6e-15 | no: warned, the prior to working precision |
+| L5 r1e-3 (all three) | cap (round 2) | — | — | undefined | no |
+
+Converged 15 of 18; learned part resolved in 12 (all L1, all L3), the prior to working precision
+in 3 (L5, λ_r = 0), undefined in 3 (L5, λ_r = 1e-3, cap). At L3 λ_r 1e-3 the kernels' error is
+about 3e-8, 300 times linear_tol, while their learned parts are accurate through cancellation.
