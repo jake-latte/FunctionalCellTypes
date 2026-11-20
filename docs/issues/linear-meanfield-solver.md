@@ -104,7 +104,7 @@ With φ = id the site density is N(0, Σ_l) · exp(-½ hᵀT_l h), so ln Z_l = -
 - Oracles: L = 1 per-mode bisection 6e-11 (Φ), 1e-12 (Φ̂), σ = 0 modes 1e-15 absolute; autograd
   stationarity ≤ 5e-11 (∂S/∂Φ̂) and ≤ 1e-16 (∂S/∂Φ) for L = 1, 2, 3 (g 1.3, λ_r 0.2, D_in < P too).
 
-## Limits found (for the PM / PI)
+## Limits found (superseded by the review-round-1 survey below)
 The damped Picard iteration from the prior is not globally convergent. Synthetic (P 8, L 1–3,
 Y scale 0.2–0.8): 19 of 20 converge (fails: scale 0.8, L 3, D_in 12). Modularity grid with
 phi = id (preset constants, λ_w 2e-4): 12 of 18 converge — every L = 1; L = 3 and 5 at λ_r = 0
@@ -113,3 +113,47 @@ Fail (damping floor): object_action L 3 / 5, and L 5 with λ_r = 1e-3. At a fixe
 Jacobian is benign (e.g. eigenvalues in (−4.6, 0.13)); the failure is global (the flow from the
 prior leaves the basin) or a slow direction. Candidate follow-ups: continuation in the data
 strength (scale YYᵀ from 0 to 1, each stage from the last), or Anderson acceleration / Newton.
+
+## Review round 1 (fixes, 2026-11-20)
+- (1) The iteration runs on the r × r range block of Φ0 (`linear_meanfield.reduce`; rank by
+  `RANK_RTOL = 1e-12` of λ_max, boundary tested). (b) was computed on the full space, where the
+  null blocks (−2cYYᵀ/α², times s per layer) leaked round-off into the range block. Φ is lifted
+  as V_r Φ_r V_rᵀ; Φ̂'s null blocks come from the closed-form block solution of (b), (c)
+  (`lift_tilts`; ∂S/∂Φ = 0 holds there, checked by the autograd oracle at P 12, rank 4, α 1e-3,
+  L 2, 3, to the oracle's own round-off ~3e-8 at ‖Φ̂_L‖ 1e6; the code before this round hit the
+  damping floor on those problems).
+- (2) Infinite residuals (G(Φ) not normalisable): taken only while the window holds one, and more
+  than `MAX_INF_RUN = 100` in a row raise. A stricter rule (inf only from inf, and only with a
+  better margin) refused four converging synthetic problems; runs of consecutive infinite
+  residuals on converging problems are ≤ 39 sweeps, on non-converging ones 594–3000.
+- (3) Config comment and module docstring describe the rule run (saddle residual against the
+  largest of the last 10 accepted sweeps, no η regrowth).
+- (4) History: `exact_learned` = ‖Φ − Φ_prior‖/‖Φ‖ (Φ_prior: kernels at Φ̂ = 0, the rate tilt
+  and no data) and `exact_resid_learned`. linear_tol does not resolve a learned part at
+  round-off level; tol is unchanged.
+- (5) Stale caches: a SAMPLED solve of a phi = id setting cached before this branch now reads
+  `stale` (its hash moved with the 41 pins); `exp run --stage solve` refuses it with a
+  StaleCacheError advising a fresh ROOT. Recorded here and in tests/test_exp_hashes.py.
+- (6) η never grows back (tried: regrowth to 2η made L = 1 problems oscillate); left for
+  `linear-meanfield-convergence`.
+- (7) `kernels` reuses `prior_cov`; long `_solve_sampled(...)` calls in tests formatted.
+
+### Survey after the round (tol 1e-10, cap 10000 sweeps)
+Modularity grid with phi = id (preset constants, λ_w 2e-4; "learned" = ‖Φ − Φ_prior‖/‖Φ‖ max over
+layers, "res/learned" = residual relative to it):
+
+| setting | result | sweeps | learned | res/learned |
+|---|---|---|---|---|
+| L1 r0 (lt / oa / ww) | converged | 1 | 2e-6 / 2e-6 / 2e-6 | 5e-6 / 4e-5 / 3e-5 |
+| L1 r1e-3 (lt / oa / ww) | converged | 2 | 2e-4 / 5e-6 / 5e-6 | 1e-7 / 3e-9 / 2e-9 |
+| L3 r0 (all three) | converged = the prior | 1 | 2e-13 – 3e-13 (round-off) | not resolved |
+| L3 r1e-3 (all three) | converged | 4459–5623 (11–18 s) | 4e2 – 6e2 | 2e-13 |
+| L5 r0 (all three) | converged = the prior | 1 | 3e-15 – 7e-15 (round-off) | not resolved |
+| L5 r1e-3 (all three) | sweep cap, still falling | 10000 | — | residual 3e-6 – 8e-6 |
+
+So 15 of 18 converge, but 6 of those (L ≥ 3, λ_r = 0) are the prior: the data term is below
+round-off at prior scale (g²/λ_w)^L, and nothing is learned to resolve. The earlier failures of
+object_action L3 / L5 (damping floor) were numerical (the null-block leak) and are gone.
+Synthetic (P 8, Y 0.2–0.8, L 1–3, D_in 5 / 12, α 0.4): 19 of 20 converge (Y 0.8, L 3, D_in 12
+raises after 100 sweeps at infinite residual). P 12, α 1e-3: D_in 4, L 2 / 3 converge; D_in 12,
+L 2 / 3 raise after 100 sweeps at infinite residual (no null space there: not a round-off case).

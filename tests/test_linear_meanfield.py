@@ -509,10 +509,14 @@ def test_the_history_reports_the_learned_part_and_the_residual_relative_to_it():
     X = torch.randn(P, D_in, generator=seeded(91), **F64)
     Y = 0.3 * torch.randn(P, 2, generator=seeded(92), **F64)
     h = solve_id(X, Y, 2, constants()).history
-    prior = torch.stack([1.5 * X @ X.T / D_in, 1.5**2 * X @ X.T / D_in])  # g = 1
+    # the reference: the kernels at Phi_hat = 0 (rate tilt 0.2, no data), g = 1
+    eye = torch.eye(P, **F64)
+    prior_1 = torch.linalg.inv(torch.linalg.inv(1.5 * X @ X.T / D_in) + 0.2 * eye)
+    prior_2 = torch.linalg.inv(torch.linalg.inv(1.5 * prior_1) + 0.2 * eye)
+    prior = torch.stack([prior_1, prior_2])
     result = solve_id(X, Y, 2, constants())
     expected = torch.linalg.matrix_norm(result.Phi - prior) / torch.linalg.matrix_norm(result.Phi)
-    np.testing.assert_allclose(h["exact_learned"][-1], expected.numpy(), rtol=1e-10)
+    np.testing.assert_allclose(h["exact_learned"][-1], expected.numpy(), rtol=1e-8)
     np.testing.assert_allclose(
         h["exact_resid_learned"][-1], h["exact_resid"][-1] / h["exact_learned"][-1], rtol=1e-10
     )

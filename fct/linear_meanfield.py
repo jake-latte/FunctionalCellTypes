@@ -38,14 +38,15 @@ MAX_INF_RUN of them in a row raise. It converges when the residual is below
 linear_tol. η does not grow back after a halving.
 
 The residual is relative to ||Φ||. When the data move the kernels by less than its round-off
-(the learned part ||Φ - Φ_prior|| / ||Φ|| about 1e-13, say), a converged solve is the prior and
+(the learned part ||Φ - Φ_prior|| / ||Φ|| about 1e-13, say, Φ_prior the kernels at Φ̂ = 0, the
+starting point, with the rate tilt but no data), a converged solve is that starting point and
 resolves nothing of the learned part: `Sweep.learned` and `Sweep.resid_learned` (the residual
 relative to the learned part) say how much of it the tolerance resolves.
 """
 
 from collections import deque
 from collections.abc import Callable, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 import numpy as np
 import torch
@@ -142,15 +143,16 @@ class Point:
 class Sweep:
     """An accepted sweep: the point it reached; the kernel change ||ΔΦ_l|| / (η ||Φ_l||) per
     layer it made; the damping η it was taken with and how often η was halved before; the
-    learned part ||Φ_l - Φ_l^prior|| / ||Φ_l|| (Φ^prior the kernels without any tilt) and the
-    residual relative to it, ||Φ_l^a - Φ_l|| / ||Φ_l - Φ_l^prior|| (inf for no learned part)."""
+    learned part ||Φ_l - Φ_l^prior|| / ||Φ_l|| (Φ^prior the kernels at Φ̂ = 0: the rate tilt,
+    no data) and the residual relative to it, ||Φ_l^a - Φ_l|| / ||Φ_l - Φ_l^prior|| (inf for
+    no learned part); `solve_linear` fills the last two."""
 
     point: Point
     step: np.ndarray  # (L,)
     eta: float
     n_halved: int
-    learned: np.ndarray  # (L,)
-    resid_learned: np.ndarray  # (L,)
+    learned: np.ndarray | None = None  # (L,)
+    resid_learned: np.ndarray | None = None  # (L,)
 
 
 def _sym(A: torch.Tensor) -> torch.Tensor:
@@ -249,11 +251,6 @@ def kernels(prob: LinearProblem, Phi_hat: torch.Tensor) -> torch.Tensor:
     return torch.stack(out)
 
 
-def prior_kernels(prob: LinearProblem) -> torch.Tensor:
-    """The kernels without any tilt (no data, no rate tilt): s0 s^l Φ0 for layer l."""
-    return torch.stack([prob.prior_scale * prob.s**l * prob.Phi0 for l in range(prob.L)])
-
-
 def last_tilt(prob: LinearProblem, Phi_last: torch.Tensor) -> torch.Tensor:
     """(c): -2c A Y Yᵀ A, A = (αI + Φ_L)⁻¹."""
     AY = torch.linalg.solve(prob.alpha * prob.eye + Phi_last, prob.Y)
@@ -304,14 +301,14 @@ def saddle_residual(
     return np.array(resid), margin
 
 
-def learned_part(prob: LinearProblem, point: Point) -> tuple[np.ndarray, np.ndarray]:
-    """||Φ_l - Φ_l^prior|| / ||Φ_l|| and the residual relative to ||Φ_l - Φ_l^prior||."""
-    prior = prior_kernels(prob)
+def learned_part(prior: torch.Tensor, point: Point) -> dict[str, np.ndarray]:
+    """learned = ||Φ_l - Φ_l^prior|| / ||Φ_l|| and resid_learned, the residual relative to
+    ||Φ_l - Φ_l^prior||, for the kernels `prior` at Φ̂ = 0."""
     norm = torch.linalg.matrix_norm(point.Phi).cpu().numpy()
     learned = torch.linalg.matrix_norm(point.Phi - prior).cpu().numpy()
     with np.errstate(divide="ignore", invalid="ignore"):
         resid_learned = np.where(learned > 0, point.resid * norm / learned, np.inf)
-    return learned / norm, resid_learned
+    return {"learned": learned / norm, "resid_learned": resid_learned}
 
 
 def evaluate(prob: LinearProblem, Phi_hat: torch.Tensor) -> Point:
@@ -348,7 +345,7 @@ def damped_sweep(
         else:
             if _acceptable(there, bound, settings.tol):
                 step = _relative_change(there.Phi, here.Phi) / eta
-                return Sweep(there, step, eta, n_halved, *learned_part(prob, there))
+                return Sweep(there, step, eta, n_halved)
             why = f"the residual rose to {there.resid.max():.3g}"
         eta, n_halved = eta / 2, n_halved + 1
     raise LinearIterationError(
@@ -389,6 +386,7 @@ def solve_linear(
     reduced, basis = reduce(prob)
     try:
         here = evaluate(reduced, torch.zeros_like(reduced.Phi0).expand(prob.L, -1, -1).clone())
+        prior = here.Phi
     except _NotNormalisable as err:
         raise LinearIterationError(
             f"exact linear solve: the prior (Phi_hat = 0) is not normalisable in layer "
@@ -402,6 +400,7 @@ def solve_linear(
     eta, inf_run = settings.eta, 0
     for k in range(settings.max_sweeps):
         sweep = damped_sweep(reduced, here, max(recent, default=float("inf")), eta, settings)
+        sweep = replace(sweep, **learned_part(prior, sweep.point))
         if on_sweep is not None:
             on_sweep(k, lift(prob, basis, sweep))
         here, eta = sweep.point, sweep.eta

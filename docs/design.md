@@ -837,7 +837,7 @@ def require_exact_linear(phi: Activation | str, cfg: MeanFieldConfig) -> None   
 EXACT_HISTORY_KEYS = ("outer_step", "time", "exact_resid", "exact_step", "exact_eta", "exact_n_halved",
                       "exact_learned", "exact_resid_learned",
                       "train_mse_theory", "train_mse_net", "align_net", "dist_net")   # NET_KEYS only with a net
-    # exact_learned = ||Phi - Phi_prior|| / ||Phi|| per layer (Phi_prior: no tilt at all) and exact_resid_learned the
+    # exact_learned = ||Phi - Phi_prior|| / ||Phi|| per layer (Phi_prior: the kernels at Phi_hat = 0, rate tilt only) and exact_resid_learned the
     # residual relative to ||Phi - Phi_prior||: linear_tol is relative to ||Phi||, so a learned part at round-off level
     # (e.g. 1e-13) is not resolved by a "converged" solve, which then returns the prior
 def solve(X, Y, L, lambda_w, lambda_r, phi, g, cfg: MeanFieldConfig, net=None, log=print,
