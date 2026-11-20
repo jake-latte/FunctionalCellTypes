@@ -59,6 +59,7 @@ from fct.config import (
     NonNegFloat,
     NonNegInt,
     Optimizer,
+    OrthonormalScale,
     Phi,
     PosFloat,
     PosInt,
@@ -68,6 +69,7 @@ from fct.config import (
     TrainConfig,
     load_config,
     reject_latent_range,
+    require_orthonormal_for_scale,
     resolve_device,
     resolve_dtype,
     save_config,
@@ -183,6 +185,8 @@ class LinearTeacherParams(StrictModel):
     latent_min: LatentBound  # a float, or one float per latent
     latent_max: LatentBound
     teacher: Teacher = "gaussian"
+    orthonormal_scale: OrthonormalScale = "unit"
+    center: bool = False
 
     @model_validator(mode="before")
     @classmethod
@@ -193,6 +197,11 @@ class LinearTeacherParams(StrictModel):
     @model_validator(mode="after")
     def _latent_interval_is_nonempty(self) -> Self:
         per_latent_bounds(self.latent_min, self.latent_max, self.n_latents)
+        return self
+
+    @model_validator(mode="after")
+    def _scale_needs_an_orthonormal_teacher(self) -> Self:
+        require_orthonormal_for_scale(self.teacher, self.orthonormal_scale)
         return self
 
 
@@ -486,6 +495,8 @@ def _task_fields(exp: ExpConfig, task: str) -> dict:
             "latent_min": params.latent_min,
             "latent_max": params.latent_max,
             "teacher": params.teacher,
+            "orthonormal_scale": params.orthonormal_scale,
+            "center": params.center,
         }
     return params.model_dump()
 
@@ -656,6 +667,10 @@ EXP_JSON_OMITTED_AT_DEFAULT: dict[str, Any] = {
     "init": NetConfig().init,
     "readout": NetConfig().readout,
     "linear_teacher.teacher": LinearTeacherParams.model_fields["teacher"].default,
+    "linear_teacher.orthonormal_scale": LinearTeacherParams.model_fields[
+        "orthonormal_scale"
+    ].default,
+    "linear_teacher.center": LinearTeacherParams.model_fields["center"].default,
     "spatial.parametrisation": SpatialConfig().parametrisation,
     "monitor_kind": TrainConfig().monitor_kind,
     # Set only by a large_data experiment, which derives them per setting.

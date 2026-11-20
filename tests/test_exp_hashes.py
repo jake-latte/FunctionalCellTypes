@@ -120,9 +120,10 @@ def _with_teacher(cfg: Config, teacher: str) -> Config:
 
 
 def _data_hash_without_teacher(cfg: Config) -> str:
-    """The data hash as computed before `teacher` existed: the canonical dump lacking the key."""
+    """The data hash as computed before `teacher` existed: the canonical dump lacking the key
+    (and the later fields `orthonormal_scale` and `center`, which are at their defaults)."""
     hashed = cfg.model_dump(include={"data", "dtype"})
-    del hashed["data"]["teacher"]
+    del hashed["data"]["teacher"], hashed["data"]["orthonormal_scale"], hashed["data"]["center"]
     return hashlib.sha256(json.dumps(hashed, sort_keys=True).encode()).hexdigest()[:12]
 
 

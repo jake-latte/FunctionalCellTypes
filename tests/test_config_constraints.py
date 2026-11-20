@@ -145,6 +145,7 @@ def test_train_section_hashes_hold_the_loss_version(sections):
     del payload["net"]["init"]  # the standard draw: the initial law is not hashed
     del payload["net"]["readout"]  # the 1/N readout: the readout scale is not hashed
     del payload["data"]["teacher"]  # Gaussian teacher maps: the map type is not hashed
+    del payload["data"]["orthonormal_scale"], payload["data"]["center"]  # defaults: not hashed
     del payload["train"]["monitor_kind"]  # the MIR monitor: the monitor kind is not hashed
     del payload["train"]["sample_start"], payload["train"]["sample_int"]  # no samples
     del payload["train"]["max_sample_bytes"]  # a guard: never hashed

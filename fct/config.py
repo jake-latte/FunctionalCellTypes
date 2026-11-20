@@ -70,6 +70,19 @@ def reject_latent_range(data: Any) -> None:
 
 
 Teacher = Literal["gaussian", "orthonormal"]
+# "unit": orthonormal maps (W^T W = I). "variance_matched": scaled by sqrt(D / K), so W^T W =
+# (D / K) I and each feature has the variance of a Gaussian map's (entries N(0, 1 / K)).
+OrthonormalScale = Literal["unit", "variance_matched"]
+
+
+def require_orthonormal_for_scale(teacher: Teacher, scale: OrthonormalScale) -> None:
+    """ValueError unless `scale` is "unit" or the teacher is orthonormal: the scale rescales
+    orthonormal maps and has no meaning for the Gaussian teacher, so it is refused, not ignored."""
+    if scale != "unit" and teacher != "orthonormal":
+        raise ValueError(
+            f'orthonormal_scale={scale!r} rescales orthonormal maps and needs teacher="orthonormal"; '
+            f"got teacher={teacher!r}"
+        )
 
 
 class DataConfig(StrictModel):
@@ -101,6 +114,10 @@ class DataConfig(StrictModel):
     latent_max: LatentBound = 1.0
     # W_X, W_Y: iid N(0, 1/k) entries, or the orthonormal-column Q factor of those draws.
     teacher: Teacher = "gaussian"
+    orthonormal_scale: OrthonormalScale = "unit"
+    # Subtract the training sample mean of the latents Z exactly, before x and y are formed;
+    # held-out points subtract the same (training) mean, so the map is a fixed affine transform.
+    center: bool = False
     # object_action
     grid_size: PosInt = 5
     max_objects: NonNegInt = 3
@@ -117,6 +134,11 @@ class DataConfig(StrictModel):
     @model_validator(mode="after")
     def _latent_interval_is_nonempty(self) -> Self:
         per_latent_bounds(self.latent_min, self.latent_max, self.n_latents)
+        return self
+
+    @model_validator(mode="after")
+    def _scale_needs_an_orthonormal_teacher(self) -> Self:
+        require_orthonormal_for_scale(self.teacher, self.orthonormal_scale)
         return self
 
     @model_validator(mode="after")
@@ -557,6 +579,8 @@ HASH_OMITTED_AT_DEFAULT: dict[str, Any] = {
     "net.init": NetConfig().init,
     "net.readout": NetConfig().readout,
     "data.teacher": DataConfig().teacher,
+    "data.orthonormal_scale": DataConfig().orthonormal_scale,
+    "data.center": DataConfig().center,
     "spatial.lambda_max": SpatialConfig().lambda_max,
     "spatial.parametrisation": SpatialConfig().parametrisation,
     "train.monitor_kind": TrainConfig().monitor_kind,
