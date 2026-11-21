@@ -113,6 +113,9 @@ TASK_AXIS = "data.task"
 # The ensemble size: `extend_experiment` grows the shared field B and refuses it as an axis.
 B_AXIS = "net.B"
 SPATIAL_PREFIX = "spatial."
+# One axis key may name several Config fields joined by this, `"net.N+train.lr"`: its values are
+# lists, one entry per field, applied together, so fields that must move together are one axis.
+AXIS_LINK = "+"
 # Length of the hash that stands for a dict-, list- or long-valued axis value in a directory name.
 LABEL_HASH_LENGTH = 6
 # A value whose text is longer than this is shown as a hash in a directory name.
@@ -410,7 +413,7 @@ class ExpConfig(StrictModel):
     @model_validator(mode="after")
     def _base_B_is_at_most_B(self) -> Self:
         if self.base_B is not None:
-            if B_AXIS in (self.axes or {}):
+            if axis_values(self.axes or {}, B_AXIS) is not None:
                 raise ValueError(
                     f"base_B is recorded only by extending B, which {B_AXIS} as an axis forbids"
                 )
@@ -460,15 +463,15 @@ def _validate_large_data_axes(exp: ExpConfig) -> None:
     `exp.axes` is set."""
     axes = exp.axes
     assert axes is not None
-    if exp.task != "linear_teacher" or TASK_AXIS in axes:
+    if exp.task != "linear_teacher" or axis_values(axes, TASK_AXIS) is not None:
         raise ValueError(
             f"large_data needs the linear_teacher task alone, but task is {exp.task!r}"
-            + (f" and {TASK_AXIS!r} is an axis" if TASK_AXIS in axes else "")
+            + (f" and {TASK_AXIS!r} is an axis" if axis_values(axes, TASK_AXIS) is not None else "")
         )
     for owned in ("data.P", "data.D_in"):
-        if owned in axes:
+        if axis_values(axes, owned) is not None:
             raise ValueError(f"axis {owned!r} is derived from net.N by large_data; do not vary it")
-    for N in axes.get("net.N", []):
+    for N in axis_values(axes, "net.N") or []:
         if isinstance(N, bool) or not isinstance(N, int):
             raise ValueError(f"axis 'net.N' must hold integers under large_data, got {N!r}")
 
@@ -476,7 +479,7 @@ def _validate_large_data_axes(exp: ExpConfig) -> None:
 def large_data_run_Ns(exp: ExpConfig) -> list[int]:
     """The N of every setting that runs: the net.N axis values, else the base N alone (the base
     N is not run when net.N is an axis)."""
-    return list((exp.axes or {}).get("net.N") or [exp.N])
+    return axis_values(exp.axes or {}, "net.N") or [exp.N]
 
 
 def trains_sgld(tree: Mapping[str, Any]) -> bool:
@@ -537,6 +540,20 @@ def data_config(exp: ExpConfig, task: str) -> DataConfig:
     # ignores for them. The returned config is fully validated.
     d_in, _ = task_dims(DataConfig.model_construct(**fields))
     return DataConfig(**{**fields, "D_in": d_in})
+
+
+def overridden_axis_fields(before: ExpConfig, after: ExpConfig) -> dict[str, str]:
+    """Config field -> axis key, for every field whose base value differs between `before` and
+    `after` and which `after`'s axes set. Such an override is dead: the axis wins in every
+    setting, so the experiment would silently ignore it."""
+    old = _base_config(before, before.task).model_dump()
+    new = _base_config(after, after.task).model_dump()
+    owners = {f: axis for axis in (after.axes or {}) for f in axis_fields(axis)}
+    return {
+        field: owners[field]
+        for field in owners
+        if field not in EXP_OWNED_AXES and _dump_at(old, field) != _dump_at(new, field)
+    }
 
 
 def with_axes(exp: ExpConfig, axes: dict[str, list], description: str | None = None) -> ExpConfig:
@@ -803,6 +820,39 @@ def axes_of(exp: ExpConfig) -> dict[str, list]:
     return MODULARITY_EXP_AXES if exp.axes is None else exp.axes
 
 
+def axis_fields(axis: str) -> list[str]:
+    """The Config field paths an axis key names: one, or several for a linked axis."""
+    return axis.split(AXIS_LINK)
+
+
+def axis_items(axes: Mapping[str, Any]) -> list[tuple[str, Any]]:
+    """A setting's axes (`Setting.axes`: axis key -> value) as (field, value) pairs, a linked
+    axis split into its fields, in axis order."""
+    items: list[tuple[str, Any]] = []
+    for axis, value in axes.items():
+        fields = axis_fields(axis)
+        if len(fields) == 1:
+            items.append((axis, value))
+        else:
+            _check_linked_value(axis, fields, value)
+            items.extend(zip(fields, value, strict=True))
+    return items
+
+
+def axis_values(axes: Mapping[str, list], field: str) -> list | None:
+    """The values `field` takes over the experiment's axes, whether it has its own axis or is one
+    field of a linked one; None if no axis varies it."""
+    for axis, values in axes.items():
+        fields = axis_fields(axis)
+        if field in fields:
+            if len(fields) == 1:
+                return list(values)
+            for value in values:
+                _check_linked_value(axis, fields, value)
+            return [value[fields.index(field)] for value in values]
+    return None
+
+
 def _is_section(node: Any) -> bool:
     return isinstance(node, dict)
 
@@ -820,6 +870,26 @@ def _set_leaf(tree: dict, axis: str, value: Any) -> None:
     if _is_section(node[last]):
         raise ValueError(f"axis {axis!r} is a config section; name one of its fields")
     node[last] = value
+
+
+def _check_linked_value(axis: str, fields: list[str], value: Any) -> None:
+    if not isinstance(value, list | tuple) or len(value) != len(fields):
+        raise ValueError(
+            f"axis {axis!r} links {len(fields)} fields, so each value is a list of "
+            f"{len(fields)} entries (one per field, in order), got {value!r}"
+        )
+
+
+def _set_axis(tree: dict, axis: str, value: Any) -> None:
+    """Write one axis value over the dumped config tree: the field's value, or for a linked axis
+    each entry of the list value into its own field."""
+    fields = axis_fields(axis)
+    if len(fields) == 1:
+        _set_leaf(tree, axis, value)
+        return
+    _check_linked_value(axis, fields, value)
+    for field, entry in zip(fields, value, strict=True):
+        _set_leaf(tree, field, entry)
 
 
 def _base_config(exp: ExpConfig, task: str) -> Config:
@@ -870,7 +940,7 @@ def _config_from(exp: ExpConfig, axes: Mapping[str, Any]) -> Config:
     tree = _base_config(exp, task).model_dump()
     for axis, value in axes.items():
         if axis != TASK_AXIS:  # already chosen above, together with the task's own D_in
-            _set_leaf(tree, axis, value)
+            _set_axis(tree, axis, value)
     if exp.large_data is not None:
         # The sizes follow the setting's own N, whether it is the base N or an axis value.
         tree["data"]["P"], tree["data"]["D_in"] = large_data_sizes(exp.large_data, tree["net"]["N"])
@@ -902,13 +972,16 @@ def _validate_axis(exp: ExpConfig, axis: str, values: list) -> None:
     a valid Config, and no two build the same one (so `[0, 0.0]` counts as a repeat).
     Each value is built under the experiment's base task, so a task-specific value that is valid
     only under a task named on a `data.task` axis is rejected here (loudly, naming the axis)."""
-    if axis.startswith(SPATIAL_PREFIX) and exp.spatial is None:
-        raise ValueError(f"axis {axis!r}: set the experiment's spatial section first")
-    if axis in EXP_OWNED_AXES:
-        raise ValueError(
-            f"axis {axis!r} is set by the experiment's own {EXP_OWNED_AXES[axis]}; "
-            "change that instead of varying it"
-        )
+    for field in axis_fields(axis):
+        if field.startswith(SPATIAL_PREFIX) and exp.spatial is None:
+            raise ValueError(f"axis {axis!r}: set the experiment's spatial section first")
+        if field in EXP_OWNED_AXES:
+            raise ValueError(
+                f"axis {axis!r}: {field!r} is set by the experiment's own "
+                f"{EXP_OWNED_AXES[field]}; change that instead of varying it"
+            )
+        if field == TASK_AXIS and len(axis_fields(axis)) > 1:
+            raise ValueError(f"axis {axis!r}: {TASK_AXIS!r} cannot be linked to other fields")
     if not values:
         raise ValueError(f"axis {axis!r} has no values")
     configs = [_config_or_value_error(exp, {axis: v}, f"axis {axis!r} value {v!r}") for v in values]
@@ -957,21 +1030,60 @@ def _validate_axes(exp: ExpConfig, axes: dict[str, list]) -> None:
     """Axes first, one at a time, so an error names the culprit; then the combinations."""
     if not axes:
         raise ValueError("no axes (a product over no axes would be one bare setting)")
+    owner: dict[str, str] = {}
+    for axis in axes:
+        for field in axis_fields(axis):
+            if field in owner:
+                raise ValueError(f"axes {owner[field]!r} and {axis!r} both vary {field!r}")
+            owner[field] = axis
     for axis, values in axes.items():
         _validate_axis(exp, axis, values)
     _validate_combinations(exp)
 
 
+def _hashed(value: Any) -> str:
+    digest = hashlib.sha256(json.dumps(value, sort_keys=True).encode()).hexdigest()
+    return f"-{digest[:LABEL_HASH_LENGTH]}"
+
+
+def _entry_label(field: str, value: Any) -> str:
+    """One field of a linked axis in a directory name. Numbers read `N1024`, `lr1.25e-05`; a
+    list of numbers `latent_max1_0.7_0.4`; a true flag is its field's name (`center`), a false
+    one `no<name>`; a string is abbreviated to the initials of its underscore-separated words
+    (`variance_matched` -> `vm`) or its first five letters (`orthonormal` -> `ortho`), with no
+    field name, so a task reads `ortho+vm+center+...`. Anything nested, or longer than
+    MAX_LABEL_VALUE, is a short hash."""
+    name = field.rsplit(".", 1)[-1]
+    if isinstance(value, bool):
+        return name if value else f"no{name}"
+    if isinstance(value, str):
+        words = value.split("_")
+        text = "".join(w[0] for w in words) if len(words) > 1 else value[:5]
+        return text if len(value) <= MAX_LABEL_VALUE else name + _hashed(value)
+    if isinstance(value, list | tuple) and all(isinstance(v, int | float) for v in value):
+        text = "_".join(f"{v:g}" for v in value)
+    elif isinstance(value, dict | list | tuple):
+        return name + _hashed(value)
+    else:
+        text = f"{value:g}" if isinstance(value, float) else str(value)
+    return name + (text if len(text) <= MAX_LABEL_VALUE else _hashed(value))
+
+
 def _label_part(axis: str, value: Any) -> str:
     """`<last part of the axis path><value>` for a directory name, e.g. `rate_lambda1e-06`; a
     dict or list value (or any text longer than MAX_LABEL_VALUE) is shown as a short hash of its
-    contents, so the name stays within NAME_MAX.
+    contents, so the name stays within NAME_MAX. A linked axis is its fields' `_entry_label`s
+    joined by `+`, so `net.N+train.lr` reads `N1024+lr1.25e-05`.
     Characters outside letters, digits and `._+-` become `-` so the name is a safe path
     component. The label is for people; uniqueness comes from the index prefix."""
+    fields = axis_fields(axis)
+    if len(fields) > 1:
+        _check_linked_value(axis, fields, value)
+        label = AXIS_LINK.join(_entry_label(f, v) for f, v in zip(fields, value, strict=True))
+        return re.sub(r"[^A-Za-z0-9._+-]", "-", label)
     text = f"{value:g}" if isinstance(value, float) else str(value)
     if isinstance(value, dict | list) or len(text) > MAX_LABEL_VALUE:
-        digest = hashlib.sha256(json.dumps(value, sort_keys=True).encode()).hexdigest()
-        text = f"-{digest[:LABEL_HASH_LENGTH]}"
+        text = _hashed(value)
     return re.sub(r"[^A-Za-z0-9._+-]", "-", axis.rsplit(".", 1)[-1] + text)
 
 
@@ -1029,10 +1141,14 @@ def setting_config(exp: ExpConfig, setting: Setting) -> Config:
 
 
 def _dump_at(dump: dict, axis: str) -> Any:
-    node = dump
-    for part in axis.split("."):
-        node = node[part]
-    return node
+    """The built value of an axis: one field's value, or the list of a linked axis's fields'."""
+    values = []
+    for field in axis_fields(axis):
+        node = dump
+        for part in field.split("."):
+            node = node[part]
+        values.append(node)
+    return values[0] if len(values) == 1 else values
 
 
 def built_values(exp: ExpConfig) -> dict[str, list]:
@@ -1352,7 +1468,7 @@ def extend_experiment(root: Path, by: int) -> ExpConfig:
     if by < 1:
         raise ExpError(f"extend by at least 1 member, got {by}")
     exp = load_exp(root)
-    if B_AXIS in axes_of(exp):
+    if axis_values(axes_of(exp), B_AXIS) is not None:
         # Even a one-valued axis: its value is in every setting's directory name and exp hash,
         # so changing it would orphan the settings it is meant to grow.
         raise ExpError(

@@ -22,6 +22,8 @@ from fct.exp import (
     B_AXIS,
     ExpConfig,
     axes_of,
+    axis_items,
+    axis_values,
     expand,
     load_exp,
     parse_derived_description,
@@ -109,7 +111,8 @@ def final_member_values(history: Mapping[str, Any], key: str, ensemble: bool) ->
 def _load(root: Path, exp: ExpConfig, index: int, values: Mapping[str, Any]) -> RingRun:
     chosen = select_setting(root, values, "cpu")
     law = lr.predicted_law(exp, index)
-    base_B = recorded_base_B(exp, chosen.cfg.net.B, B_AXIS in axes_of(exp))
+    has_B_axis = axis_values(axes_of(exp), B_AXIS) is not None
+    base_B = recorded_base_B(exp, chosen.cfg.net.B, has_B_axis)
     if chosen.status != "done":
         return RingRun(root, chosen, law, exp.description, None, None, None, None, None, base_B)
     if chosen.cfg.net.L != 1:
@@ -371,7 +374,8 @@ def load_sweeps(
 # ------------------------------------------------------------------ text
 def run_title(run: RingRun) -> str:
     """A short title: the setting's index, parametrisation and axis values (by their last name)."""
-    axes = ", ".join(f"{a.rsplit('.', 1)[-1]} = {v}" for a, v in run.chosen.setting.axes.items())
+    items = axis_items(run.chosen.setting.axes)
+    axes = ", ".join(f"{a.rsplit('.', 1)[-1]} = {v}" for a, v in items)
     return f"setting {run.chosen.setting.index} ({run.law.cfg.spatial.parametrisation}): {axes}"
 
 
