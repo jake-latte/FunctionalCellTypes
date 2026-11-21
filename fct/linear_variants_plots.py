@@ -58,6 +58,13 @@ def _pm(mean: float, se: float, spec: str = ".4f") -> str:
     return f"{mean:{spec}} ± {se:{spec[:-1] + 'g'}}" if math.isfinite(se) else f"{mean:{spec}}"
 
 
+def _width_axis(ax: Axes, N: np.ndarray) -> None:
+    """A log axis in N labelled at the widths themselves."""
+    ax.set_xscale("log")
+    ax.set_xticks(N, [str(n) for n in N])
+    ax.minorticks_off()
+
+
 def setting_title(s: vv.VariantSetting) -> str:
     """'(i), N = 128 (P = 256, D = 16, γ = 0.125)'."""
     D_out = s.cfg.data.D_in
@@ -426,7 +433,8 @@ def plot_agreement(analyses: Sequence[vv.Analysis], axes=None) -> Figure:
     se = np.nan_to_num(np.array([x.distance_se for x in g]))
     left.errorbar(N, debiased, yerr=2 * se, fmt="s--", color=MF_COLOUR, label="debiased")
     left.plot(N, [x.noise for x in g], ":", color=GREY, label="noise of the chain mean")
-    left.set(xscale="log", xlabel="N", ylabel="‖Φ̄ − Φ_mf‖ / ‖Φ_mf‖")
+    left.set(xlabel="N", ylabel="‖Φ̄ − Φ_mf‖ / ‖Φ_mf‖")
+    _width_axis(left, N)
     left.legend(frameon=False, fontsize=7)
     tr = np.array([x.trace for x in g])
     right.errorbar(N, tr[:, 0], yerr=2 * tr[:, 1], fmt="o", color=POST_COLOUR, label="samples")
@@ -434,7 +442,8 @@ def plot_agreement(analyses: Sequence[vv.Analysis], axes=None) -> Figure:
         N, [x.trace_target for x in g], "s-", mfc="none", color=MF_COLOUR, label="mean field"
     )
     right.plot(N, [x.trace_prior for x in g], "--", color=PRIOR_COLOUR, label="prior saddle")
-    right.set(xscale="log", xlabel="N", ylabel="tr Φ / P")
+    right.set(xlabel="N", ylabel="tr Φ / P")
+    _width_axis(right, N)
     right.legend(frameon=False, fontsize=7)
     return fig
 
@@ -445,7 +454,8 @@ def plot_agreement(analyses: Sequence[vv.Analysis], axes=None) -> Figure:
 def ansatz_table(analyses: Sequence[vv.Analysis]) -> str:
     """Section 6's numbers per setting: the commutator, sweeps, and per basis the distance of
     the ansatz from the general solve (kernel, on the learned scale, predictor) and the train
-    mse of each; then the samples' debiased distance from the xx ansatz."""
+    mse of each; then the samples' debiased distance (± SE) from the general solve and from the
+    xx ansatz, which says which of the two the networks follow."""
     rows = []
     for a in analyses:
         mf = a.meanfield
@@ -464,18 +474,21 @@ def ansatz_table(analyses: Sequence[vv.Analysis]) -> str:
             f"{d.mse_ansatz:.5f}",
             f"{mf.distance['yy'].mse_ansatz:.5f}",
         ]
+        g, x = a.agreement, a.agreement_ansatz["xx"]
+        cells += [_pm(g.distance, g.distance_se), _pm(x.distance, x.distance_se)]
         rows.append(cells)
     head = ["N", "commutator", "sweeps g / xx / yy",
             "dist xx", "of learned xx", "predictor xx",
             "dist yy", "of learned yy", "predictor yy",
-            "train mse g", "train mse xx", "train mse yy"]  # fmt: skip
+            "train mse g", "train mse xx", "train mse yy",
+            "samples vs general (debiased)", "samples vs ansatz xx (debiased)"]  # fmt: skip
     return _table(head, rows)
 
 
 def plot_ansatz(analyses: Sequence[vv.Analysis], ax: Axes | None = None) -> Figure:
-    """The distance of each ansatz from the general solve against N, with the samples'
-    debiased distance from the general solve for scale (log y; a value at round-off is drawn
-    at its value)."""
+    """The distance of each ansatz from the general solve against N, and the samples' debiased
+    distance from the general solve and from the xx ansatz, each floored at the noise of the
+    chain mean (log y; a value at round-off is drawn at its value)."""
     fig, ax = (
         plt.subplots(figsize=(4.2, 3.2), layout="constrained") if ax is None else (ax.figure, ax)
     )
@@ -485,6 +498,10 @@ def plot_ansatz(analyses: Sequence[vv.Analysis], ax: Axes | None = None) -> Figu
                 label=f"ansatz ({basis} basis) vs general")  # fmt: skip
     ax.plot(N, [max(a.agreement.distance, a.agreement.noise) for a in analyses], "^:",
             color=GREY, label="samples vs general (debiased, or noise)")  # fmt: skip
-    ax.set(xscale="log", yscale="log", xlabel="N", ylabel="relative Frobenius distance")
+    ax.plot(N, [max(a.agreement_ansatz["xx"].distance, a.agreement_ansatz["xx"].noise)
+                for a in analyses], "v:", color=MF_COLOUR,
+            label="samples vs ansatz xx (debiased, or noise)")  # fmt: skip
+    ax.set(yscale="log", xlabel="N", ylabel="relative Frobenius distance")
+    _width_axis(ax, N)
     ax.legend(frameon=False, fontsize=7)
     return fig

@@ -478,3 +478,30 @@ def test_kernel_agreement_refuses_kernels_on_a_subset_of_the_points():
     small = torch.eye(10, dtype=F64)
     with pytest.raises(ValueError, match="training points"):
         vv.kernel_agreement(red, small, small, 0.1)
+
+
+def test_the_mean_field_commutator_is_that_of_the_data_spectra():
+    """Regression: it was once taken of Φ0 Φ0ᵀ instead of XXᵀ, which squares XXᵀ."""
+    from fct.large_data import data_spectra
+
+    cfg = _cfg(index=2)
+    ds = _dataset(cfg)
+    expected = data_spectra(ds.x, ds.y).commutator_size
+    assert vv.commutator_size(ds.x, ds.y) == pytest.approx(expected, rel=1e-10)
+    assert vv.solve_meanfield(cfg, ds).commutator == pytest.approx(expected, rel=1e-10)
+
+
+def test_samples_at_the_general_solve_are_closer_to_it_than_to_the_ansatz_on_the_gaussian_task():
+    cfg = _cfg(index=2)
+    ds = _dataset(cfg)
+    mf = vv.solve_meanfield(cfg, ds)
+    frame = vv.data_frame(ds.x, torch.finfo(F64).eps)
+    red = _reduction_about(mf.general, mf.prior, frame, sigma=1e-4)
+    general = vv.kernel_agreement(red, mf.general, mf.prior, 0.1)
+    ansatz = vv.kernel_agreement(red, mf.ansatz["xx"], mf.prior, 0.1)
+    assert general.distance < 1e-3 < ansatz.distance
+    assert ansatz.distance_raw == pytest.approx(
+        float(torch.linalg.matrix_norm(mf.general - mf.ansatz["xx"]))
+        / float(torch.linalg.matrix_norm(mf.ansatz["xx"])),
+        rel=0.05,
+    )

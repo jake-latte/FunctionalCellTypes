@@ -784,7 +784,7 @@ def solve_meanfield(cfg: Config, train: Dataset) -> MeanField:
         predictor=am.predictor(prob, c.general[-1]),
         gamma=prob.gamma,
         alpha=prob.alpha,
-        commutator=commutator_size(prob.Phi0, prob.Y),
+        commutator=commutator_size(train.x, train.y),
     )
 
 
@@ -936,8 +936,8 @@ class Analysis:
     """Everything the notebook shows of one setting, small enough to hold for all of them:
     the reduction, section 1's errors, section 2's tuning per chain (last sample and prior),
     the data spectra (section 4), the mean field in the frame, the agreement of the samples'
-    kernel and outputs with it (section 5) and the chains' eigenvectors against its (sections
-    3 and 5)."""
+    kernel and outputs with it (section 5) and with each ansatz (section 6), and the chains'
+    eigenvectors against the mean field's (sections 3 and 5)."""
 
     setting: VariantSetting
     reduction: Reduction
@@ -949,6 +949,7 @@ class Analysis:
     agreement: KernelAgreement
     predictor: tuple[float, float, float]
     modes: ChainModes
+    agreement_ansatz: dict[str, KernelAgreement]
 
 
 def analyse(
@@ -977,6 +978,9 @@ def analyse(
         agreement=kernel_agreement(red, mf.general, mf.prior, rtol),
         predictor=predictor_agreement(red, mf.predictor),
         modes=chain_modes(red, mf.general, rtol),
+        agreement_ansatz={
+            k: kernel_agreement(red, phi, mf.prior, rtol) for k, phi in mf.ansatz.items()
+        },
     )
 
 
@@ -1029,4 +1033,7 @@ def summary_row(a: Analysis) -> dict[str, float | int | str | bool]:
         "ansatz_yy": float(yy.kernel.max()),
         "ansatz_xx_of_learned": float(np.nanmax(xx.of_learned)),
         "ansatz_xx_predictor": xx.predictor,
+        "samples_vs_ansatz_xx": a.agreement_ansatz["xx"].distance,
+        "samples_vs_ansatz_xx_se": a.agreement_ansatz["xx"].distance_se,
+        "samples_vs_ansatz_xx_raw": a.agreement_ansatz["xx"].distance_raw,
     }
