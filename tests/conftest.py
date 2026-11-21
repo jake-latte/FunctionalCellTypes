@@ -62,3 +62,29 @@ def large_data_three_widths_root(tmp_path_factory) -> Path:
     for index in range(3):
         assert main(["exp", "run", str(root), "--index", str(index)]) == 0
     return root
+
+
+def _train_preset(root: Path, name: str) -> Path:
+    from fct.cli import main
+    from fct.exp import expand, preset
+
+    assert main(["exp", "init", str(root), "--preset", name]) == 0
+    for index in range(len(expand(preset(name)))):
+        assert main(["exp", "run", str(root), "--index", str(index)]) == 0
+    return root
+
+
+@pytest.fixture(scope="session")
+def linear_variants_finite_tiny_root(tmp_path_factory) -> Path:
+    """`linear_variants_finite_tiny` trained once per session through `fct exp run`: the three
+    tasks at N = 8 and 16, four chains, three samples each, float64. Readers must not write
+    into it; a test that does copies it first."""
+    return _train_preset(tmp_path_factory.mktemp("lv_finite") / "lv", "linear_variants_finite_tiny")
+
+
+@pytest.fixture(scope="session")
+def linear_variants_extensive_tiny_root(tmp_path_factory) -> Path:
+    """`linear_variants_extensive_tiny` trained once per session (P = 2N, D = N at N = 8, 16)."""
+    return _train_preset(
+        tmp_path_factory.mktemp("lv_extensive") / "lv", "linear_variants_extensive_tiny"
+    )

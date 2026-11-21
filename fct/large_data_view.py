@@ -129,23 +129,33 @@ def _check_record(directory: Path, exp, setting, nu: float, alpha: float) -> Non
             )
 
 
-def large_data_settings(root) -> list[LargeDataSetting]:
-    """Every setting of the experiment at `root`, in index order. ExpError if it is not a
-    large_data experiment (no `large_data` block)."""
+def experiment_settings(root) -> list[LargeDataSetting]:
+    """Every setting of the experiment at `root`, in index order, whatever its kind: the readers
+    below need only a setting's config, directory and status, so experiments without a
+    `large_data` block (fixed P and D) are read the same way. N, P and D come from the setting's
+    config (`fct.exp.setting_config`), never from an axis key, so linked axes are read
+    correctly; nu and alpha are the realised P / N and P / D."""
     exp = load_exp(Path(root))
-    if exp.large_data is None:
-        raise ExpError(f"{root} is not a large_data experiment (exp.json has no large_data block)")
     settings = []
     for setting in expand(exp):
         cfg = setting_config(exp, setting)
         directory = setting_dir(Path(root), setting)
         P, D, N = cfg.data.P, cfg.data.D_in, cfg.net.N
-        _check_record(directory, exp, setting, P / N, P / D)
+        if exp.large_data is not None:
+            _check_record(directory, exp, setting, P / N, P / D)
         status = setting_status(Path(root), exp, setting)
         settings.append(
             LargeDataSetting(setting.index, N, P, D, P / N, P / D, directory, status, cfg)
         )
     return settings
+
+
+def large_data_settings(root) -> list[LargeDataSetting]:
+    """`experiment_settings` of a large_data experiment. ExpError if it is not one (no
+    `large_data` block)."""
+    if load_exp(Path(root)).large_data is None:
+        raise ExpError(f"{root} is not a large_data experiment (exp.json has no large_data block)")
+    return experiment_settings(root)
 
 
 def relaxation_epochs(cfg: Config) -> float:
@@ -245,7 +255,7 @@ def held_out_seed(cfg: Config) -> int:
     return cfg.data.seed + TEST_SEED_OFFSET
 
 
-def _data_of(setting: LargeDataSetting, n_test: int, device: torch.device) -> SettingData:
+def data_of(setting: LargeDataSetting, n_test: int, device: torch.device) -> SettingData:
     """The data are a pure function of the config and its dtype, so they are generated in the
     config's own dtype on the CPU, exactly as training saw them, and then cast to float64 on
     `device`. Nothing is read from or written into the setting's cache."""
@@ -262,7 +272,7 @@ def _data_of(setting: LargeDataSetting, n_test: int, device: torch.device) -> Se
 
 def setting_data(root, index: int, n_test: int = 128, device: str = DEFAULT_DEVICE) -> SettingData:
     """The training set and an `n_test`-point held-out set of setting `index` (`SettingData`)."""
-    return _data_of(_setting(root, index), n_test, torch.device(device))
+    return data_of(_setting(root, index), n_test, torch.device(device))
 
 
 def setting_spectra(root, index: int) -> ld.DataSpectra:
@@ -272,7 +282,7 @@ def setting_spectra(root, index: int) -> ld.DataSpectra:
     run's dtype and only then cast to float64, so singular values at that dtype's round-off
     are not rank: the rank tolerance uses the eps of the run's dtype."""
     setting = _setting(root, index)
-    train = _data_of(setting, 1, torch.device(DEFAULT_DEVICE)).train
+    train = data_of(setting, 1, torch.device(DEFAULT_DEVICE)).train
     return ld.data_spectra(train.x, train.y, eps=torch.finfo(resolve_dtype(setting.cfg.dtype)).eps)
 
 
@@ -286,7 +296,7 @@ class LossCurves:
     sample_epochs: np.ndarray  # (S,) the epochs at which samples were drawn
 
 
-def _curves_of(history: History, schedule: list[int]) -> LossCurves:
+def curves_of(history: History, schedule: list[int]) -> LossCurves:
     loss = np.asarray(history["loss"], dtype=np.float64)
     # an ensemble logs a list over members per epoch (T, B); a single network a number (T,)
     loss = loss.reshape(1, -1) if loss.ndim == 1 else loss.T
@@ -299,7 +309,7 @@ def loss_curves(root, index: int) -> LossCurves:
     """Each chain's loss over training (from final.pt's history) and the sample epochs."""
     setting = _done_setting(root, index)
     history = read_field(cache_paths(setting.directory).train / "final.pt", "history")
-    return _curves_of(history, sample_epochs(setting.cfg.train))
+    return curves_of(history, sample_epochs(setting.cfg.train))
 
 
 # --------------------------------------------------------------------------- reading samples
@@ -342,7 +352,7 @@ def _check_ensemble(cfg: Config) -> None:
         raise ValueError(f"large_data_view reads ensembles, but net.B = {cfg.net.B}")
 
 
-def _initial_net(setting: LargeDataSetting, data: SettingData):
+def initial_net(setting: LargeDataSetting, data: SettingData):
     """The ensemble as training builds it (each chain's weights from `member_seed`, drawn in
     the config's dtype on the CPU), then converted to float64 on the data's device."""
     cfg = setting.cfg
@@ -368,7 +378,7 @@ def _phi_of(net, x: torch.Tensor) -> dict[str, np.ndarray]:
     return ld.phi_summary_from_features(ld.hidden_features(net, x))
 
 
-def _sample_nets(setting: LargeDataSetting, device: torch.device):
+def sample_nets(setting: LargeDataSetting, device: torch.device):
     """Each sample as a float64 net on `device`, one file at a time: the previous sample is
     released before the next is loaded, so only one is in memory."""
     cfg = setting.cfg
@@ -381,8 +391,8 @@ def _compute_observables(
 ) -> Arrays:
     cfg = setting.cfg
     _check_ensemble(cfg)
-    data = _data_of(setting, spec.n_test, device)
-    template = _initial_net(setting, data)
+    data = data_of(setting, spec.n_test, device)
+    template = initial_net(setting, data)
     inputs = ld.observable_inputs(
         data.train.x,
         data.train.y,
@@ -392,7 +402,7 @@ def _compute_observables(
         n_eigs=spec.n_eigs,
         weight_penalty=make_weight_penalty(cfg, template),
     )
-    measured = [_measure(net, inputs, data.test.y) for net in _sample_nets(setting, device)]
+    measured = [_measure(net, inputs, data.test.y) for net in sample_nets(setting, device)]
     return {
         "meta": {"epochs": np.asarray(sample_epochs(cfg.train))},
         "observables": _stack(measured),
@@ -402,8 +412,8 @@ def _compute_observables(
 
 def _compute_phi(setting: LargeDataSetting, device: torch.device) -> Arrays:
     _check_ensemble(setting.cfg)
-    x = _data_of(setting, 1, device).train.x
-    summaries = [_phi_of(net, x) for net in _sample_nets(setting, device)]
+    x = data_of(setting, 1, device).train.x
+    summaries = [_phi_of(net, x) for net in sample_nets(setting, device)]
     return {
         "meta": {"epochs": np.asarray(sample_epochs(setting.cfg.train))},
         "phi": _stack(summaries),
@@ -477,7 +487,7 @@ def _arrays(tensors: dict) -> Arrays:
     return {part: {k: v.numpy() for k, v in named.items()} for part, named in tensors.items()}
 
 
-def _cached(path: Path, key: dict, compute: Callable[[], Arrays]) -> Arrays:
+def cached(path: Path, key: dict, compute: Callable[[], Arrays]) -> Arrays:
     """The cache at `path` if there is one, else compute and save it. A cache of another key
     raises StaleCacheError naming the fields that differ, and one that cannot be read raises
     ValueError: neither is reused or overwritten. save_artefact renames a finished file into
@@ -501,7 +511,7 @@ def sample_observables(
     spec = ObservableSpec() if spec is None else spec
     setting = _done_setting(root, index)
     path = cache_paths(setting.directory).analysis / CACHE_FILE
-    arrays = _cached(
+    arrays = cached(
         path,
         cache_key(setting, spec),
         partial(_compute_observables, setting, spec, torch.device(device)),
@@ -516,7 +526,7 @@ def setting_phi_summaries(root, index: int, device: str = DEFAULT_DEVICE) -> dic
     SETTING/analysis/phi_summaries.pt, apart from the observables (they do not share a key)."""
     setting = _done_setting(root, index)
     path = cache_paths(setting.directory).analysis / PHI_CACHE_FILE
-    arrays = _cached(
+    arrays = cached(
         path, phi_cache_key(setting), partial(_compute_phi, setting, torch.device(device))
     )
     return arrays["phi"]
@@ -577,7 +587,7 @@ def sample_predictions(
     schedule = sample_epochs(setting.cfg.train)
     if not -len(schedule) <= sample < len(schedule):
         raise IndexError(f"sample {sample} is out of range for {len(schedule)} samples per chain")
-    data = _data_of(setting, n_test, torch.device(device))
+    data = data_of(setting, n_test, torch.device(device))
     net = sample_net(
         setting.cfg,
         load_samples(setting.directory, setting.cfg)[sample],
@@ -620,7 +630,12 @@ def baseline_mse(root, index: int, spec: ObservableSpec | None = None) -> Baseli
     same 128). No training is needed."""
     spec = ObservableSpec() if spec is None else spec
     data = setting_data(root, index, spec.n_test)
-    y, y_test = data.train.y, data.test.y
+    return baseline_of(data.train.y, data.test.y)
+
+
+def baseline_of(y: torch.Tensor, y_test: torch.Tensor) -> Baseline:
+    """`Baseline` of the targets `y` (P, D_out) of a training set and `y_test` of a held-out
+    set: the training mean is taken over `y` only, as a fit to the data alone would."""
     centre = y.mean(dim=0)
     return Baseline(
         zero_train=float(y.square().mean()),
