@@ -3,6 +3,7 @@ isotropic, orthonormal and anisotropic; all centred) on one axis, crossed with N
 regime (P, D fixed) and an extensive one (P, D proportional to N, as `large_data`). The SGLD step
 N * lr is the same at every N, and the schedule is expressed in prior relaxation times."""
 
+import itertools
 import os
 import subprocess
 import sys
@@ -55,7 +56,7 @@ def _relaxation_epochs(exp: ExpConfig) -> float:
 @pytest.mark.parametrize("name", PRESETS)
 def test_a_preset_loads_with_three_tasks_on_its_first_axis(name):
     exp = preset(name)
-    assert list(exp.axes)[0] == TASK_AXIS
+    assert next(iter(exp.axes)) == TASK_AXIS
     assert len(exp.axes[TASK_AXIS]) == 3
     n_n = len(exp.axes["net.N+train.lr"])
     assert len(expand(exp)) == 3 * n_n
@@ -97,10 +98,10 @@ def test_the_network_and_sgld_settings_follow_large_data(name):
 
 
 def test_the_finite_sizes_are_fixed_and_the_extensive_sizes_follow_N():
-    for c in sum(_by_task(preset(FINITE)).values(), []):
+    for c in itertools.chain.from_iterable(_by_task(preset(FINITE)).values()):
         assert (c.data.P, c.data.D_in) == (256, 16)
     ld = preset("large_data")
-    for c in sum(_by_task(preset(EXTENSIVE)).values(), []):
+    for c in itertools.chain.from_iterable(_by_task(preset(EXTENSIVE)).values()):
         assert (c.data.P, c.data.D_in) == (2 * c.net.N, c.net.N)
     assert preset(EXTENSIVE).large_data == ld.large_data
 
