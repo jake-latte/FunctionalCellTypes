@@ -41,7 +41,7 @@ commutation.
    [-a_k, a_k] with distinct a_k. To add: an optional `linear_teacher.center: bool`, which
    subtracts the sample mean of Z exactly (hashed only when true), if the PI wants exact
    centring (Q2).
-2. **meanfield-readout-gain** (infrastructure, complex). Put the readout gain of
+2. **meanfield-readout-gain** (infrastructure, complex). DONE (merged 2026-11-21). Put the readout gain of
    `net.readout = "sqrt_D_over_N"` into the action, so the linear solve accepts the extensive
    presets (today it refuses them). Test it against the saddle-point note's per-mode equations
    at large N. Depends on `linear-meanfield-solver`.
