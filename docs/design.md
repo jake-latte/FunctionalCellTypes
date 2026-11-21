@@ -114,6 +114,12 @@ enters the hash by value. The hash of an SGLD config's train section also folds 
 steps by `N * lr` (see "SGLD" below). Every SGLD cache made under version 1 is rejected with `StaleCacheError` (its lr meant
 another step); Adam hashes never carry the key, so every Adam hash and cache is unchanged. `section_hash(...,
 sgld_step_version=1)` gives the version-1 hash, which only the lr migration (`exp migrate-lr`, below) uses.
+The hash of any set of sections that includes `meanfield` folds in `config.MEANFIELD_ACTION_VERSION` (key
+`meanfield_action_version`), the version of the mean-field action (`fct.meanfield`). Version 1 had no readout determinant
+term; version 2 adds `(gamma / 2) log det(alpha I + Phi_L)`, `gamma = D_out / net.N`, and solves on every training point
+unless `meanfield.n_points` is set. Every solve hash moved with it, deliberately: a solve of version 1 is another saddle
+point, so `exp status` lists it as `stale` and `run_meanfield` / `load_meanfield` raise `StaleCacheError`. The data, net
+and train hashes do not carry the key and did not move.
 
 Fields added after artefacts existed. A field added to a hashed section or to exp.json is left out of it while it holds
 its default, the value every artefact written before the field existed implies, so those hashes and exp.json texts stay
@@ -214,7 +220,8 @@ class TrainConfig(BaseModel):
     max_sample_bytes: int = 20 * 10**9  # largest sample store a run may write (checked at run start); never hashed
     # samples_on (property): sample_int > 0. sample_start > 0 with sample_int = 0 is refused (it would be ignored)
 class MeanFieldConfig(BaseModel):      # the problem: the equations being solved
-    n_points: int = 100                 # solve on the first n_points training points (X=x[:n_points])
+    n_points: int | None = None         # solve on the first n_points training points (X=x[:n_points]); None: all of them
+                                        # (MeanFieldConfig.points(P); ValueError above P)
     beta: float | None = None   # None: train.beta for SGLD, 1 for Adam (meanfield.resolve_beta)
     prior_scale: float | None = None; alpha: float | None = None   # None: follow the network (meanfield.network_constants)
     learning_prefactor: float | None = None; rate_tilt: float | None = None
@@ -267,7 +274,7 @@ class Config(BaseModel):
     device: Literal["auto", "cpu", "cuda"] = "auto"
     dtype: Literal["float32", "float64"] = "float64"
     is_whitened: bool   # property: spatial is set and its parametrisation is "whitened"; the one test of the parametrisation
-    def section_hash(self, *sections: str) -> str   # sha256 of canonical JSON of those sections AND the top-level dtype (and `MODEL_VERSION` when `net` is a section, `hashed_loss_version(train)` when `train` is: `LOSS_VERSION`, or `RATE_FREE_LOSS_VERSION` at `rate_lambda = 0`), first 12 hex chars; >=1 section required
+    def section_hash(self, *sections: str) -> str   # sha256 of canonical JSON of those sections AND the top-level dtype (and `MODEL_VERSION` when `net` is a section, `MEANFIELD_ACTION_VERSION` when `meanfield` is, `hashed_loss_version(train)` when `train` is: `LOSS_VERSION`, or `RATE_FREE_LOSS_VERSION` at `rate_lambda = 0`), first 12 hex chars; >=1 section required
         # with `train`: optimizer/beta dropped for adam; the `spatial` section added only when it is set
         # every field of HASH_OMITTED_AT_DEFAULT dropped while at its default ("Fields added after artefacts existed")
 
@@ -845,8 +852,11 @@ def require_exact_linear(phi: Activation | str, cfg: MeanFieldConfig) -> None   
     # run_meanfield, `fct solve` (before the net is loaded) and exp.run_setting(stage="solve") (before anything is written) call it first
 EXACT_HISTORY_KEYS = ("outer_step", "time", "exact_resid", "exact_step", "exact_eta", "exact_n_halved",
                       "exact_error_estimate", "exact_learned", "exact_learned_resolved",
-                      "exact_prior_converged",
+                      "exact_prior_converged", "s_det",
                       "train_mse_theory", "train_mse_net", "align_net", "dist_net")   # NET_KEYS only with a net
+    # s_det = (gamma / 2) log det(I + Phi_L / alpha), the readout determinant term of the action at the sweep's kernels
+    # (evaluated on the r x r range block; 0 at gamma = 0); the sampled history carries it too, next to trace_term and
+    # learning_term
     # linear_tol is a threshold on the residual, not on the kernels' error: at slow contraction (L >= 2 with a rate
     # tilt) the error is about residual / (1 - rho), ten to a thousand times linear_tol; exact_error_estimate is that,
     # with rho from the ratio of the last 10 residuals (NaN before three sweeps, inf if they did not fall; unreliable
@@ -861,7 +871,16 @@ EXACT_HISTORY_KEYS = ("outer_step", "time", "exact_resid", "exact_step", "exact_
     # the data solve still returns or raises as usual
 def solve(X, Y, L, lambda_w, lambda_r, phi, g, cfg: MeanFieldConfig, net=None, log=print,
           checkpoint_dir: Path | None = None, config_hash: str = "",
-          on_outer: Callable[[OuterSnapshot], Any] | None = None) -> SolveResult
+          on_outer: Callable[[OuterSnapshot], Any] | None = None,
+          readout_gain: float = 1.0, gamma: float = 0.0) -> SolveResult
+    # The action (per N): S = -1/2 sum_l Tr Phi_l Phi_hat_l + c Tr[Y^T (alpha I + Phi_L)^-1 Y]
+    #   + (gamma / 2) log det(alpha I + Phi_L) - sum_l log Z_l. The determinant term is what integrating out the
+    # D_out readout columns leaves besides the data term (latex/notes/large_data_saddle_point.tex eq. 4.2), with
+    # gamma = D_out / N; it changes only the last layer's conjugate, (c): Phi_hat_L = -2c A Y Y^T A + gamma A,
+    # A = (alpha I + Phi_L)^-1, whose null-space block (lifted in closed form) is (gamma / alpha) I - 2c Y_n Y_n^T / alpha^2.
+    # gamma = 0 (the default of a direct solve, which knows no width) is the N -> infinity limit at fixed D_out;
+    # run_meanfield passes D_out / net.N. ValueError unless gamma is finite and >= 0. All P rows of X, Y are solved
+    # on and alpha is computed from that P.
     # The exact linear solve: require_exact_linear first, then `linear_meanfield.solve_linear` on the problem
     # constants (_make_problem). It iterates on the r x r range block of Phi0 (r = rank, eigenvalues above
     # linear_meanfield.RANK_RTOL = 1e-12 of the largest) and lifts the result; Phi_hat's null blocks come from the
@@ -873,7 +892,13 @@ def solve(X, Y, L, lambda_w, lambda_r, phi, g, cfg: MeanFieldConfig, net=None, l
     # cap, a prior that is not normalisable, or when the tilts keep failing to be normalisable
     # (`_check_infinite_residuals`). With checkpoint_dir: final.pt if present (logged "loaded finished
     # solve from ... (n sweeps)"), else solve and write final.pt = {"single_site": "exact", "meanfield_config",
-    # "Phi", "Phi_hat", "history", "net_Phi"}; no checkpoints. on_outer is called after every sweep.
+    # "Phi", "Phi_hat", "history", "net_Phi"} plus the record (`_provenance`): "action_version", "n_points", "gamma",
+    # the effective "prior_scale", "alpha", "rate_tilt", "learning_prefactor", and "readout_gain" while the cfg
+    # leaves alpha or learning_prefactor to it. A final.pt whose record differs from the call's, or lacks an entry (an
+    # earlier action), raises StaleCacheError; the record covers what a caller-supplied config_hash may not.
+    # No checkpoints. on_outer is called after every sweep.
+    # Cost at the large_data P = 2048 (N = D = 1024, rank-3 inputs, gamma = 1): 10 sweeps, 3.1-3.4 s on 16 CPU
+    # threads (the iteration is r x r; the P x P pieces are the lift and the history, formed densely per sweep).
 def _solve_sampled(...same signature...) -> SolveResult
     # The sampled solve, unreachable from the public API and kept, with its tests, in working order:
     # on_outer (default None: nothing changes): called after every outer step run in this call with an OuterSnapshot
@@ -910,18 +935,23 @@ def _solve_sampled(...same signature...) -> SolveResult
     # versa); write ckpt_<outer:05d>.pt every cfg.save_int outer steps and final.pt at the end, which then
     # replaces the checkpoints; every checkpoint stores cfg.model_dump() as "meanfield_config" for provenance
 def run_meanfield(cfg: Config, dataset: Dataset, net: MLP, cache_dir: Path, log=print, on_outer=None) -> SolveResult
-    # raises require_exact_linear's errors first (net.phi, linear_single_site), then ReadoutUnsupportedError
-    # (net.readout != "N"), then SpatialPriorUnsupportedError (a ValueError) when cfg.spatial is set, before touching the cache: the solver knows only the iid prior;
+    # raises require_exact_linear's errors first (net.phi, linear_single_site), then ValueError when the dataset's P or
+    # D_out is not the config's (data.P, fct.data.task_dims), then ReadoutUnsupportedError
+    # (net.readout not in {"N", "sqrt_D_over_N"}), then SpatialPriorUnsupportedError (a ValueError) when cfg.spatial is set, before touching the cache: the solver knows only the iid prior;
     # `python -m fct solve` and `python -m fct exp run` (with or without --index) report it as a one-line error
     # constants of the action: prior_scale, alpha, rate_tilt (= rate_lambda) and learning_prefactor follow the network
     # (`network_constants`, beta = meanfield.beta or train.beta for SGLD / 1 for Adam); an explicit meanfield field overrides it.
-    # X = dataset.x[:n_points], Y = dataset.y[:n_points]; lambda_w/lambda_r from cfg.train; phi/g/L from cfg.net
+    # X, Y = every training point by default (meanfield.n_points None), so alpha = lambda_w P D_out / (beta c_r^2) is the
+    # network's; an explicit smaller n_points solves the first n (a subset problem, alpha from those n), and logs one
+    # line saying so. gamma = D_out / net.N. lambda_w/lambda_r from cfg.train; phi/g/L from cfg.net
     # hash = section_hash("data","net","train","meanfield") (meanfield as hash_payload); returns final.pt if present
 def net_kernels(net: MLP, dataset: Dataset, cfg: Config) -> Tensor   # (L, P, P) float64
     # the trained net's empirical_kernels on exactly the solver's inputs (same slicing code as run_meanfield)
     # the net evaluated in its own dtype; for the theory-vs-net kernels figure
 def load_meanfield(cache_dir: Path, cfg: Config, device) -> tuple[Tensor, Tensor, dict]   # Phi, Phi_hat, history
-    # FileNotFoundError if there is no result, StaleCacheError if the config (or MODEL_VERSION / LOSS_VERSION) changed
+    # FileNotFoundError if there is no result, StaleCacheError if the config (or MODEL_VERSION / LOSS_VERSION /
+    # MEANFIELD_ACTION_VERSION) changed, or if final.pt's record is not the one run_meanfield writes for cfg
+    # (`_config_provenance`, from the config alone)
 ```
 
 Step control (`SolverConfig` defaults; each part can be switched back, see the config section):

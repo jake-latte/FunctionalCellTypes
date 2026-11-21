@@ -38,7 +38,7 @@ results, then submits the full runs. Work only inside `Projects/`; scratch in `F
   `beta` is silently ignored with Adam (documented); default `beta = 1.0`. `mir_grid` requires `n_layers`.
 - Importance sampler: the ESS gate is step-relative (`solver.min_ess_drop`) and `solver.min_ess_frac` is an
   absolute floor on accepted points that RAISES `InadequateSamplerError`; with the prior as proposal (PI's
-  choice) the sampler only works for small P / mild tilts (at the default n_points = 100 it raises). Both
+  choice) the sampler only works for small P / mild tilts (at n_points = 100 it raises). Both
   fields enter the importance result hash.
 - Spatial prior: with the default `SpatialConfig` (min_rel_eig 1e-6, N = 100) the SGLD stability check
   rejects every default lr * weight_lambda / (2 beta) (needs < 6e-10) and Adam starts from a prior term of order 1e9;
