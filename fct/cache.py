@@ -109,17 +109,23 @@ def load_artefact(
     return payload
 
 
-def read_field(path: str | Path, key: str) -> Any:
-    """One entry of an artefact (None if absent), without reading the other tensors: the file
-    is memory-mapped, so only the (small) pickled structure and that entry are touched.
-    ValueError naming the file ("unreadable") if it is empty, truncated or not an artefact."""
+def read_payload(path: str | Path) -> dict:
+    """The artefact at `path`, memory-mapped: tensors are read only when indexed, so a caller
+    that wants several small entries pays for one open. No hash check. ValueError naming the
+    file ("unreadable") if it is empty, truncated or not an artefact."""
     try:
         payload = torch.load(Path(path), map_location="cpu", weights_only=True, mmap=True)
     except (RuntimeError, EOFError, pickle.UnpicklingError, ValueError, OSError) as err:
         raise ValueError(f"{path} is unreadable: {type(err).__name__}: {err}") from err
     if not isinstance(payload, dict):
         raise TypeError(f"{path} holds a {type(payload).__name__}, not an artefact dict")
-    return payload.get(key)
+    return payload
+
+
+def read_field(path: str | Path, key: str) -> Any:
+    """One entry of an artefact (None if absent), without reading the other tensors
+    (see `read_payload`)."""
+    return read_payload(path).get(key)
 
 
 def read_config_hash(path: str | Path) -> str | None:

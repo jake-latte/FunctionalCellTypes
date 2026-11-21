@@ -3,11 +3,13 @@
 No hash covers the health checks, so a solve cached before the outer-gradient run was checked
 keeps its hash. `audit_history` finds what the checks would have caught in the recorded
 history; `load_meanfield` / `run_meanfield` refuse such a cache, and `exp status` lists it as
-"unhealthy". Histories here are synthetic: two layers, one row per outer step.
+"unhealthy". Histories here are synthetic (two layers, one row per outer step) except where a
+test runs a real solve.
 """
 
 import math
 import warnings
+from pathlib import Path
 
 import numpy as np
 import pytest
@@ -17,6 +19,15 @@ import fct.meanfield as mf
 from fct.cache import StaleCacheError, cache_paths, save_artefact
 from fct.config import MeanFieldConfig, SolverConfig, default_config
 from tests.pinned_runs import FIXTURES, PINNED_SOLVES
+from tests.test_meanfield import (
+    Interrupted,
+    importance_cfg,
+    interrupt_on_call,
+    relu_problem,
+    resume_cfg,
+    small_net,
+    solve_relu,
+)
 
 L, N_CHAINS, N_TRANS = 2, 100, 5
 HMC = SolverConfig(n_chains=N_CHAINS, n_trans_outer=N_TRANS, sampler="hmc")
@@ -94,19 +105,25 @@ def test_resets_and_divergences_are_not_audited_under_importance_sampling():
     assert mf.audit_history(history, IMPORTANCE) == []
 
 
-def test_an_ess_drop_below_min_ess_drop_of_the_step_before_is_a_finding():
+def test_an_outer_run_below_min_ess_frac_is_a_finding_under_importance_sampling():
+    """The absolute bound `_accept_point` holds every accepted point to, at the boundary and
+    in the first step too (it needs no step before)."""
     history = hmc_history(ess=0.5)
-    floor = IMPORTANCE.min_ess_drop * 0.5
-    set_entry(history, "hmc_ess_frac", 2, 0, floor)  # at the floor: allowed
+    set_entry(history, "hmc_ess_frac", 0, 0, IMPORTANCE.min_ess_frac)  # at the bound: allowed
     assert mf.audit_history(history, IMPORTANCE) == []
-    set_entry(history, "hmc_ess_frac", 2, 0, floor * 0.9)
+    set_entry(history, "hmc_ess_frac", 2, 1, IMPORTANCE.min_ess_frac * 0.9)
     (finding,) = mf.audit_history(history, IMPORTANCE)
-    assert "outer step 2" in finding and "layer 0" in finding and "ESS" in finding
+    assert "outer step 2" in finding and "layer 1" in finding
+    assert "ESS fraction" in finding and "min_ess_frac=0.01" in finding
+    set_entry(history, "hmc_ess_frac", 0, 0, IMPORTANCE.min_ess_frac * 0.9)
+    assert len(mf.audit_history(history, IMPORTANCE)) == 2
 
 
-def test_the_first_step_has_no_step_before_to_compare_its_ess_with():
-    history = hmc_history()
-    set_entry(history, "hmc_ess_frac", 0, 0, 1e-9)
+def test_a_drop_in_the_ess_from_step_to_step_is_not_audited():
+    """The solver's reference is the last accepted inner point, which the history does not
+    hold: comparing with the previous outer run would accuse solves the solver accepted."""
+    history = hmc_history(ess=0.9)
+    set_entry(history, "hmc_ess_frac", 3, 0, 0.02)  # a 45-fold drop, above min_ess_frac
     assert mf.audit_history(history, IMPORTANCE) == []
 
 
@@ -114,6 +131,13 @@ def test_the_ess_is_not_audited_under_hmc():
     history = hmc_history()
     set_entry(history, "hmc_ess_frac", 2, 0, 1e-9)
     assert mf.audit_history(history, HMC) == []
+
+
+def test_the_sample_scale_is_allowed_up_to_and_including_the_bound():
+    history = hmc_history(h2=HMC.max_h2_prior_ratio)
+    assert mf.audit_history(history, HMC) == []
+    set_entry(history, "hmc_h2_ratio", 1, 0, HMC.max_h2_prior_ratio * 1.0001)
+    assert len(mf.audit_history(history, HMC)) == 1
 
 
 def test_every_failing_step_and_layer_is_listed():
@@ -156,21 +180,46 @@ def test_a_history_of_the_exact_linear_solve_has_nothing_to_audit():
     assert mf.audit_history(exact_history(), IMPORTANCE) == []
 
 
-def test_a_history_of_neither_solver_is_refused():
-    with pytest.raises(ValueError, match="neither"):
+def test_an_exact_history_written_before_the_error_estimate_existed_is_recognised():
+    """Any `exact_` column marks the exact solve; exact_error_estimate came later."""
+    old = {k: v for k, v in exact_history().items() if k != "exact_error_estimate"}
+    assert mf.audit_history(old, HMC) == []
+    assert mf.unaudited_columns(old, HMC) == []
+
+
+def test_a_history_of_neither_solver_is_refused_by_name():
+    with pytest.raises(mf.MalformedHistoryError, match="neither"):
         mf.audit_history({"outer_step": [0, 1]}, HMC)
+    assert issubclass(mf.MalformedHistoryError, ValueError)
+
+
+def test_the_warning_points_at_the_callers_line():
+    history = hmc_history()
+    del history["hmc_h2_ratio"]
+    with pytest.warns(mf.UnauditedCacheWarning) as record:
+        mf.audit_history(history, HMC)
+    assert Path(record[0].filename) == Path(__file__)
+
+
+def test_a_real_accepted_importance_solve_passes_the_audit():
+    """The solver's own acceptance, with a tight min_ess_drop, must never be contradicted by
+    the audit: a refusal is never a false accusation."""
+    cfg = importance_cfg(seed=7, n_outer=10, min_ess_drop=0.8)
+    X, Y = relu_problem(8, 8, seed=59)
+    result = solve_relu(X, Y, cfg, small_net(8))
+    assert mf.audit_history(result.history, cfg.solver) == []
 
 
 def test_the_pinned_solves_pass_the_audit():
     for name, spec in PINNED_SOLVES.items():
         history = torch.load(FIXTURES / f"hmc_solve_{name}.pt", weights_only=True)["history"]
         solver = MeanFieldConfig(**spec["meanfield"]).solver
-        assert mf.audit_history(mf._history_from_lists(history), solver) == [], name
+        assert mf.audit_history(mf.history_from_lists(history), solver) == [], name
 
 
 # ----------------------------------------------------------------------------- load / run
 def write_final(cache_dir, cfg, history):
-    kernels = torch.zeros(1, 2, 2, dtype=torch.float64)
+    kernels = torch.zeros(L, 2, 2, dtype=torch.float64)
     payload = {"Phi": kernels, "Phi_hat": kernels, "history": mf._history_to_lists(history)}
     save_artefact(cache_paths(cache_dir).meanfield / mf.FINAL_NAME, payload, mf.meanfield_hash(cfg))
 
@@ -191,13 +240,32 @@ def unhealthy_history():
     return history
 
 
-def test_load_meanfield_returns_a_clean_cache_unchanged(tmp_path, cfg):
+def test_load_meanfield_returns_a_clean_cache_with_its_columns_unchanged(tmp_path, cfg):
     history = hmc_history(steps=3)
     write_final(tmp_path, cfg, history)
     _, _, loaded = mf.load_meanfield(tmp_path, cfg, "cpu")
-    assert list(loaded) == list(history)
     for key in history:
         assert all(np.array_equal(a, b) for a, b in zip(loaded[key], history[key])), key
+
+
+def test_load_meanfield_returns_every_column_a_restored_checkpoint_has(tmp_path, cfg):
+    """Both read paths complete an old history the same way: NaN for what it never recorded
+    (nothing for the net columns, which exist only with a net)."""
+    history = hmc_history(steps=3)
+    write_final(tmp_path, cfg, history)
+    _, _, loaded = mf.load_meanfield(tmp_path, cfg, "cpu")
+    assert set(loaded) == set(mf.HISTORY_KEYS) - set(mf.NET_KEYS)
+    assert all(np.isnan(row).all() for row in loaded["n_retry_outer_run"])
+    assert all(len(column) == 3 for column in loaded.values())
+
+
+def test_the_missing_column_warning_of_a_load_points_at_the_callers_line(tmp_path, cfg):
+    history = hmc_history(steps=3)
+    del history["hmc_h2_ratio"]
+    write_final(tmp_path, cfg, history)
+    with pytest.warns(mf.UnauditedCacheWarning, match="hmc_h2_ratio") as record:
+        mf.load_meanfield(tmp_path, cfg, "cpu")
+    assert Path(record[0].filename) == Path(__file__)
 
 
 def test_load_meanfield_refuses_an_unhealthy_cache_naming_step_layer_and_value(tmp_path, cfg):
@@ -205,7 +273,9 @@ def test_load_meanfield_refuses_an_unhealthy_cache_naming_step_layer_and_value(t
     with pytest.raises(mf.UnhealthyCacheError, match=r"outer step 1.*layer 0.*3e\+03") as err:
         mf.load_meanfield(tmp_path, cfg, "cpu")
     assert isinstance(err.value, StaleCacheError)
-    assert "allow_unhealthy" in str(err.value)
+    message = str(err.value)
+    assert "allow_unhealthy" in message and "max_h2_prior_ratio=100" in message
+    assert "solved before" not in message  # names the failing check, guesses no history
 
 
 def test_allow_unhealthy_returns_the_history_and_logs_the_findings(tmp_path, cfg):
@@ -248,20 +318,59 @@ def test_run_meanfield_with_the_opt_out_logs_and_goes_on_to_solve(
 
 
 # ----------------------------------------------------------------------------- old checkpoints
-def test_a_history_restored_without_the_guard_columns_gets_nan_for_every_step():
-    """_outer_step appends only the keys the history has, so without the backfill an old
-    checkpoint would stay without these columns for steps run under the guard."""
+def test_a_history_is_completed_with_nan_in_every_column_it_lacks():
     history = hmc_history(steps=3)
-    filled = mf._backfill_guard_columns(history, L)
-    for key in ("n_retry_outer_run", "outer_run_dropped"):
-        assert len(filled[key]) == 3
-        assert all(np.isnan(row).all() and row.shape == (L,) for row in filled[key])
+    filled = mf.complete_history(history, L)
+    expected = set(mf.HISTORY_KEYS) - set(mf.NET_KEYS)
+    assert set(filled) == expected
+    assert all(len(filled[k]) == 3 for k in expected)
+    assert all(np.isnan(row).all() and row.shape == (L,) for row in filled["n_retry_outer_run"])
+    assert all(np.isnan(v) for v in filled["inner_steps"])  # a scalar column: a scalar NaN
     assert list(history) == list(hmc_history(steps=3))  # the argument is not mutated
 
 
-def test_a_history_that_has_the_guard_columns_is_left_alone():
-    history = hmc_history(steps=2)
+def test_a_complete_history_is_left_alone():
+    history = mf.complete_history(hmc_history(steps=2), L)
     history["n_retry_outer_run"] = [np.zeros(L)] * 2
-    history["outer_run_dropped"] = [np.zeros(L)] * 2
-    filled = mf._backfill_guard_columns(history, L)
-    assert all(np.array_equal(a, b) for a, b in zip(filled["n_retry_outer_run"], np.zeros((2, L))))
+    filled = mf.complete_history(history, L)
+    assert all(np.array_equal(a, np.zeros(L)) for a in filled["n_retry_outer_run"])
+
+
+def test_resuming_an_old_checkpoint_appends_to_every_column(tmp_path, monkeypatch):
+    """A checkpoint saved before some columns existed resumes with them backfilled, so the
+    steps run now append to every column: all have one entry per outer step."""
+    X, Y = relu_problem(8, 8, seed=50)
+    net, cfg = small_net(8), resume_cfg()
+    restore = interrupt_on_call(monkeypatch, 3)
+    with pytest.raises(Interrupted):
+        solve_relu(X, Y, cfg, net, checkpoint_dir=tmp_path, config_hash="h0")
+    restore()
+    ckpt = tmp_path / "ckpt_00002.pt"
+    payload = torch.load(ckpt, weights_only=True)
+    dropped = ("n_retry_outer_run", "outer_run_dropped", "hmc_mc_err", "inner_steps")
+    payload["history"] = {k: v for k, v in payload["history"].items() if k not in dropped}
+    torch.save(payload, ckpt)
+
+    resumed = solve_relu(X, Y, cfg, net, checkpoint_dir=tmp_path, config_hash="h0")
+
+    assert resumed.history["outer_step"] == [0, 1, 2, 3]
+    assert set(resumed.history) == set(mf.HISTORY_KEYS)
+    assert all(len(column) == 4 for column in resumed.history.values())
+    retries = np.array(resumed.history["n_retry_outer_run"])
+    assert np.isnan(retries[:2]).all() and not np.isnan(retries[2:]).any()
+
+
+def test_the_exemplar_defaults_pass_the_audit(tmp_path):
+    """A solve of the exemplar at its default solver, as the notebook runs it, loads back
+    without findings or warnings."""
+    from fct import exemplar
+    from tests.test_exemplar import QUIET, config
+
+    cfg = config(phi="id")
+    run = exemplar.train_exemplar(cfg, tmp_path, **QUIET)
+    directory = exemplar.exemplar_dirs(tmp_path, cfg).solve
+    mf.run_meanfield(cfg, run.dataset, run.net, directory, log=lambda message: None)
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        mf.load_meanfield(directory, cfg, "cpu")
+        mf.run_meanfield(cfg, run.dataset, run.net, directory, log=lambda message: None)

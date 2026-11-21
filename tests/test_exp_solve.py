@@ -22,7 +22,6 @@ from fct.exp import (
     setting_config,
     setting_dir,
     setting_status,
-    setting_unaudited,
     with_axes,
 )
 from fct.meanfield import InadequateSamplerError, load_meanfield, meanfield_hash
@@ -511,16 +510,45 @@ def test_cli_run_of_an_unhealthy_solve_is_one_line_without_a_traceback(small, ro
     assert code == 1 and "outer step 0, layer 1" in err and "Traceback" not in err
 
 
-def test_a_done_solve_missing_an_audited_column_stays_done_and_is_counted_unaudited(
-    small, root, capsys
-):
+def test_a_done_solve_missing_an_audited_column_stays_done(small, tmp_path):
     history = _sampled_history(1.0)
     del history["hmc_h2_ratio"]
-    _write_solved_with_history(root, small, 0, history)
-    _write_solved_with_history(root, small, 1, _sampled_history(1.0))
-    assert _status(root, small, 0, "solve") == "done"
-    assert setting_unaudited(root, small, expand(small)[0])
-    assert not setting_unaudited(root, small, expand(small)[1])
+    _write_solved_with_history(tmp_path, small, 0, history)
+    assert _status(tmp_path, small, 0, "solve") == "done"
+
+
+def test_a_history_of_no_known_solver_is_malformed_not_stale(small, tmp_path):
+    save_exp(small, tmp_path)
+    _write_solved_with_history(tmp_path, small, 0, {"outer_step": [0]})
+    assert _status(tmp_path, small, 0, "solve") == "malformed"
+    with pytest.raises(ExpError, match=r"neither") as err:
+        run_setting(small, 0, tmp_path, log=QUIET, stage="solve")
+    assert "different config" not in str(err.value)
+
+
+def test_cli_status_counts_malformed_solves_on_their_own(small, root, capsys):
+    _write_solved_with_history(root, small, 0, {"outer_step": [0]})
     _, out, _ = _cli(capsys, "status", root, "--stage", "solve")
-    assert out.splitlines()[0].split()[:2] == ["0", "done"]
-    assert "2 done, 0 partial, 0 missing, 0 stale, 1 unaudited" in out
+    assert out.splitlines()[0].split()[:2] == ["0", "malformed"]
+    assert "0 done, 0 partial, 1 missing, 0 stale, 1 malformed" in out
+
+
+def test_the_solve_status_reads_each_final_once(small, tmp_path, monkeypatch):
+    save_artefact(
+        _dirs(tmp_path, small, 0).meanfield / "final.pt",
+        {"history": mf._history_to_lists(_sampled_history(1.0)), "net_Phi": torch.zeros(1)},
+        _solve_hash(exp=small, i=0),
+    )
+    train_final = _dirs(tmp_path, small, 0).train / "final.pt"
+    train_final.parent.mkdir(parents=True)
+    train_final.touch()  # a trained net exists, so the solve is checked for having used it
+    reads = []
+    real_load = torch.load
+
+    def counting_load(path, *args, **kwargs):
+        reads.append(str(path))
+        return real_load(path, *args, **kwargs)
+
+    monkeypatch.setattr(torch, "load", counting_load)
+    assert _status(tmp_path, small, 0, "solve") == "done"
+    assert sum(path.endswith("meanfield/final.pt") for path in reads) == 1

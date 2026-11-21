@@ -51,10 +51,32 @@ majority the checks never touch; auditing the cached history finds the affected 
   `load_meanfield` and `run_meanfield` (cache hit, before solving) audit and refuse, with
   `allow_unhealthy=True` logging the findings. `exp status --stage solve` shows `unhealthy`
   (counted apart), `exp run` / `fct solve` refuse in one line.
-- Not auditable, stated in design.md: step-to-step h2 growth and eps collapse (`eps_ref`).
-- A sampled history lacking an audited column (e.g. `hmc_h2_ratio`, absent from solves cached
-  before the outer-run guard) is a finding: it is refused, opt out with `allow_unhealthy`.
-- Exact linear histories (no `hmc_*` columns, `exact_error_estimate` present) are not audited;
-  a history of neither kind raises ValueError (status: stale).
-- Checkpoints without `n_retry_outer_run` / `outer_run_dropped` are backfilled with NaN on restore.
+- Audited: h2/prior bound; under HMC resets and the divergence fraction; under importance
+  sampling the absolute `min_ess_frac`. Not auditable (the reference is not stored): h2 growth,
+  eps collapse (`eps_ref`), the importance ESS drop (`ess_ref`) and MC error growth (`mc_ref`).
+- A sampled history lacking an audited column (none exist: all have been in HISTORY_KEYS since
+  the solver was written) skips that check with an `UnauditedCacheWarning`.
+- Exact linear histories (any `exact_*` column) are not audited; a history of neither kind
+  raises `MalformedHistoryError` (status `malformed`).
+- A checkpoint missing any history column resumes with it completed as NaN; `load_meanfield`
+  returns the same completed history.
 - No hash changed.
+
+## Record
+Review round 1: found / fixed
+- Exact caches before cd3d303 lack `exact_error_estimate` and were refused: any `exact_` key now
+  marks the exact solve (test with a pre-cd3d303 history).
+- The relative importance ESS check compared with the previous outer run, not the solver's
+  `ess_ref`, and refused accepted solves: dropped (a real accepted importance solve, seed 7,
+  min_ess_drop 0.8, now passes); the absolute `min_ess_frac` check added with boundary tests;
+  MC error growth named as not auditable.
+- Premise corrected: no real sampled cache lacks the audited columns; `setting_unaudited` and the
+  `, N unaudited` count removed, the warning kept as a defensive path.
+- `run_meanfield` audits from the memory-mapped history plus the hash, with no second
+  `require_exact_linear` and no second full load.
+- Restore completes every missing `HISTORY_KEYS` column (not only the guard ones);
+  `load_meanfield` does the same; an old checkpoint resumes end to end.
+- A malformed history is its own status (`malformed`) and error, not "stale"; public
+  `history_from_lists`; `exp status` reads each final.pt once (`read_payload`); the refusal
+  message names the failing check without guessing when it was solved; the warning points at the
+  caller; tests for h2 exactly at the bound and the exemplar defaults.

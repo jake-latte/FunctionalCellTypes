@@ -47,6 +47,7 @@ from fct.cache import (
     latest_checkpoint,
     read_config_hash,
     read_field,
+    read_payload,
 )
 from fct.config import (
     EXACT_LINEAR_FIELDS,
@@ -79,14 +80,14 @@ from fct.config import (
 )
 from fct.data import Dataset, get_dataset, make_dataset, task_dims
 from fct.meanfield import (
+    MalformedHistoryError,
     UnauditedCacheWarning,
     UnhealthyCacheError,
-    _history_from_lists,
     audit_history,
+    history_from_lists,
     meanfield_hash,
     require_exact_linear,
     run_meanfield,
-    unaudited_columns,
 )
 from fct.monitor import make_monitor
 from fct.schema import LatentBound, exclude_at_default, per_latent_bounds
@@ -156,7 +157,7 @@ EXP_OWNED_AXES = {
     "train.max_sample_bytes": "max_sample_bytes",
 }
 
-Status = Literal["done", "partial", "missing", "stale", "unhealthy"]
+Status = Literal["done", "partial", "missing", "stale", "unhealthy", "malformed"]
 Stage = Literal["train", "solve"]
 STAGES: tuple[Stage, ...] = ("train", "solve")
 
@@ -1084,45 +1085,36 @@ def setting_status(root: Path, exp: ExpConfig, setting: Setting, stage: Stage = 
     cfg = setting_config(exp, setting)
     if stage == "train":
         return _train_status(paths.train, cfg)
-    if _done_without_net(paths, cfg):
-        return "stale"
-    return _solve_status(paths.meanfield, cfg)
+    return _solve_state(paths, cfg)[0]
 
 
-def _solve_status(directory: Path, cfg: Config) -> Status:
-    """`_artefact_status` of the solve stage; a done solve whose history fails the current
-    health checks (`audit_history`) is "unhealthy", one whose history is of no known solver
-    stale. A final.pt without a history entry is not audited."""
-    status = _artefact_status(directory, meanfield_hash(cfg))
-    if status != "done":
-        return status
+def _solve_state(paths: CachePaths, cfg: Config) -> tuple[Status, list[str]]:
+    """The solve stage's status and, when it is "unhealthy", the audit's findings, from one
+    read of meanfield/final.pt. As `_artefact_status`, and stale also when a trained net exists
+    that the solve did not compare with (`_done_without_net`); a done solve whose history fails
+    the current health checks (`audit_history`) is "unhealthy", one whose history is of no
+    known solver "malformed". A final.pt without a history entry is not audited."""
+    final = paths.meanfield / "final.pt"
+    if not final.exists():
+        return ("partial" if latest_checkpoint(paths.meanfield) is not None else "missing"), []
     try:
-        history = read_field(directory / "final.pt", "history")
-        if history is None:
-            return "done"
+        payload = read_payload(final)
+    except ValueError:  # an unreadable final.pt cannot be reused, whatever config it had
+        return "stale", []
+    if payload.get("config_hash") != meanfield_hash(cfg):
+        return "stale", []
+    if (paths.train / "final.pt").exists() and payload.get("net_Phi") is None:
+        return "stale", []
+    history = payload.get("history")
+    if history is None:
+        return "done", []
+    try:
         with warnings.catch_warnings():  # a listing is not the place for the per-cache warning
             warnings.simplefilter("ignore", UnauditedCacheWarning)
-            findings = audit_history(_history_from_lists(history), cfg.meanfield.solver)
-    except ValueError:  # unreadable, or a history no solver wrote: nothing to reuse
-        return "stale"
-    return "unhealthy" if findings else "done"
-
-
-def setting_unaudited(root: Path, exp: ExpConfig, setting: Setting) -> bool:
-    """A finished solve (status "done") whose history lacks a column the audit reads, so a
-    check of the health audit was skipped (`unaudited_columns`). False without a solve, or
-    when its history is absent or of no known solver."""
-    cfg = setting_config(exp, setting)
-    if setting_status(root, exp, setting, "solve") != "done":
-        return False
-    final = cache_paths(setting_dir(root, setting)).meanfield / "final.pt"
-    try:
-        history = read_field(final, "history")
-        return history is not None and bool(
-            unaudited_columns(_history_from_lists(history), cfg.meanfield.solver)
-        )
-    except ValueError:
-        return False
+            findings = audit_history(history_from_lists(history), cfg.meanfield.solver)
+    except MalformedHistoryError:
+        return "malformed", []
+    return ("unhealthy", findings) if findings else ("done", [])
 
 
 def _train_status(train_dir: Path, cfg: Config) -> Status:
@@ -1439,13 +1431,15 @@ def run_setting(
             "ROOT or use a fresh one."
         )
     if status == "unhealthy":
-        findings = audit_history(
-            _history_from_lists(read_field(paths.meanfield / "final.pt", "history")),
-            cfg.meanfield.solver,
-        )
         raise UnhealthyCacheError(
             f"setting {index}: {directory}/meanfield/final.pt fails the solver's health "
-            "checks:\n  " + "\n  ".join(findings) + "\nDelete it to solve again."
+            "checks:\n  " + "\n  ".join(_solve_state(paths, cfg)[1]) + "\nDelete it to solve again."
+        )
+    if status == "malformed":
+        raise ExpError(
+            f"setting {index}: {directory}/meanfield/final.pt holds a history with neither the "
+            "sampled solver's columns (hmc_*) nor the exact linear solve's (exact_*), so it "
+            "cannot be audited; delete it to solve again."
         )
     if status == "done":
         if stage == "train":  # what an extension interrupted after its append (or backed out) left
