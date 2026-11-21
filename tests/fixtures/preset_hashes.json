@@ -1251,18 +1251,18 @@
    "d4f7d1c87c8a"
   ],
   "solve": [
-   "800d384e779f",
-   "192ff8febb91",
-   "86deba080542",
-   "34440c28096f",
-   "48e19b5c8728",
-   "893856e04fd8",
-   "94d28470bd4d",
-   "c7175d8c9e08",
-   "39dd22ace8f9",
-   "595fbddb6cab",
-   "222ec812e5fe",
-   "0ea63e9cc0b3"
+   "db3aa5aa978c",
+   "94775ca3fc49",
+   "90112803466e",
+   "82d186f71a44",
+   "466658deab60",
+   "b2aba04a337e",
+   "d8de8841b21f",
+   "141397394ad5",
+   "4eceea626610",
+   "af1c131ba1f4",
+   "d7137cbeccaf",
+   "c97edbf00fe0"
   ],
   "relpaths": [
    "linear_teacher/s0000_ortho+vm+center+latent_min-1_-1_-1+latent_max1_1_1_N128+lr0.0001",
@@ -1291,12 +1291,12 @@
    "0ac99bef5b22"
   ],
   "solve": [
-   "9f534080d2ba",
-   "dff2d72c74d4",
-   "d48d96d71c07",
-   "e89d133e78a5",
-   "6dc868af1f88",
-   "d565e943ab54"
+   "651f8fb4139b",
+   "ec9387879a5a",
+   "43dd5ad01544",
+   "da08002ecf40",
+   "cb1cb556c4fa",
+   "8879fe6bffb9"
   ],
   "relpaths": [
    "linear_teacher/s0000_ortho+vm+center+latent_min-1_-1_-1+latent_max1_1_1_N8+lr0.00625",
@@ -1328,21 +1328,21 @@
    "8bc1d3c3b9b2"
   ],
   "solve": [
-   "8082d9934eae",
-   "ca27484b31ee",
-   "d2eaa84c6f87",
-   "ea569c66079e",
-   "bcd3a3ec2a41",
-   "7fcd6b98487e",
-   "155615bae641",
-   "da231be80e06",
-   "64960706e2aa",
-   "05b40b3c6e79",
-   "858bd0de24c5",
-   "03a26b86a80f",
-   "92fe609793fb",
-   "2547e92aec3a",
-   "1cfb0b59b8ac"
+   "a47be580dbc8",
+   "49518fa4f55e",
+   "a3614718b5f7",
+   "2e2bb198865e",
+   "406bbcc4f90e",
+   "cc7f5b028eb1",
+   "33e86c635c7a",
+   "d5a856796034",
+   "02e69fc9831d",
+   "2740fb1585c9",
+   "cd28f1ac4fd7",
+   "fad02caa88ba",
+   "42510a059f52",
+   "ec2691cbfe7f",
+   "ec4439cfdc50"
   ],
   "relpaths": [
    "linear_teacher/s0000_ortho+vm+center+latent_min-1_-1_-1+latent_max1_1_1_N64+lr0.0002",
@@ -1374,12 +1374,12 @@
    "1a5d74f1d9c9"
   ],
   "solve": [
-   "21da7b2db966",
-   "68ea4e885be7",
-   "c3f75c49a7a0",
-   "378136f5fcd4",
-   "c96d792b6d31",
-   "ce188bc3bf81"
+   "b29476773850",
+   "aaeb68300638",
+   "d085acaf5e59",
+   "d650a43eb194",
+   "e1904cba9300",
+   "df4d6ac6d137"
   ],
   "relpaths": [
    "linear_teacher/s0000_ortho+vm+center+latent_min-1_-1_-1+latent_max1_1_1_N8+lr0.00625",
