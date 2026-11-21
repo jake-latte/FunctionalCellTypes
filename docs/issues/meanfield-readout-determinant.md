@@ -173,3 +173,8 @@ Found, and fixed (the new tests are in `tests/test_meanfield_readout_determinant
   regeneration script computes and checks both fixtures before writing either, and refuses
   presets without pins (and pins without presets), tested. `_as_real` refuses bool, numpy bool,
   str and bytes for the gain and gamma, tested. Over-long lines wrapped.
+- Suite after the merge (OMP_NUM_THREADS=4, one run, 12 min): 3505 passed, 2 skipped, 14 failed,
+  all in tests/test_exp_solve.py, whose merged-in status tests wrote final.pt without the record
+  (now stale by the record check). Their helpers now write the setting's record; that file then
+  passed in full (48). ruff: the pre-existing errors only (fct/exp.py TRY004, the notebook and
+  test_large_data_exp I001).

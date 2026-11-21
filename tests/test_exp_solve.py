@@ -64,13 +64,19 @@ def _solve_hash(exp, i):
     return meanfield_hash(setting_config(exp, expand(exp)[i]))
 
 
+def _record(exp, i):
+    """The record (`fct.meanfield._config_provenance`) a solve of setting i writes, which the
+    solve status checks after the hash."""
+    return mf._config_provenance(setting_config(exp, expand(exp)[i]))
+
+
 def _write_solved(root, exp, i, config_hash=None):
-    """A minimal meanfield/final.pt carrying the solve hash of setting i (or `config_hash`) and
-    the history of an exact linear solve."""
+    """A minimal meanfield/final.pt carrying the solve hash of setting i (or `config_hash`), its
+    record and the history of an exact linear solve."""
     history = {"outer_step": [0], "exact_resid": [np.zeros(1)]}
     save_artefact(
         _dirs(root, exp, i).meanfield / "final.pt",
-        {"history": mf._history_to_lists(history)},
+        {"history": mf._history_to_lists(history)} | _record(exp, i),
         config_hash or _solve_hash(exp, i),
     )
 
@@ -475,7 +481,7 @@ def test_cli_init_sets_the_solver_by_dotted_key(tmp_path, capsys):
 def _write_solved_with_history(root, exp, i, history):
     save_artefact(
         _dirs(root, exp, i).meanfield / "final.pt",
-        {"history": mf._history_to_lists(history)},
+        {"history": mf._history_to_lists(history)} | _record(exp, i),
         _solve_hash(exp, i),
     )
 
@@ -547,7 +553,8 @@ def test_cli_status_counts_malformed_solves_on_their_own(small, root, capsys):
 def test_the_solve_status_reads_each_final_once(small, tmp_path, monkeypatch):
     save_artefact(
         _dirs(tmp_path, small, 0).meanfield / "final.pt",
-        {"history": mf._history_to_lists(_sampled_history(1.0)), "net_Phi": torch.zeros(1)},
+        {"history": mf._history_to_lists(_sampled_history(1.0)), "net_Phi": torch.zeros(1)}
+        | _record(small, 0),
         _solve_hash(exp=small, i=0),
     )
     train_final = _dirs(tmp_path, small, 0).train / "final.pt"
@@ -566,7 +573,8 @@ def test_the_solve_status_reads_each_final_once(small, tmp_path, monkeypatch):
 
 
 def test_a_final_without_a_history_is_malformed(small, tmp_path):
-    save_artefact(_dirs(tmp_path, small, 0).meanfield / "final.pt", {"x": 0}, _solve_hash(small, 0))
+    payload = {"x": 0} | _record(small, 0)
+    save_artefact(_dirs(tmp_path, small, 0).meanfield / "final.pt", payload, _solve_hash(small, 0))
     assert _status(tmp_path, small, 0, "solve") == "malformed"
 
 
