@@ -40,6 +40,7 @@ The problem constants come from `MeanFieldConfig`, everything about how it is so
 
 import math
 import time
+import warnings
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -160,6 +161,12 @@ class UnhealthySolveError(RuntimeError):
     message names the checks that failed and their values."""
 
 
+class UnhealthyCacheError(StaleCacheError):
+    """A cached solve whose recorded outer-gradient runs fail checks the current solver makes
+    (`audit_history`): the solver would have retaken or rejected those steps. Opt out with
+    `allow_unhealthy=True` to inspect it."""
+
+
 class UnconvergedSolveError(RuntimeError):
     """The solve did not reach a saddle point.
     Exact linear solve: the damped iteration stopped at its damping floor or sweep cap, or the
@@ -203,6 +210,178 @@ def require_exact_linear(phi: Activation | str, cfg: MeanFieldConfig) -> None:
             "sampled linear single site: deliberately disabled until it is checked against the "
             "exact Gaussian single site; set meanfield.linear_single_site to 'exact'"
         )
+
+
+# ----------------------------------------------------------------------------- health predicates
+# Each check of the sampler's health that the cache audit can repeat is one predicate, used by
+# the solver (`_health_failures`, `_accept_point`) and by the audit (`_row_findings`), so that
+# strictness and the handling of NaN cannot differ between them.
+def _h2_ok(ratio: float, bound: float) -> bool:
+    """The sample scale ||h||²/P over the prior's is within `bound` (a NaN fails)."""
+    return ratio <= bound
+
+
+def _div_frac(n_divergent: float, n_chains: int, n_trans: int) -> float:
+    """The fraction of divergent transitions of a run of n_trans transitions of n_chains."""
+    return n_divergent / (n_chains * n_trans)
+
+
+def _div_ok(frac: float, bound: float) -> bool:
+    """The divergent fraction is within `bound` (a NaN fails)."""
+    return frac <= bound
+
+
+def _reset_ok(n_reset: float) -> bool:
+    """No chain was reset."""
+    return n_reset == 0
+
+
+def _ess_floor_ok(ess: float, floor: float) -> bool:
+    """The ESS fraction reaches `floor` (a NaN passes: nothing is known to be below it)."""
+    return not ess < floor
+
+
+# ----------------------------------------------------------------------------- cache audit
+# The history columns the audit reads in some configuration. A column of these is never
+# completed with NaN on restore: NaN would read as a failure of h2 and resets.
+AUDITED_COLUMNS = ("hmc_h2_ratio", "hmc_div", "hmc_reset", "hmc_ess_frac")
+
+
+def _audit_columns(solver: SolverConfig) -> tuple[str, ...]:
+    """The history columns the audit reads under `solver.sampler`."""
+    if solver.sampler == "importance":
+        return ("hmc_h2_ratio", "hmc_ess_frac")
+    return ("hmc_h2_ratio", "hmc_div", "hmc_reset")
+
+
+def _step_label(history: History, k: int, layer: int) -> str:
+    return f"outer step {history['outer_step'][k]}, layer {layer}"
+
+
+def _row_findings(history: History, k: int, solver: SolverConfig) -> list[str]:
+    """What outer step index k's recorded outer-gradient run fails, per layer; the same
+    checks and messages as `_health_failures` and `_accept_point`, on the columns the history
+    holds."""
+    found = []
+    if "hmc_h2_ratio" in history:
+        for layer, ratio in enumerate(np.asarray(history["hmc_h2_ratio"][k], dtype=float)):
+            if not _h2_ok(ratio, solver.max_h2_prior_ratio):
+                found.append(
+                    f"{_step_label(history, k, layer)}: h2/prior {ratio:.3g} > "
+                    f"max_h2_prior_ratio={solver.max_h2_prior_ratio:g}"
+                )
+    if solver.sampler == "importance":
+        if "hmc_ess_frac" in history:
+            for layer, ess in enumerate(np.asarray(history["hmc_ess_frac"][k], dtype=float)):
+                if not _ess_floor_ok(ess, solver.min_ess_frac):
+                    found.append(
+                        f"{_step_label(history, k, layer)}: ESS fraction {ess:.3g} < "
+                        f"min_ess_frac={solver.min_ess_frac:g}"
+                    )
+        return found
+    if "hmc_div" in history:
+        for layer, div in enumerate(history["hmc_div"][k]):
+            frac = _div_frac(div, solver.n_chains, solver.n_trans_outer)
+            if not _div_ok(frac, solver.max_div_frac):
+                found.append(
+                    f"{_step_label(history, k, layer)}: divergent fraction "
+                    f"{frac:.3g} > max_div_frac={solver.max_div_frac:g}"
+                )
+    if "hmc_reset" in history:
+        for layer, reset in enumerate(history["hmc_reset"][k]):
+            if not _reset_ok(reset):
+                found.append(f"{_step_label(history, k, layer)}: {reset:g} chain resets")
+    return found
+
+
+class UnauditedCacheWarning(UserWarning):
+    """A cached sampled solve lacks a history column the audit reads, so that check was
+    skipped."""
+
+
+class MalformedHistoryError(ValueError):
+    """A history with neither the sampled solver's columns (hmc_*) nor the exact linear
+    solve's (exact_*): which solver wrote it, and so what to audit, is unknown."""
+
+
+def _is_sampled(history: History) -> bool:
+    """Whether `history` is a sampled solve's (hmc_* columns) rather than the exact linear
+    solve's (any exact_* column); MalformedHistoryError for neither."""
+    if any(k.startswith("hmc_") for k in history):
+        return True
+    if any(k.startswith("exact_") for k in history):
+        return False
+    raise MalformedHistoryError(
+        "history holds neither the sampled solver's columns (hmc_*) nor the exact linear "
+        "solve's (exact_*), so which solver wrote it is unknown"
+    )
+
+
+def _unaudited_columns(history: History, solver: SolverConfig) -> list[str]:
+    """The history columns `audit_history` reads under `solver` that `history` lacks (their
+    checks are skipped); empty for the exact linear solve, which has nothing to audit.
+    MalformedHistoryError for a history of neither kind."""
+    if not _is_sampled(history):
+        return []
+    return [c for c in _audit_columns(solver) if c not in history]
+
+
+def _warn_unaudited(history: History, solver: SolverConfig, stacklevel: int) -> None:
+    """One UnauditedCacheWarning per skipped column; `stacklevel` counts from this function."""
+    for column in _unaudited_columns(history, solver):
+        warnings.warn(
+            f"the history has no column {column!r}: the check that reads it was skipped",
+            UnauditedCacheWarning,
+            stacklevel=stacklevel,
+        )
+
+
+def _findings(history: History, solver: SolverConfig) -> list[str]:
+    """`audit_history` without the warnings: the findings of every step of a sampled history, none
+    for the exact linear solve."""
+    if not _is_sampled(history):
+        return []
+    return [f for k in range(len(history["outer_step"])) for f in _row_findings(history, k, solver)]
+
+
+def audit_history(history: History, solver: SolverConfig) -> list[str]:
+    """The outer steps and layers of a recorded solve whose outer-gradient run fails a check
+    the history lets one repeat, one line each (empty: no finding).
+
+    Sampled solve, per `solver`: h2/prior above max_h2_prior_ratio; under HMC a reset, or
+    divergences above max_div_frac of the chains x n_trans_outer transitions; under importance
+    sampling an ESS fraction below min_ess_frac. A column the history lacks skips its check
+    with an `UnauditedCacheWarning` naming it; the others run.
+
+    Not auditable, since each compares with a reference the history does not hold: the
+    step-to-step h2 growth (the inner point before), the HMC step-size collapse (`eps_ref`,
+    the warm-up step size), the importance ESS drop (`ess_ref`, the ESS of the last accepted
+    inner point, which is not the previous outer run's) and the MC error growth (`mc_ref`). A
+    cache can pass this audit and still differ from a fresh solve through them. The exact
+    linear solve (any exact_* column) records no sampler columns and runs no sampler, so it has
+    nothing to audit. MalformedHistoryError for a history of neither kind."""
+    _warn_unaudited(history, solver, stacklevel=3)
+    return _findings(history, solver)
+
+
+def check_cache_health(
+    history: History, solver: SolverConfig, where: Path, allow_unhealthy: bool, log: Log
+) -> None:
+    """Refuse (UnhealthyCacheError) a cached solve whose history `audit_history` finds
+    unhealthy; with `allow_unhealthy`, log the findings and go on. A warning for a skipped
+    column points at the caller of the public function that called this (stacklevel 4)."""
+    _warn_unaudited(history, solver, stacklevel=4)
+    findings = _findings(history, solver)
+    if not findings:
+        return
+    listing = "\n  ".join(findings)
+    if allow_unhealthy:
+        log(f"WARNING: {where} fails the solver's health checks (allow_unhealthy):\n  {listing}")
+        return
+    raise UnhealthyCacheError(
+        f"{where}: the recorded outer-gradient runs fail the solver's health checks:\n  "
+        f"{listing}\nDelete it to solve again, or pass allow_unhealthy=True to inspect it."
+    )
 
 
 # ----------------------------------------------------------------------------- public results
@@ -636,7 +815,7 @@ def _accept_point(
     if c.sampler != "importance":
         return
     ess = diag["ess_frac"]
-    if ess < c.min_ess_frac:
+    if not _ess_floor_ok(ess, c.min_ess_frac):
         raise InadequateSamplerError(
             f"importance sampling from the prior is inadequate for this problem: at {where}, "
             f"layer {l} has ESS fraction {ess:.2g} < min_ess_frac={c.min_ess_frac:g} (P={prob.P}; "
@@ -728,7 +907,7 @@ def _health_failures(
             f"h2 growth {growth:.3g} > max_h2_growth={cfg.max_h2_growth:g}",
         ),
         (
-            ratio <= cfg.max_h2_prior_ratio,
+            _h2_ok(ratio, cfg.max_h2_prior_ratio),
             "h2_prior",
             f"h2/prior {ratio:.3g} > max_h2_prior_ratio={cfg.max_h2_prior_ratio:g}",
         ),
@@ -738,15 +917,15 @@ def _health_failures(
         message = f"ESS fraction {ess:.3g} < min_ess_drop x before = {floor:.3g}"
         checks.append((ess >= floor, "ess_drop", message))
     else:
-        div_frac = diag["n_divergent"] / (cfg.n_chains * n_tr)
+        div_frac = _div_frac(diag["n_divergent"], cfg.n_chains, n_tr)
         eps_min = cfg.eps_collapse * before.eps
         checks += [
             (
-                div_frac <= cfg.max_div_frac,
+                _div_ok(div_frac, cfg.max_div_frac),
                 "divergences",
                 f"divergent fraction {div_frac:.3g} > max_div_frac={cfg.max_div_frac:g}",
             ),
-            (diag["n_reset"] == 0, "resets", f"{diag['n_reset']} chain resets"),
+            (_reset_ok(diag["n_reset"]), "resets", f"{diag['n_reset']} chain resets"),
             (
                 diag["eps"] >= eps_min,
                 "eps_collapse",
@@ -1375,10 +1554,34 @@ def _history_to_lists(history: History) -> History:
     }
 
 
-def _history_from_lists(history: History) -> History:
+def history_from_lists(history: History) -> History:
+    """The inverse of `_history_to_lists`: per-layer entries are numpy arrays again."""
     return {
         k: [np.asarray(v) for v in vs] if k in _ARRAY_KEYS else list(vs)
         for k, vs in history.items()
+    }
+
+
+def _payload_history(payload: dict, path: Path) -> History:
+    """The history of a saved solve as numpy entries; MalformedHistoryError if it has none."""
+    if payload.get("history") is None:
+        raise MalformedHistoryError(f"{path} holds no history, so it cannot be audited or read")
+    return history_from_lists(payload["history"])
+
+
+def complete_history(history: History, L: int) -> History:
+    """`history` with NaN (per layer for the per-layer columns, a scalar otherwise) in every
+    column of a sampled solve that it lacks, for every step. A checkpoint saved before a
+    column existed would otherwise stay without it, since a step appends only the keys the
+    history has. Left out: the net columns, which exist only when a net was given, and the
+    columns the audit reads (`AUDITED_COLUMNS`), whose absence the audit reports and whose NaN it
+    would read as a failure."""
+    n_steps = len(history["outer_step"])
+    skipped = set(NET_KEYS) | set(AUDITED_COLUMNS)
+    missing = [k for k in HISTORY_KEYS if k not in history and k not in skipped]
+    return history | {
+        k: [np.full(L, np.nan) if k in _ARRAY_KEYS else float("nan") for _ in range(n_steps)]
+        for k in missing
     }
 
 
@@ -1447,7 +1650,7 @@ def _restore_state(
         # Older checkpoints have no mc_ref. The next inner ascent's first run sets it before
         # any step is judged against it, so it is saved for completeness only.
         mc_ref=list(payload.get("mc_ref", [float("nan")] * prob.L)),
-        history=_history_from_lists(payload["history"]),
+        history=complete_history(history_from_lists(payload["history"]), prob.L),
         mse_net=payload["mse_net"],
         net_Phi=payload["net_Phi"],
         elapsed=payload["elapsed"],
@@ -1480,6 +1683,7 @@ def solve(
     config_hash: str = "",
     on_outer: OnOuter | None = None,
     readout_gain: float = 1.0,
+    allow_unhealthy: bool = False,
 ) -> SolveResult:
     """Solve the saddle point of S(Φ, Φ̂) for a linear network, exactly.
 
@@ -1508,6 +1712,10 @@ def solve(
     not D_out, which sets the gain of "sqrt_D_over_N"). A final.pt written before the record
     existed has no gain and counts as 1.0, the only gain of the "N" readout; its constants are
     not compared.
+
+    A final.pt that is returned is then audited (`audit_history`): UnhealthyCacheError if it
+    fails the current health checks, unless `allow_unhealthy` logs the findings instead;
+    MalformedHistoryError if it holds no history.
     """
     require_exact_linear(phi, cfg)
     _check_single_net(net)
@@ -1518,8 +1726,9 @@ def solve(
     if final is not None and final.exists():
         payload = load_artefact(final, config_hash, prob.dev)
         _check_provenance(payload, prob, final)
-        log(f"loaded finished solve from {final} ({len(payload['history']['outer_step'])} sweeps)")
-        history = _history_from_lists(payload["history"])
+        history = _payload_history(payload, final)
+        check_cache_health(history, cfg.solver, final, allow_unhealthy, log)
+        log(f"loaded finished solve from {final} ({len(history['outer_step'])} sweeps)")
         return SolveResult(payload["Phi"].to(F64), payload["Phi_hat"].to(F64), history, [])
     result, net_Phi = _solve_exact(prob, net, log, on_outer)
     if final is not None:
@@ -1684,6 +1893,7 @@ def _solve_sampled(
     checkpoint_dir: Path | None = None,
     config_hash: str = "",
     on_outer: OnOuter | None = None,
+    allow_unhealthy: bool = False,
 ) -> SolveResult:
     """The sampled solve: not reachable from the public API (`solve` raises for every case it
     would serve: a nonlinear phi, or a linear one with linear_single_site="sampled"), and kept
@@ -1758,6 +1968,9 @@ def _solve_sampled(
     else:
         payload = load_artefact(saved, config_hash, prob.dev)
         _check_provenance(payload, prob, saved)
+        if saved.name == FINAL_NAME:
+            history = _payload_history(payload, saved)
+            check_cache_health(history, cfg.solver, saved, allow_unhealthy, log)
         st = _restore_state(prob, payload, gen, saved, with_net=net is not None)
         if saved.name == FINAL_NAME:
             log(f"loaded finished solve from {saved} ({st.outer} outer steps)")
@@ -1824,9 +2037,12 @@ def run_meanfield(
     cache_dir: Path,
     log: Log = print,
     on_outer: OnOuter | None = None,
+    allow_unhealthy: bool = False,
 ) -> SolveResult:
     """Solve on the first cfg.meanfield.n_points training points, caching under
-    CACHE_DIR/meanfield (returns final.pt if present).
+    CACHE_DIR/meanfield (returns final.pt if present, once its hash, provenance and health
+    audit pass: `solve` raises StaleCacheError, then UnhealthyCacheError, unless `allow_unhealthy`
+    logs the findings instead).
     The constants of the action follow the network (`network_constants`, beta from
     `resolve_beta`) unless `meanfield` sets them.
     `on_outer` is passed to `solve`.
@@ -1858,16 +2074,28 @@ def run_meanfield(
         config_hash=meanfield_hash(cfg),
         on_outer=on_outer,
         readout_gain=gain,
+        allow_unhealthy=allow_unhealthy,
     )
 
 
 def load_meanfield(
-    cache_dir: Path, cfg: Config, device: torch.device | str
+    cache_dir: Path,
+    cfg: Config,
+    device: torch.device | str,
+    allow_unhealthy: bool = False,
+    log: Log = print,
 ) -> tuple[torch.Tensor, torch.Tensor, History]:
     """(Φ, Φ̂, history) of a finished solve; history entries are numpy arrays again.
-    Raises FileNotFoundError if there is no result, StaleCacheError if the config changed."""
+    Raises FileNotFoundError if there is no result, StaleCacheError if the config changed,
+    UnhealthyCacheError (a StaleCacheError) if `audit_history` finds the solve fails the
+    current health checks; `allow_unhealthy` returns it anyway, logging the findings. A sampled
+    history lacking columns gets NaN in them (`complete_history`)."""
     path = cache_paths(cache_dir).meanfield / FINAL_NAME
     if not path.exists():
         raise FileNotFoundError(f"{path} does not exist; run `python -m fct solve` first")
     payload = load_artefact(path, meanfield_hash(cfg), device)
-    return payload["Phi"], payload["Phi_hat"], _history_from_lists(payload["history"])
+    history = _payload_history(payload, path)
+    check_cache_health(history, cfg.meanfield.solver, path, allow_unhealthy, log)
+    if _is_sampled(history):  # the same columns as a restored checkpoint has
+        history = complete_history(history, payload["Phi"].shape[0])
+    return payload["Phi"], payload["Phi_hat"], history

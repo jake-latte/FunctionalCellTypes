@@ -70,11 +70,13 @@ from fct.exp_migrate import MigrationError, migrate_exp
 from fct.exp_migrate_lr import migrate_lr
 from fct.meanfield import (
     InadequateSamplerError,
+    MalformedHistoryError,
     NonlinearMeanFieldDeferred,
     ReadoutUnsupportedError,
     SampledLinearSingleSiteDisabled,
     SpatialPriorUnsupportedError,
     UnconvergedSolveError,
+    UnhealthyCacheError,
     UnhealthySolveError,
     load_meanfield,
     net_kernels,
@@ -210,11 +212,13 @@ def cmd_train(args: argparse.Namespace) -> int:
 USER_FIXABLE_ERRORS = (
     ExpError,
     InadequateSamplerError,
+    MalformedHistoryError,
     NonlinearMeanFieldDeferred,
     ReadoutUnsupportedError,
     SampledLinearSingleSiteDisabled,
     SpatialPriorUnsupportedError,
     UnconvergedSolveError,
+    UnhealthyCacheError,
     UnhealthySolveError,
 )
 
@@ -273,6 +277,8 @@ def _load_meanfield(cache_dir: Path, cfg: Config) -> tuple[Tensor, Tensor, Histo
         return load_meanfield(cache_dir, cfg, resolve_device(cfg))
     except FileNotFoundError as err:
         raise CliError(f"{err}; run `python -m fct solve {cache_dir}` first") from err
+    except MalformedHistoryError as err:
+        raise CliError(str(err)) from err
 
 
 def _draw_learning(i: _Inputs) -> Figure:
@@ -474,7 +480,13 @@ def cmd_exp_status(args: argparse.Namespace) -> int:
         sum(state == kind for _, state, _, _ in states)
         for kind in ("done", "partial", "missing", "stale")
     ]
-    print("{} done, {} partial, {} missing, {} stale".format(*counts))
+    # states of a finished solve beyond the four, counted apart and shown only when there is one
+    tail = "".join(
+        f", {n} {kind}"
+        for kind in ("unhealthy", "malformed")
+        if (n := sum(state == kind for _, state, _, _ in states))
+    )
+    print("{} done, {} partial, {} missing, {} stale".format(*counts) + tail)
     return 0
 
 
