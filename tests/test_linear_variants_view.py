@@ -455,3 +455,26 @@ def test_every_section_runs_on_a_tiny_setting_of_each_regime(
             vv.predictor_agreement(red, mf.predictor)
             if setting.task != "(ii)":
                 assert mf.distance["xx"].kernel.max() < 1e-8  # float64 tiny data
+
+
+def test_the_mean_field_is_solved_on_every_training_point_whatever_exp_json_records(finite_root):
+    """Experiments initialised before the exact solve took all points record n_points = 100."""
+    import json
+
+    path = finite_root / "exp.json"
+    exp = json.loads(path.read_text())
+    exp.setdefault("meanfield", {})["n_points"] = 20
+    path.write_text(json.dumps(exp))
+    setting = vv.variant_settings(finite_root)[0]
+    assert setting.cfg.meanfield.n_points == 20
+    mf = vv.setting_meanfield(setting)
+    assert mf.general.shape == (setting.P, setting.P)
+
+
+def test_kernel_agreement_refuses_kernels_on_a_subset_of_the_points():
+    ds = _dataset(_cfg())
+    frame = vv.data_frame(ds.x, torch.finfo(F64).eps)
+    red = _reduction_about(ds.x @ ds.x.T, ds.x @ ds.x.T, frame)
+    small = torch.eye(10, dtype=F64)
+    with pytest.raises(ValueError, match="training points"):
+        vv.kernel_agreement(red, small, small, 0.1)

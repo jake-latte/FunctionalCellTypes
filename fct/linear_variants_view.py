@@ -59,10 +59,11 @@ import torch
 from torch import Tensor
 
 from fct import ansatz_meanfield as am
+from fct import large_data as ld
 from fct import large_data_view as lv
 from fct import modularity as md
 from fct.activations import identity
-from fct.cache import cache_paths
+from fct.cache import cache_paths, read_field
 from fct.config import Config, resolve_dtype
 from fct.data import make_dataset
 from fct.exp import load_exp
@@ -205,6 +206,13 @@ def _require_done(setting: VariantSetting) -> None:
 
 
 # =========================================================================== data
+
+
+def loss_curves(setting: VariantSetting) -> lv.LossCurves:
+    """Each chain's loss over training (final.pt's history) and the sample epochs."""
+    _require_done(setting)
+    final = cache_paths(setting.base.directory).train / "final.pt"
+    return lv.curves_of(read_field(final, "history"), sample_epochs(setting.cfg.train))
 
 
 def setting_data(setting: VariantSetting, n_held_out: int = N_HELD_OUT) -> lv.SettingData:
@@ -781,9 +789,13 @@ def solve_meanfield(cfg: Config, train: Dataset) -> MeanField:
 
 
 def setting_meanfield(setting: VariantSetting) -> MeanField:
-    """`solve_meanfield` of a setting on the training set it trained on, generated in the run's
-    dtype exactly as training saw it."""
+    """`solve_meanfield` of a setting on every one of its P training points, generated in the
+    run's dtype exactly as training saw it. `meanfield.n_points` is cleared whatever the
+    experiment's exp.json records: the comparison with the samples is on all P points (the
+    networks' α), and experiments initialised before the exact solve took all points by default
+    record n_points = 100 there, which would make a 100-point subset problem."""
     cfg = setting.cfg
+    cfg = cfg.model_copy(update={"meanfield": cfg.meanfield.model_copy(update={"n_points": None})})
     return solve_meanfield(
         cfg, make_dataset(cfg.data, torch.device("cpu"), resolve_dtype(cfg.dtype))
     )
@@ -825,6 +837,11 @@ def kernel_agreement(red: Reduction, target: Tensor, prior: Tensor, rtol: float)
     """`KernelAgreement` of the reduction's chains against `target` (P, P), with `prior` (the
     saddle point without data) for the learned scale and `rtol` the gap of `span_groups`."""
     frame, P = red.frame, red.frame.U.shape[0]
+    if target.shape != (P, P) or prior.shape != (P, P):
+        raise ValueError(
+            f"the kernels must be on the P = {P} training points, got {tuple(target.shape)} "
+            f"and {tuple(prior.shape)} (a subset solve?)"
+        )
     T, outside = to_frame(frame, target)
     T_prior, _ = to_frame(frame, prior)
     chains = red.phi.mean(1)  # (B, r, r): Frobenius norms are those of the P x P lifts
@@ -871,3 +888,145 @@ def predictor_agreement(red: Reduction, target: Tensor) -> tuple[float, float, f
     d = math.sqrt(max(sq, 0.0))
     raw = float(torch.linalg.norm(chains.mean(0) - target)) / norm
     return raw, d / norm, sq_se / (2 * d * norm) if d > 0 else float("nan")
+
+
+# =========================================================================== composed
+
+
+@dataclass(frozen=True)
+class FrameMeanField:
+    """A `MeanField` with its kernels in the data frame (r x r: the general, the saddle point
+    without data, and each ansatz's) and the relative part of each outside the frame, so that
+    a notebook can hold every setting's at once (the P x P kernels are 32 MB each at
+    P = 2048)."""
+
+    general: Tensor
+    prior: Tensor
+    ansatz: dict[str, Tensor]
+    outside: dict[str, float]
+    general_sweeps: int
+    ansatz_sweeps: dict[str, int]
+    distance: dict[str, am.AnsatzDistance]
+    gamma: float
+    alpha: float
+    commutator: float
+
+
+def meanfield_in_frame(mf: MeanField, frame: Frame) -> FrameMeanField:
+    """`FrameMeanField` of `mf` in `frame`."""
+    general, out_g = to_frame(frame, mf.general)
+    prior, out_p = to_frame(frame, mf.prior)
+    ansatz = {k: to_frame(frame, v) for k, v in mf.ansatz.items()}
+    return FrameMeanField(
+        general=general,
+        prior=prior,
+        ansatz={k: v[0] for k, v in ansatz.items()},
+        outside={"general": out_g, "prior": out_p, **{k: v[1] for k, v in ansatz.items()}},
+        general_sweeps=mf.general_sweeps,
+        ansatz_sweeps=mf.ansatz_sweeps,
+        distance=mf.distance,
+        gamma=mf.gamma,
+        alpha=mf.alpha,
+        commutator=mf.commutator,
+    )
+
+
+@dataclass(frozen=True)
+class Analysis:
+    """Everything the notebook shows of one setting, small enough to hold for all of them:
+    the reduction, section 1's errors, section 2's tuning per chain (last sample and prior),
+    the data spectra (section 4), the mean field in the frame, the agreement of the samples'
+    kernel and outputs with it (section 5) and the chains' eigenvectors against its (sections
+    3 and 5)."""
+
+    setting: VariantSetting
+    reduction: Reduction
+    errors: ErrorSummary
+    tuning: list[ChainTuning]
+    tuning_prior: list[ChainTuning]
+    spectra: ld.DataSpectra
+    meanfield: FrameMeanField
+    agreement: KernelAgreement
+    predictor: tuple[float, float, float]
+    modes: ChainModes
+
+
+def analyse(
+    setting: VariantSetting,
+    rtol: float = 0.1,
+    n_bins: int = 10,
+    n_shuffles: int = 5,
+    n_held_out: int = N_HELD_OUT,
+    device: str = "cpu",
+) -> Analysis:
+    """`Analysis` of a done setting: `rtol` the relative gap below which eigenvalues form one
+    span (`span_groups`), `n_bins` and `n_shuffles` those of the MI, `n_held_out` the held-out
+    points of the errors and the tuning, `device` where the samples are reduced."""
+    red = setting_reduction(setting, device)
+    data = setting_data(setting, n_held_out)
+    mf = setting_meanfield(setting)
+    kw = {"n_bins": n_bins, "n_shuffles": n_shuffles}
+    return Analysis(
+        setting=setting,
+        reduction=red,
+        errors=error_summary(red, data),
+        tuning=setting_tuning(red, data.test, "last", **kw),
+        tuning_prior=setting_tuning(red, data.test, "init", **kw),
+        spectra=ld.data_spectra(data.train.x, data.train.y, eps=_frame_eps(setting.cfg)),
+        meanfield=meanfield_in_frame(mf, red.frame),
+        agreement=kernel_agreement(red, mf.general, mf.prior, rtol),
+        predictor=predictor_agreement(red, mf.predictor),
+        modes=chain_modes(red, mf.general, rtol),
+    )
+
+
+def summary_row(a: Analysis) -> dict[str, float | int | str | bool]:
+    """The headline numbers of one setting, flat (for the notebook's summary table and the
+    results CSV): sizes, section 1's errors and verdict, section 2's corrected MIR, axis
+    alignment and MI-overlap contrast (samples and prior), section 4's commutator, section 5's
+    agreement and section 6's ansatz distances."""
+    e, g, mf = a.errors, a.agreement, a.meanfield
+    post, prior = tuning_summary(a.tuning), tuning_summary(a.tuning_prior)
+    s = a.setting
+    xx, yy = mf.distance["xx"], mf.distance["yy"]
+    return {
+        "regime": s.regime,
+        "task": s.task,
+        "index": s.index,
+        "N": s.N,
+        "P": s.P,
+        "D": s.D_in,
+        "gamma": mf.gamma,
+        "single_test_mse": float(e.single_test.mean()),
+        "post_test_mse": e.post_test,
+        "post_test_mse_se": e.post_test_se,
+        "baseline_train_mean": e.baseline.mean_test,
+        "baseline_zero": e.baseline.zero_test,
+        "margin_se": e.margin_se,
+        "solved": e.solved,
+        "mir_corrected": post.mean["mir_corrected"],
+        "mir_corrected_se": post.se["mir_corrected"],
+        "mir_corrected_prior": prior.mean["mir_corrected"],
+        "mir_corrected_prior_se": prior.se["mir_corrected"],
+        "alignment": post.mean["alignment"],
+        "alignment_prior": prior.mean["alignment"],
+        "mi_contrast": post.mean["mi_contrast"],
+        "mi_contrast_prior": prior.mean["mi_contrast"],
+        "commutator": mf.commutator,
+        "mf_sweeps": mf.general_sweeps,
+        "phi_distance_raw": g.distance_raw,
+        "phi_distance": g.distance,
+        "phi_distance_se": g.distance_se,
+        "phi_noise": g.noise,
+        "phi_of_learned": g.of_learned,
+        "trace": g.trace[0],
+        "trace_se": g.trace[1],
+        "trace_mf": g.trace_target,
+        "trace_prior": g.trace_prior,
+        "outputs_distance_raw": a.predictor[0],
+        "outputs_distance": a.predictor[1],
+        "ansatz_xx": float(xx.kernel.max()),
+        "ansatz_yy": float(yy.kernel.max()),
+        "ansatz_xx_of_learned": float(np.nanmax(xx.of_learned)),
+        "ansatz_xx_predictor": xx.predictor,
+    }
