@@ -148,7 +148,21 @@ in `config.HEALTH_BOUND_DEFAULTS` (100), so the default hashes are those of a so
 the health checks themselves: the check of the outer-gradient run (`meanfield._outer_run`, below) and the bound can
 change the result of an existing config wherever they trip (an outer run with escaped chains, divergences, resets, a
 step-size collapse or an ESS drop), and a cached solve written by code without them keeps its hash. Solves they never
-trip are unchanged (the pinned solves and the tanh exemplar at its defaults, checked number for number). Every
+trip are unchanged (the pinned solves and the tanh exemplar at its defaults, checked number for number).
+Moving the hashes would reject every cache, including the large majority the checks never touch, so a cached solve is
+**audited** instead (`meanfield.audit_history`, run by `load_meanfield` and by `run_meanfield` on a cache hit). It
+repeats on the recorded history the checks of the outer-gradient run that the history lets one repeat, per outer step
+and layer: `hmc_h2_ratio` above `max_h2_prior_ratio`; under HMC a `hmc_reset`, or `hmc_div` above `max_div_frac` of
+`n_chains x n_trans_outer`; under importance sampling an `hmc_ess_frac` below `min_ess_drop` times that of the step
+before (the solver compares with the accepted point before, the history holds only the step before). **Not
+auditable**: the step-to-step h2 growth (it needs the inner point before) and the step-size collapse (it needs the
+warm-up step size `eps_ref`), neither of which the history stores, so a cache can pass the audit and still differ from
+a fresh solve there. A sampled history lacking a column the audit reads is a finding (that check cannot be made); the
+exact linear solve records no sampler columns and runs no sampler, so it is not audited. A failing audit raises
+`UnhealthyCacheError` (a `StaleCacheError`) naming steps, layers and values; `allow_unhealthy=True` returns the cache and
+logs the findings. `exp status --stage solve` lists such a solve as `unhealthy` (counted apart), `fct solve` and
+`exp run` refuse it in one line. A checkpoint written before `n_retry_outer_run` / `outer_run_dropped` existed resumes
+with those columns backfilled as NaN (not recorded) for its steps. Every
 solver field is in exactly one of the four lists or in `config.UNHASHED_SOLVER_FIELDS` (`tilt_tripwire_resid`, `tilt_tripwire_steps`, a check on
 the result that changes no number of it; a test enforces it), so a new field has to be given a hash rule explicitly. The train and analysis hashes never include the meanfield section, so solver settings never make a training
 cache stale.
@@ -909,7 +923,7 @@ def _solve_sampled(...same signature...) -> SolveResult
     # resume from its latest ckpt_*.pt (ValueError if it was written with a net and `net` is None, or vice
     # versa); write ckpt_<outer:05d>.pt every cfg.save_int outer steps and final.pt at the end, which then
     # replaces the checkpoints; every checkpoint stores cfg.model_dump() as "meanfield_config" for provenance
-def run_meanfield(cfg: Config, dataset: Dataset, net: MLP, cache_dir: Path, log=print, on_outer=None) -> SolveResult
+def run_meanfield(cfg: Config, dataset: Dataset, net: MLP, cache_dir: Path, log=print, on_outer=None, allow_unhealthy=False) -> SolveResult
     # raises require_exact_linear's errors first (net.phi, linear_single_site), then ReadoutUnsupportedError
     # (net.readout != "N"), then SpatialPriorUnsupportedError (a ValueError) when cfg.spatial is set, before touching the cache: the solver knows only the iid prior;
     # `python -m fct solve` and `python -m fct exp run` (with or without --index) report it as a one-line error
@@ -920,7 +934,8 @@ def run_meanfield(cfg: Config, dataset: Dataset, net: MLP, cache_dir: Path, log=
 def net_kernels(net: MLP, dataset: Dataset, cfg: Config) -> Tensor   # (L, P, P) float64
     # the trained net's empirical_kernels on exactly the solver's inputs (same slicing code as run_meanfield)
     # the net evaluated in its own dtype; for the theory-vs-net kernels figure
-def load_meanfield(cache_dir: Path, cfg: Config, device) -> tuple[Tensor, Tensor, dict]   # Phi, Phi_hat, history
+def load_meanfield(cache_dir: Path, cfg: Config, device, allow_unhealthy=False, log=print) -> tuple[Tensor, Tensor, dict]   # Phi, Phi_hat, history; UnhealthyCacheError if audit_history finds the solve fails the health checks
+def audit_history(history: dict, solver: SolverConfig) -> list[str]   # one line per failing outer step and layer; [] when healthy
     # FileNotFoundError if there is no result, StaleCacheError if the config (or MODEL_VERSION / LOSS_VERSION) changed
 ```
 

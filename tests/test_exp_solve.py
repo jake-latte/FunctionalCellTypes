@@ -3,6 +3,7 @@ per-stage status, and train-only / solve-only / train-then-solve runs on a tiny 
 
 import json
 
+import numpy as np
 import pytest
 import torch
 
@@ -457,3 +458,51 @@ def test_cli_init_sets_the_solver_by_dotted_key(tmp_path, capsys):
     )  # fmt: skip
     meanfield = load_exp(tmp_path).meanfield
     assert meanfield.n_points == 7 and meanfield.solver.sampler == "importance"
+
+
+# ---------------------------------------------------------------------------- unhealthy cache
+def _write_solved_with_history(root, exp, i, history):
+    save_artefact(
+        _dirs(root, exp, i).meanfield / "final.pt",
+        {"history": mf._history_to_lists(history)},
+        _solve_hash(exp, i),
+    )
+
+
+def _sampled_history(h2):
+    """One outer step, two layers, every column the audit reads."""
+    zeros = np.zeros(2)
+    return {
+        "outer_step": [0],
+        "hmc_h2_ratio": [np.array([1.0, h2])],
+        "hmc_div": [zeros],
+        "hmc_reset": [zeros],
+        "hmc_ess_frac": [zeros + 0.5],
+    }
+
+
+def test_solve_status_is_unhealthy_for_a_done_solve_that_fails_the_health_checks(small, tmp_path):
+    _write_solved_with_history(tmp_path, small, 0, _sampled_history(3e3))
+    _write_solved_with_history(tmp_path, small, 1, _sampled_history(1.0))
+    assert _status(tmp_path, small, 0, "solve") == "unhealthy"
+    assert _status(tmp_path, small, 1, "solve") == "done"
+
+
+def test_run_setting_refuses_an_unhealthy_solve_naming_the_step(small, tmp_path):
+    save_exp(small, tmp_path)
+    _write_solved_with_history(tmp_path, small, 0, _sampled_history(3e3))
+    with pytest.raises(mf.UnhealthyCacheError, match=r"(?s)setting 0.*outer step 0, layer 1.*3e\+03"):
+        run_setting(small, 0, tmp_path, log=QUIET, stage="solve")
+
+
+def test_cli_status_counts_unhealthy_solves_on_their_own(small, root, capsys):
+    _write_solved_with_history(root, small, 0, _sampled_history(3e3))
+    _, out, _ = _cli(capsys, "status", root, "--stage", "solve")
+    assert out.splitlines()[0].split()[:2] == ["0", "unhealthy"]
+    assert "0 done, 0 partial, 1 missing, 0 stale, 1 unhealthy" in out
+
+
+def test_cli_run_of_an_unhealthy_solve_is_one_line_without_a_traceback(small, root, capsys):
+    _write_solved_with_history(root, small, 0, _sampled_history(3e3))
+    code, _, err = _cli(capsys, "run", root, "--index", 0, "--stage", "solve")
+    assert code == 1 and "outer step 0, layer 1" in err and "Traceback" not in err

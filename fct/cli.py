@@ -74,6 +74,7 @@ from fct.meanfield import (
     SampledLinearSingleSiteDisabled,
     SpatialPriorUnsupportedError,
     UnconvergedSolveError,
+    UnhealthyCacheError,
     UnhealthySolveError,
     load_meanfield,
     net_kernels,
@@ -214,6 +215,7 @@ USER_FIXABLE_ERRORS = (
     SampledLinearSingleSiteDisabled,
     SpatialPriorUnsupportedError,
     UnconvergedSolveError,
+    UnhealthyCacheError,
     UnhealthySolveError,
 )
 
@@ -462,7 +464,10 @@ def cmd_exp_status(args: argparse.Namespace) -> int:
         sum(state == kind for _, state, _, _ in states)
         for kind in ("done", "partial", "missing", "stale")
     ]
-    print("{} done, {} partial, {} missing, {} stale".format(*counts))
+    unhealthy = sum(state == "unhealthy" for _, state, _, _ in states)
+    # a solve cache that fails the health checks has its own count, shown only when there is one
+    print("{} done, {} partial, {} missing, {} stale".format(*counts), end="")
+    print(f", {unhealthy} unhealthy" if unhealthy else "")
     return 0
 
 

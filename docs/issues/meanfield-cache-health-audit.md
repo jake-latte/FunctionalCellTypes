@@ -1,7 +1,7 @@
 ---
 type: infrastructure
 complexity: simple
-status: todo
+status: in review
 ---
 
 <!-- status: todo | in progress | in review | done | blocked |
@@ -45,3 +45,16 @@ majority the checks never touch; auditing the cached history finds the affected 
 - A checkpoint saved before `n_retry_outer_run` / `outer_run_dropped` existed resumes without
   those columns for the whole history, including steps run under the guard (`_outer_step`
   appends only keys the restored history has). Backfill them with NaN on restore, or document it.
+
+## Result
+- `fct.meanfield.audit_history(history, solver)` and `UnhealthyCacheError(StaleCacheError)`;
+  `load_meanfield` and `run_meanfield` (cache hit, before solving) audit and refuse, with
+  `allow_unhealthy=True` logging the findings. `exp status --stage solve` shows `unhealthy`
+  (counted apart), `exp run` / `fct solve` refuse in one line.
+- Not auditable, stated in design.md: step-to-step h2 growth and eps collapse (`eps_ref`).
+- A sampled history lacking an audited column (e.g. `hmc_h2_ratio`, absent from solves cached
+  before the outer-run guard) is a finding: it is refused, opt out with `allow_unhealthy`.
+- Exact linear histories (no `hmc_*` columns, `exact_error_estimate` present) are not audited;
+  a history of neither kind raises ValueError (status: stale).
+- Checkpoints without `n_retry_outer_run` / `outer_run_dropped` are backfilled with NaN on restore.
+- No hash changed.

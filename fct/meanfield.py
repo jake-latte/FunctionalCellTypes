@@ -49,6 +49,7 @@ import torch
 from fct import linear_meanfield as lin
 from fct.activations import PHI, Activation, get_phi, identity, known_tilt_class, phi_prime
 from fct.cache import (
+    StaleCacheError,
     cache_paths,
     latest_checkpoint,
     load_artefact,
@@ -157,6 +158,12 @@ class UnhealthySolveError(RuntimeError):
     message names the checks that failed and their values."""
 
 
+class UnhealthyCacheError(StaleCacheError):
+    """A cached solve whose recorded outer-gradient runs fail checks the current solver makes
+    (`audit_history`): the solver would have retaken or rejected those steps. Opt out with
+    `allow_unhealthy=True` to inspect it."""
+
+
 class UnconvergedSolveError(RuntimeError):
     """The solve did not reach a saddle point.
     Exact linear solve: the damped iteration stopped at its damping floor or sweep cap, or the
@@ -200,6 +207,101 @@ def require_exact_linear(phi: Activation | str, cfg: MeanFieldConfig) -> None:
             "sampled linear single site: deliberately disabled until it is checked against the "
             "exact Gaussian single site; set meanfield.linear_single_site to 'exact'"
         )
+
+
+# ----------------------------------------------------------------------------- cache audit
+def _audit_columns(solver: SolverConfig) -> tuple[str, ...]:
+    """The history columns the audit reads under `solver.sampler`."""
+    if solver.sampler == "importance":
+        return ("hmc_h2_ratio", "hmc_ess_frac")
+    return ("hmc_h2_ratio", "hmc_div", "hmc_reset")
+
+
+def _step_label(history: History, k: int, layer: int) -> str:
+    return f"outer step {history['outer_step'][k]}, layer {layer}"
+
+
+def _row_findings(history: History, k: int, solver: SolverConfig) -> list[str]:
+    """What outer step index k's recorded outer-gradient run fails, per layer; the same
+    checks and messages as `_health_failures`, on the values the history holds."""
+    found = []
+    ratios = np.asarray(history["hmc_h2_ratio"][k], dtype=float)
+    for layer, ratio in enumerate(ratios):
+        if not ratio <= solver.max_h2_prior_ratio:  # NaN fails, as in the solver
+            found.append(
+                f"{_step_label(history, k, layer)}: h2/prior {ratio:.3g} > "
+                f"max_h2_prior_ratio={solver.max_h2_prior_ratio:g}"
+            )
+    if solver.sampler == "importance":
+        if k == 0:
+            return found  # no step before to compare with
+        ess = np.asarray(history["hmc_ess_frac"][k], dtype=float)
+        before = np.asarray(history["hmc_ess_frac"][k - 1], dtype=float)
+        for layer, (now, prev) in enumerate(zip(ess, before)):
+            if not now >= solver.min_ess_drop * prev and not math.isnan(prev):
+                found.append(
+                    f"{_step_label(history, k, layer)}: ESS fraction {now:.3g} < min_ess_drop "
+                    f"x step before = {solver.min_ess_drop * prev:.3g}"
+                )
+        return found
+    n_transitions = solver.n_chains * solver.n_trans_outer
+    for layer, (div, reset) in enumerate(zip(history["hmc_div"][k], history["hmc_reset"][k])):
+        if not div / n_transitions <= solver.max_div_frac:
+            found.append(
+                f"{_step_label(history, k, layer)}: divergent fraction "
+                f"{div / n_transitions:.3g} > max_div_frac={solver.max_div_frac:g}"
+            )
+        if reset != 0:
+            found.append(f"{_step_label(history, k, layer)}: {reset:g} chain resets")
+    return found
+
+
+def audit_history(history: History, solver: SolverConfig) -> list[str]:
+    """The outer steps and layers of a recorded solve whose outer-gradient run fails a check
+    of `_sampler_sound` that the history lets one repeat, one line each (empty: healthy).
+
+    Sampled solve, per `solver`: h2/prior above max_h2_prior_ratio; under HMC a reset, or
+    divergences above max_div_frac of the chains x n_trans_outer transitions; under importance
+    sampling an ESS fraction below min_ess_drop times that of the step before (the solver
+    compares with the accepted point before, which may be an earlier validated run: the step
+    before is the closest the history holds). A column the history lacks is a finding: that
+    check cannot be made.
+
+    Not auditable, since the history does not hold what they compare with: the step-to-step
+    h2 growth (needs the inner point before), and the HMC step-size collapse (needs the
+    warm-up step size). The exact linear solve records no sampler columns and runs no sampler,
+    so it has nothing to audit. ValueError for a history of neither kind."""
+    sampled = any(k.startswith("hmc_") for k in history)
+    if not sampled:
+        if "exact_error_estimate" in history:
+            return []
+        raise ValueError(
+            "history holds neither the sampled solver's columns (hmc_*) nor the exact linear "
+            "solve's (exact_*), so which solver wrote it is unknown"
+        )
+    missing = [c for c in _audit_columns(solver) if c not in history]
+    if missing:
+        return [f"cannot audit: the history has no column {c!r}" for c in missing]
+    return [f for k in range(len(history["outer_step"])) for f in _row_findings(history, k, solver)]
+
+
+def check_cache_health(
+    history: History, solver: SolverConfig, where: Path, allow_unhealthy: bool, log: Log
+) -> None:
+    """Refuse (UnhealthyCacheError) a cached solve whose history `audit_history` finds
+    unhealthy; with `allow_unhealthy`, log the findings and go on."""
+    findings = audit_history(history, solver)
+    if not findings:
+        return
+    listing = "\n  ".join(findings)
+    if allow_unhealthy:
+        log(f"WARNING: {where} fails the solver's health checks (allow_unhealthy):\n  {listing}")
+        return
+    raise UnhealthyCacheError(
+        f"{where} was solved before its outer-gradient runs were health-checked, or under other "
+        f"bounds, and the current solver would not have accepted it:\n  {listing}\n"
+        "Delete it to solve again, or pass allow_unhealthy=True to inspect it."
+    )
 
 
 # ----------------------------------------------------------------------------- public results
@@ -1359,6 +1461,21 @@ def _to_payload(st: _SolverState, cfg: MeanFieldConfig) -> dict:
     }
 
 
+_GUARD_KEYS = ("n_retry_outer_run", "outer_run_dropped")
+
+
+def _backfill_guard_columns(history: History, L: int) -> History:
+    """`history` with NaN (per layer) in the columns of the outer-run guard it lacks, for
+    every step: a checkpoint saved before they existed would otherwise stay without them,
+    since a step appends only the keys the history has, also steps run under the guard."""
+    n_steps = len(history["outer_step"])
+    return history | {
+        key: [np.full(L, np.nan) for _ in range(n_steps)]
+        for key in _GUARD_KEYS
+        if key not in history
+    }
+
+
 def _restore_state(
     prob: _Problem, payload: dict, gen: torch.Generator, path: Path, with_net: bool
 ) -> _SolverState:
@@ -1399,7 +1516,7 @@ def _restore_state(
         # Older checkpoints have no mc_ref. The next inner ascent's first run sets it before
         # any step is judged against it, so it is saved for completeness only.
         mc_ref=list(payload.get("mc_ref", [float("nan")] * prob.L)),
-        history=_history_from_lists(payload["history"]),
+        history=_backfill_guard_columns(_history_from_lists(payload["history"]), prob.L),
         mse_net=payload["mse_net"],
         net_Phi=payload["net_Phi"],
         elapsed=payload["elapsed"],
@@ -1733,6 +1850,7 @@ def run_meanfield(
     cache_dir: Path,
     log: Log = print,
     on_outer: OnOuter | None = None,
+    allow_unhealthy: bool = False,
 ) -> SolveResult:
     """Solve on the first cfg.meanfield.n_points training points, caching under
     CACHE_DIR/meanfield (returns final.pt if present).
@@ -1755,6 +1873,15 @@ def run_meanfield(
         )
     X, Y = _solver_inputs(dataset, cfg)
     meanfield = cfg.meanfield.model_copy(update={"beta": resolve_beta(cfg)})
+    final = cache_paths(cache_dir).meanfield / FINAL_NAME
+    if final.exists():
+        # solve refuses what it cannot solve before reading a cache; the audit follows suit.
+        # The file is read again by solve, which returns it.
+        require_exact_linear(cfg.net.phi, meanfield)
+        history = load_artefact(final, meanfield_hash(cfg), "cpu")["history"]
+        check_cache_health(
+            _history_from_lists(history), meanfield.solver, final, allow_unhealthy, log
+        )
     return solve(
         X,
         Y,
@@ -1773,12 +1900,20 @@ def run_meanfield(
 
 
 def load_meanfield(
-    cache_dir: Path, cfg: Config, device: torch.device | str
+    cache_dir: Path,
+    cfg: Config,
+    device: torch.device | str,
+    allow_unhealthy: bool = False,
+    log: Log = print,
 ) -> tuple[torch.Tensor, torch.Tensor, History]:
     """(Φ, Φ̂, history) of a finished solve; history entries are numpy arrays again.
-    Raises FileNotFoundError if there is no result, StaleCacheError if the config changed."""
+    Raises FileNotFoundError if there is no result, StaleCacheError if the config changed,
+    UnhealthyCacheError (a StaleCacheError) if `audit_history` finds the solve fails the
+    current health checks; `allow_unhealthy` returns it anyway, logging the findings."""
     path = cache_paths(cache_dir).meanfield / FINAL_NAME
     if not path.exists():
         raise FileNotFoundError(f"{path} does not exist; run `python -m fct solve` first")
     payload = load_artefact(path, meanfield_hash(cfg), device)
-    return payload["Phi"], payload["Phi_hat"], _history_from_lists(payload["history"])
+    history = _history_from_lists(payload["history"])
+    check_cache_health(history, cfg.meanfield.solver, path, allow_unhealthy, log)
+    return payload["Phi"], payload["Phi_hat"], history

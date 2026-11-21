@@ -77,7 +77,14 @@ from fct.config import (
     save_config,
 )
 from fct.data import Dataset, get_dataset, make_dataset, task_dims
-from fct.meanfield import meanfield_hash, require_exact_linear, run_meanfield
+from fct.meanfield import (
+    UnhealthyCacheError,
+    _history_from_lists,
+    audit_history,
+    meanfield_hash,
+    require_exact_linear,
+    run_meanfield,
+)
 from fct.monitor import make_monitor
 from fct.schema import LatentBound, exclude_at_default, per_latent_bounds
 from fct.spatial import SpatialConfig
@@ -146,7 +153,7 @@ EXP_OWNED_AXES = {
     "train.max_sample_bytes": "max_sample_bytes",
 }
 
-Status = Literal["done", "partial", "missing", "stale"]
+Status = Literal["done", "partial", "missing", "stale", "unhealthy"]
 Stage = Literal["train", "solve"]
 STAGES: tuple[Stage, ...] = ("train", "solve")
 
@@ -1076,7 +1083,24 @@ def setting_status(root: Path, exp: ExpConfig, setting: Setting, stage: Stage = 
         return _train_status(paths.train, cfg)
     if _done_without_net(paths, cfg):
         return "stale"
-    return _artefact_status(paths.meanfield, meanfield_hash(cfg))
+    return _solve_status(paths.meanfield, cfg)
+
+
+def _solve_status(directory: Path, cfg: Config) -> Status:
+    """`_artefact_status` of the solve stage; a done solve whose history fails the current
+    health checks (`audit_history`) is "unhealthy", one whose history is of no known solver
+    stale. A final.pt without a history entry is not audited."""
+    status = _artefact_status(directory, meanfield_hash(cfg))
+    if status != "done":
+        return status
+    try:
+        history = read_field(directory / "final.pt", "history")
+        if history is None:
+            return "done"
+        findings = audit_history(_history_from_lists(history), cfg.meanfield.solver)
+    except ValueError:  # unreadable, or a history no solver wrote: nothing to reuse
+        return "stale"
+    return "unhealthy" if findings else "done"
 
 
 def _train_status(train_dir: Path, cfg: Config) -> Status:
@@ -1391,6 +1415,15 @@ def run_setting(
             f"different config {_STAGE_SECTIONS[stage]} than the current one, or is unreadable, "
             "so its results are not those of this experiment. To rerun it, delete the experiment "
             "ROOT or use a fresh one."
+        )
+    if status == "unhealthy":
+        findings = audit_history(
+            _history_from_lists(read_field(paths.meanfield / "final.pt", "history")),
+            cfg.meanfield.solver,
+        )
+        raise UnhealthyCacheError(
+            f"setting {index}: {directory}/meanfield/final.pt fails the solver's health "
+            "checks:\n  " + "\n  ".join(findings) + "\nDelete it to solve again."
         )
     if status == "done":
         if stage == "train":  # what an extension interrupted after its append (or backed out) left
