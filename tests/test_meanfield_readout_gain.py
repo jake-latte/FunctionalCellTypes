@@ -8,6 +8,7 @@ Oracles, none of which calls the solver:
   `large_data` constants.
 """
 
+import itertools
 import sys
 from pathlib import Path
 
@@ -18,6 +19,7 @@ import torch
 
 import fct.meanfield as mf
 from fct.activations import identity
+from fct.cache import StaleCacheError
 from fct.cli import main
 from fct.config import Config, DataConfig, MeanFieldConfig, NetConfig, TrainConfig
 from fct.data import Dataset
@@ -109,12 +111,11 @@ def test_the_default_gain_leaves_the_constants_bitwise_as_they_were():
 
 # ----------------------------------------------------------------------------- per-mode oracle
 @pytest.mark.parametrize(
-    ("P", "D", "beta", "lam", "N_over_D"),
-    [(32, 16, 10.0, 1.0, 1), (48, 24, 6.0, 0.7, 2), (30, 10, 25.0, 1.5, 8), (20, 20, 3.0, 1.0, 1)],
+    ("P", "D", "beta", "lam"),
+    [(32, 16, 10.0, 1.0), (48, 24, 6.0, 0.7), (30, 10, 25.0, 1.5), (20, 20, 3.0, 1.0)],
 )
-def test_solve_matches_the_per_mode_oracle_at_the_gain_c_squared_equal_D(P, D, beta, lam, N_over_D):
-    # N does not enter the action (it is per N, and the determinant term that carries D/N is the
-    # large-N-vanishing one the oracle drops); N_over_D names the ratio the case stands for.
+def test_solve_matches_the_per_mode_oracle_at_the_gain_c_squared_equal_D(P, D, beta, lam):
+    # N does not enter the action (it is per N), so the cases vary P, D, beta and lambda only.
     s, om_x, om_y = [1.2, 0.5, 0.2], [0.9, 1.1, 0.8], [1.0, 0.6, 1.4]
     Z, X, Y = mode_teacher(P, D, s, om_x, om_y, seed=D)
     q = [saddle_q_mode(*a, lam, beta, D, D) for a in zip(s, om_x, om_y, strict=True)]
@@ -188,7 +189,7 @@ def test_the_gap_to_the_full_theory_halves_with_gamma():
     Z, W_X, W_Y, m, D = large_data_problem(32)
     phi = solved_phi(Z, W_X, W_Y, D)
     gaps = [rel(phi, theory_phi(Z, m, int(D / g), D)) for g in (1.0, 0.5, 0.25, 0.125, 0.0625)]
-    ratios = [a / b for a, b in zip(gaps[1:], gaps[2:], strict=False)]
+    ratios = [a / b for a, b in itertools.pairwise(gaps[1:])]
     assert all(1.8 < r < 2.3 for r in ratios), (gaps, ratios)
 
 
@@ -244,19 +245,98 @@ def test_a_scaled_readout_has_its_own_solve_hash():
     assert meanfield_hash(readout_config("N")) != meanfield_hash(readout_config("sqrt_D_over_N"))
 
 
-def test_the_default_readout_solve_is_bitwise_what_it_was():
-    g = torch.Generator().manual_seed(2)
-    X, Y = torch.randn(12, 8, generator=g, **F64), torch.randn(12, 8, generator=g, **F64)
-    cfg = MeanFieldConfig(beta=4.0)
-    a = solve(X, Y, 2, 0.5, 0.1, identity, 1.2, cfg, log=silent)
-    b = solve(X, Y, 2, 0.5, 0.1, identity, 1.2, cfg, log=silent, readout_gain=1.0)
-    assert torch.equal(a.Phi, b.Phi) and torch.equal(a.Phi_hat, b.Phi_hat)
+def test_the_n_readout_solve_is_bitwise_the_one_before_the_gain_existed(tmp_path):
+    """The fixture holds Phi, Phi_hat and the hash of this config as the code before the readout
+    gain existed produced them (generated from that commit's tree, see the issue's Record)."""
+    cfg = Config(
+        data=DataConfig(P=12, D_in=8),
+        net=NetConfig(N=16, L=2, phi="id"),
+        train=TrainConfig(weight_lambda=0.5, rate_lambda=0.1, beta=10.0, optimizer="sgld"),
+        meanfield=MeanFieldConfig(n_points=10),
+        device="cpu",
+    )
+    gen = torch.Generator().manual_seed(1)
+    x = torch.randn(12, 8, generator=gen, **F64)
+    y = torch.randn(12, 8, generator=gen, **F64)
+    net = make_net(cfg.net, 8, 8, "cpu", torch.float64)
+    result = mf.run_meanfield(
+        cfg, Dataset(x=x, y=y, Q=None, period=None), net, tmp_path, log=silent
+    )
+    pinned = torch.load(ROOT / "tests" / "fixtures" / "meanfield_exact_linear_readout_n.pt")
+    assert meanfield_hash(cfg) == pinned["meanfield_hash"]
+    assert torch.equal(result.Phi, pinned["Phi"])
+    assert torch.equal(result.Phi_hat, pinned["Phi_hat"])
+
+
+# ----------------------------------------------------------------------------- validation
+@pytest.mark.parametrize("bad", [float("inf"), float("nan"), 0.0, -2.0, 1e200, 1e-200])
+def test_a_readout_gain_that_is_not_finite_positive_and_representable_is_refused(bad):
+    # 1e200 and 1e-200 are finite, but c^2 overflows to inf or underflows to 0 (alpha would be 0
+    # or a ZeroDivisionError).
+    with pytest.raises(ValueError, match="readout gain"):
+        network_constants(10.0, 0.7, 0.2, 40, 16, readout_gain=bad)
+    X, Y = torch.randn(6, 4, **F64), torch.randn(6, 4, **F64)
+    with pytest.raises(ValueError, match="readout gain"):
+        solve(X, Y, 1, 0.7, 0.0, identity, 1.0, MeanFieldConfig(beta=1.0), log=silent,
+              readout_gain=bad)  # fmt: skip
+
+
+def test_the_refusal_names_the_value():
+    with pytest.raises(ValueError, match="-2.0"):
+        network_constants(10.0, 0.7, 0.2, 40, 16, readout_gain=-2.0)
+
+
+# ----------------------------------------------------------------------------- provenance
+def solve_into(root, gain, cfg=None):
+    g = torch.Generator().manual_seed(4)
+    X, Y = torch.randn(8, 5, generator=g, **F64), torch.randn(8, 5, generator=g, **F64)
+    return solve(
+        X, Y, 1, 0.6, 0.0, identity, 1.0, cfg or MeanFieldConfig(beta=3.0), log=silent,
+        checkpoint_dir=root, config_hash="h", readout_gain=gain,
+    )  # fmt: skip
+
+
+def test_final_pt_records_the_gain_and_the_effective_constants(tmp_path):
+    solve_into(tmp_path, gain=2.0)
+    saved = torch.load(tmp_path / "final.pt", weights_only=True)
+    k = network_constants(3.0, 0.6, 0.0, 8, 5, readout_gain=2.0)
+    assert saved["readout_gain"] == 2.0
+    assert saved["alpha"] == k["alpha"]
+    assert saved["learning_prefactor"] == k["learning_prefactor"]
+
+
+def test_a_final_pt_of_another_gain_is_refused_not_returned(tmp_path):
+    solve_into(tmp_path, gain=2.0)
+    with pytest.raises(StaleCacheError, match="readout_gain"):
+        solve_into(tmp_path, gain=1.0)
+    again = solve_into(tmp_path, gain=2.0)  # the same gain still loads
+    assert again.Phi.shape == (1, 8, 8)
+
+
+def test_a_final_pt_with_other_effective_constants_is_refused(tmp_path):
+    solve_into(tmp_path, gain=1.0)
+    with pytest.raises(StaleCacheError, match="alpha"):
+        solve_into(tmp_path, gain=1.0, cfg=MeanFieldConfig(beta=3.0, alpha=0.123))
+
+
+def test_a_final_pt_written_before_the_gain_was_recorded_counts_as_gain_one(tmp_path):
+    solve_into(tmp_path, gain=1.0)
+    saved = torch.load(tmp_path / "final.pt", weights_only=True)
+    for key in ("readout_gain", "alpha", "learning_prefactor"):
+        del saved[key]
+    torch.save(saved, tmp_path / "final.pt")
+    assert solve_into(tmp_path, gain=1.0).Phi.shape == (1, 8, 8)
+    with pytest.raises(StaleCacheError, match="readout_gain"):
+        solve_into(tmp_path, gain=2.0)
 
 
 def test_the_exp_solve_stage_runs_a_large_data_tiny_experiment(tmp_path):
     exp = preset("large_data_tiny")
     exp = exp.model_copy(
-        update={"meanfield": exp.meanfield.model_copy(update={"n_points": 16}), "axes": {"net.N": [8], "net.B": [1]}}
+        update={
+            "meanfield": exp.meanfield.model_copy(update={"n_points": 16}),
+            "axes": {"net.N": [8], "net.B": [1]},
+        }
     )
     save_exp(exp, tmp_path)
     assert main(["exp", "run", str(tmp_path), "--index", "0"]) == 0

@@ -65,8 +65,8 @@ bitwise those of before.
 ## Acceptance criteria (tests first)
 - Per-mode oracle at large N: an independent solve of the readout-scaled saddle equation of the
   note per latent mode (orthonormal teacher, shared eigenbasis; the equation at large N, where
-  the determinant term vanishes) against the exact solve to 1e-8 relative, at several N/D, P/D
-  and β.
+  the determinant term vanishes) against the exact solve to 1e-8 relative, at several P, D, β
+  and λ (N does not enter the action).
 - Large-data consistency on the `large_data` constants against `scripts/large_data_theory.py`,
   at a few N, testing the relationship derived above: equal to the theory without the γ R term,
   and off the finite-γ theory by an amount that vanishes linearly in γ.
@@ -77,7 +77,7 @@ bitwise those of before.
 ## Result (tests in `tests/test_meanfield_readout_gain.py`)
 - Per-mode oracle (brentq on the note's per-latent saddle equation at large N, orthogonal-column
   teacher): the solve agrees to better than 1e-8 relative at c² = D for four (P, D, beta, lambda)
-  cases standing for N/D = 1, 2, 8 and 1 (N does not enter the action), and at c² = 1, 4, 9.
+  cases (N does not enter the action), and at c² = 1, 4, 9.
 - Large data (`large_data` constants, P = 2N, D = N, beta 10, lambda 1, N = 16, 32, 64, 128, one
   teacher draw per N): the solve equals the note's saddle point without the determinant term
   to 3.5e-9, 3.8e-9, 7.4e-9 and 2.0e-8 relative in Phi. Against the full finite-gamma theory of
@@ -90,3 +90,36 @@ bitwise those of before.
   comparing a large_data network with it needs the term `(D/2N) log det(I + kappa Phi / lambda)`
   in the action. Not done here; it is a follow-up for the PI to decide (it is also what makes
   the saddle point of the solver and of the note coincide at every gamma).
+- The solve runs on `meanfield.n_points` points, with alpha computed from that n (not from
+  `data.P`); whether that is the right P for the large_data presets, like the determinant term,
+  is left to the follow-up item `meanfield-readout-determinant`.
+
+## Record
+
+### Review round 1
+The reviewer verified the maths independently; the findings were robustness, tests and docs.
+Found and fixed, each with its test first:
+- **`readout_gain` was unvalidated** (silent failure): `network_constants` (so `solve` and
+  `_make_problem`) now raises a ValueError naming the value unless the gain is finite, positive
+  and has a finite positive square (inf, nan, 0, negative, 1e200 that overflows c², 1e-200 that
+  underflows it).
+- **Provenance**: the config hash sees `net.readout` but not D_out, which sets the gain, so a
+  final.pt of another D_out under the same hash used to be returned silently. final.pt (exact
+  payload and the sampled checkpoint payload) now records `readout_gain`, the effective `alpha`
+  and `learning_prefactor`; `solve` raises StaleCacheError when they differ from the call's. A
+  payload written before the record counts as gain 1.0 (the only gain of the "N" readout), its
+  constants uncompared. No hash changed.
+- **Lint/format** of the test file (RUF007 -> `itertools.pairwise`, one over-long line).
+- **Docs**: the module docstring's data-term prefactor is 1/(2 prior_scale c_r²); the readout
+  gain is `c_r` throughout, `c` only the learning prefactor; over-long lines wrapped.
+- **Tests that claimed too much**: the unused `N_over_D` parameter and the "N/D = 1, 2, 8" claim
+  are gone. The old "default readout is bitwise what it was" test compared the code with itself;
+  it is replaced by `test_the_n_readout_solve_is_bitwise_the_one_before_the_gain_existed`, which
+  compares with torch.equal against `tests/fixtures/meanfield_exact_linear_readout_n.pt` (Phi,
+  Phi_hat and the hash of a small exact-linear "N"-readout config, produced by commit e994620's
+  tree, extracted with `git archive e994620`, running the same config).
+- **One source of truth**: `READOUTS` stays the action's own set (a readout is refused until its
+  action is derived), now said in a comment; the `ReadoutUnsupportedError` docstring says "the
+  readouts whose action is derived".
+Left to follow-up items: the determinant term and the n_points vs data.P question
+(`meanfield-readout-determinant`).
