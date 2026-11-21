@@ -8,6 +8,7 @@ test runs a real solve.
 """
 
 import math
+import shutil
 import warnings
 from pathlib import Path
 
@@ -155,7 +156,7 @@ def test_a_missing_column_skips_its_check_with_a_warning_and_the_rest_still_run(
     with pytest.warns(mf.UnauditedCacheWarning, match="hmc_h2_ratio"):
         findings = mf.audit_history(history, HMC)
     assert len(findings) == 1 and "reset" in findings[0]
-    assert mf.unaudited_columns(history, HMC) == ["hmc_h2_ratio"]
+    assert mf._unaudited_columns(history, HMC) == ["hmc_h2_ratio"]
 
 
 def test_a_complete_history_raises_no_warning():
@@ -163,7 +164,7 @@ def test_a_complete_history_raises_no_warning():
         warnings.simplefilter("error")
         mf.audit_history(hmc_history(), HMC)
         mf.audit_history(exact_history(), HMC)
-    assert mf.unaudited_columns(exact_history(), HMC) == []
+    assert mf._unaudited_columns(exact_history(), HMC) == []
 
 
 def test_a_cache_without_the_h2_column_still_loads_with_a_warning(tmp_path, cfg):
@@ -184,7 +185,7 @@ def test_an_exact_history_written_before_the_error_estimate_existed_is_recognise
     """Any `exact_` column marks the exact solve; exact_error_estimate came later."""
     old = {k: v for k, v in exact_history().items() if k != "exact_error_estimate"}
     assert mf.audit_history(old, HMC) == []
-    assert mf.unaudited_columns(old, HMC) == []
+    assert mf._unaudited_columns(old, HMC) == []
 
 
 def test_a_history_of_neither_solver_is_refused_by_name():
@@ -293,28 +294,103 @@ def test_load_meanfield_of_an_exact_linear_cache_passes(tmp_path, cfg):
     mf.load_meanfield(tmp_path, cfg, "cpu")
 
 
-def test_run_meanfield_refuses_an_unhealthy_cache_hit_before_solving(
-    tmp_path, linear_cfg, monkeypatch
-):
-    write_final(tmp_path, linear_cfg, unhealthy_history())
-    monkeypatch.setattr(mf, "solve", lambda *a, **k: pytest.fail("solved"))
-    monkeypatch.setattr(mf, "_solver_inputs", lambda *a, **k: (None, None))
+def test_the_audited_columns_are_never_completed():
+    """NaN means "not recorded", which the audit would fail for h2 and resets: a column the
+    audit reads stays absent, so the audit skips it with a warning."""
+    history = hmc_history(steps=2)
+    for column in mf.AUDITED_COLUMNS:
+        partial = {k: v for k, v in history.items() if k != column}
+        assert column not in mf.complete_history(partial, L)
+
+
+def test_the_solver_and_the_audit_share_their_predicates():
+    assert mf._h2_ok(100.0, 100.0) and not mf._h2_ok(100.1, 100.0)
+    assert not mf._h2_ok(math.nan, 100.0)  # a NaN sample scale fails
+    assert mf._div_ok(0.02, 0.02) and not mf._div_ok(0.021, 0.02) and not mf._div_ok(math.nan, 0.02)
+    assert mf._reset_ok(0) and not mf._reset_ok(1)
+    assert mf._ess_floor_ok(0.01, 0.01) and not mf._ess_floor_ok(0.0099, 0.01)
+    assert mf._ess_floor_ok(math.nan, 0.01)  # a NaN ESS passes, as in `_accept_point`
+
+
+# ----------------------------------------------------------------------------- run_meanfield
+@pytest.fixture(scope="module")
+def solved(tmp_path_factory):
+    """A real exact solve of a tiny exemplar: (cfg, run, solve directory)."""
+    from fct import exemplar
+    from tests.test_exemplar import QUIET, config
+
+    root = tmp_path_factory.mktemp("solved")
+    cfg = config(phi="id")
+    run = exemplar.train_exemplar(cfg, root, **QUIET)
+    directory = exemplar.exemplar_dirs(root, cfg).solve
+    mf.run_meanfield(cfg, run.dataset, run.net, directory, log=lambda message: None)
+    return cfg, run, directory
+
+
+def tampered(solved, tmp_path, **changes):
+    """(cfg, run, a copy of the solve directory whose final.pt has `changes` applied)."""
+    cfg, run, directory = solved
+    copy = tmp_path / "solve"
+    shutil.copytree(directory, copy)
+    final = copy / "meanfield" / mf.FINAL_NAME
+    payload = torch.load(final, weights_only=True) | changes
+    torch.save({k: v for k, v in payload.items() if v is not DROP}, final)
+    return cfg, run, copy
+
+
+DROP = object()
+
+
+def run_on(cfg, run, directory, **kwargs):
+    return mf.run_meanfield(
+        cfg, run.dataset, run.net, directory, log=lambda message: None, **kwargs
+    )
+
+
+def lists(history):
+    return mf._history_to_lists(history)
+
+
+def test_run_meanfield_refuses_an_unhealthy_cache_hit(solved, tmp_path):
+    cfg, run, directory = tampered(solved, tmp_path, history=lists(unhealthy_history()))
     with pytest.raises(mf.UnhealthyCacheError, match="outer step 1"):
-        mf.run_meanfield(linear_cfg, None, None, tmp_path)
+        run_on(cfg, run, directory)
 
 
-def test_run_meanfield_with_the_opt_out_logs_and_goes_on_to_solve(
-    tmp_path, linear_cfg, monkeypatch
-):
-    write_final(tmp_path, linear_cfg, unhealthy_history())
-    monkeypatch.setattr(mf, "solve", lambda *a, **k: "solved")
-    monkeypatch.setattr(mf, "_solver_inputs", lambda *a, **k: (None, None))
+def test_run_meanfield_with_the_opt_out_logs_and_returns_the_cache(solved, tmp_path):
+    cfg, run, directory = tampered(solved, tmp_path, history=lists(unhealthy_history()))
     messages = []
     result = mf.run_meanfield(
-        linear_cfg, None, None, tmp_path, log=messages.append, allow_unhealthy=True
+        cfg, run.dataset, run.net, directory, log=messages.append, allow_unhealthy=True
     )
-    assert result == "solved"
+    assert len(result.history["hmc_h2_ratio"]) == 3
     assert any("outer step 1" in m for m in messages)
+
+
+def test_a_cache_hit_checks_provenance_before_the_audit(solved, tmp_path):
+    """hash, then provenance, then audit: a solve made at another gain is stale, whatever its
+    history says."""
+    cfg, run, directory = tampered(
+        solved, tmp_path, history=lists(unhealthy_history()), readout_gain=7.0
+    )
+    with pytest.raises(StaleCacheError) as err:
+        run_on(cfg, run, directory)
+    assert not isinstance(err.value, mf.UnhealthyCacheError)
+
+
+def test_a_cache_hit_without_a_history_is_a_malformed_history_error(solved, tmp_path):
+    cfg, run, directory = tampered(solved, tmp_path, history=DROP)
+    with pytest.raises(mf.MalformedHistoryError, match="no history"):
+        run_on(cfg, run, directory)
+    with pytest.raises(mf.MalformedHistoryError, match="no history"):
+        mf.load_meanfield(directory, cfg, "cpu")
+
+
+def test_a_healthy_cache_hit_returns_the_cache_untouched(solved, tmp_path):
+    cfg, run, directory = tampered(solved, tmp_path)
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        run_on(cfg, run, directory)
 
 
 # ----------------------------------------------------------------------------- old checkpoints
@@ -358,6 +434,31 @@ def test_resuming_an_old_checkpoint_appends_to_every_column(tmp_path, monkeypatc
     assert all(len(column) == 4 for column in resumed.history.values())
     retries = np.array(resumed.history["n_retry_outer_run"])
     assert np.isnan(retries[:2]).all() and not np.isnan(retries[2:]).any()
+
+
+def test_a_resumed_solve_missing_an_audited_column_loads_with_a_warning_and_no_findings(
+    tmp_path, monkeypatch, cfg
+):
+    """The solver accepts the resumed steps; the audit cannot check a column that was never
+    recorded, and says so, rather than reading the gap as a failure."""
+    X, Y = relu_problem(8, 8, seed=50)
+    net, solve_cfg = small_net(8), resume_cfg()
+    directory = cache_paths(tmp_path).meanfield
+    restore = interrupt_on_call(monkeypatch, 3)
+    with pytest.raises(Interrupted):
+        solve_relu(
+            X, Y, solve_cfg, net, checkpoint_dir=directory, config_hash=mf.meanfield_hash(cfg)
+        )
+    restore()
+    ckpt = directory / "ckpt_00002.pt"
+    payload = torch.load(ckpt, weights_only=True)
+    payload["history"] = {k: v for k, v in payload["history"].items() if k != "hmc_h2_ratio"}
+    torch.save(payload, ckpt)
+    solve_relu(X, Y, solve_cfg, net, checkpoint_dir=directory, config_hash=mf.meanfield_hash(cfg))
+
+    with pytest.warns(mf.UnauditedCacheWarning, match="hmc_h2_ratio"):
+        _, _, history = mf.load_meanfield(tmp_path, cfg, "cpu")
+    assert "hmc_h2_ratio" not in history and len(history["outer_step"]) == 4
 
 
 def test_the_exemplar_defaults_pass_the_audit(tmp_path):

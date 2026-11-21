@@ -1,7 +1,7 @@
 ---
 type: infrastructure
 complexity: simple
-status: in review
+status: done
 ---
 
 <!-- status: todo | in progress | in review | done | blocked |
@@ -58,8 +58,9 @@ majority the checks never touch; auditing the cached history finds the affected 
   the solver was written) skips that check with an `UnauditedCacheWarning`.
 - Exact linear histories (any `exact_*` column) are not audited; a history of neither kind
   raises `MalformedHistoryError` (status `malformed`).
-- A checkpoint missing any history column resumes with it completed as NaN; `load_meanfield`
-  returns the same completed history.
+- A checkpoint missing a history column resumes with it completed as NaN, except the net columns
+  and the audited ones (absent stays absent, with the warning); `load_meanfield` returns the same
+  completed history.
 - No hash changed.
 
 ## Record
@@ -80,3 +81,19 @@ Review round 1: found / fixed
   `history_from_lists`; `exp status` reads each final.pt once (`read_payload`); the refusal
   message names the failing check without guessing when it was solved; the warning points at the
   caller; tests for h2 exactly at the bound and the exemplar defaults.
+
+Review round 2: found / fixed
+- NaN-backfilled audited columns made the audit refuse a resumed solve the solver accepted:
+  `complete_history` no longer completes `AUDITED_COLUMNS`; a test resumes such a checkpoint and
+  loads it with the warning and no findings.
+- Per-check predicates (`_h2_ok`, `_div_ok`, `_reset_ok`, `_ess_floor_ok`) are shared by the
+  solver and the audit.
+- `MalformedHistoryError` is user-fixable for `fct solve` and `fct plot` (one line).
+- A hash-matching final.pt without a history is `MalformedHistoryError` in `solve`/`run_meanfield`,
+  `load_meanfield` and `malformed` in `exp status` (no KeyError on one path, "done" on another).
+- `run_setting` reuses the findings of its one `_solve_state` read.
+- The audit moved into `solve`'s cache-hit path (and the sampled hit path), after hash and
+  provenance (`_check_provenance`), before completion; `run_meanfield` just passes
+  `allow_unhealthy`. `check_cache_health` is in the design.md API block, `_findings` has a
+  docstring, `unaudited_columns` is private.
+- Merged main (readout gain); no pinned hash moved.

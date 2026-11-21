@@ -70,6 +70,7 @@ from fct.exp_migrate import MigrationError, migrate_exp
 from fct.exp_migrate_lr import migrate_lr
 from fct.meanfield import (
     InadequateSamplerError,
+    MalformedHistoryError,
     NonlinearMeanFieldDeferred,
     ReadoutUnsupportedError,
     SampledLinearSingleSiteDisabled,
@@ -211,6 +212,7 @@ def cmd_train(args: argparse.Namespace) -> int:
 USER_FIXABLE_ERRORS = (
     ExpError,
     InadequateSamplerError,
+    MalformedHistoryError,
     NonlinearMeanFieldDeferred,
     ReadoutUnsupportedError,
     SampledLinearSingleSiteDisabled,
@@ -275,6 +277,8 @@ def _load_meanfield(cache_dir: Path, cfg: Config) -> tuple[Tensor, Tensor, Histo
         return load_meanfield(cache_dir, cfg, resolve_device(cfg))
     except FileNotFoundError as err:
         raise CliError(f"{err}; run `python -m fct solve {cache_dir}` first") from err
+    except MalformedHistoryError as err:
+        raise CliError(str(err)) from err
 
 
 def _draw_learning(i: _Inputs) -> Figure:

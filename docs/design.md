@@ -166,9 +166,15 @@ columns since the solver was first written; a history lacking one anyway skips t
 `UnauditedCacheWarning` naming the column. A failing audit raises `UnhealthyCacheError` (a `StaleCacheError`) naming
 steps, layers, values and bounds; `allow_unhealthy=True` returns the cache and logs the findings. `exp status --stage
 solve` lists such a solve as `unhealthy` (counted apart, from one read of its final.pt), `fct solve` and `exp run`
-refuse it in one line. A checkpoint missing any history column (`HISTORY_KEYS`, not the net columns) resumes with it
-completed as NaN (not recorded) for the steps before; `load_meanfield` returns the same completed history
-(`meanfield.complete_history`). Every
+refuse it in one line. A checkpoint missing a history column (`HISTORY_KEYS`) resumes with it completed as NaN (not
+recorded) for the steps before, and `load_meanfield` returns the same completed history (`meanfield.complete_history`);
+the net columns are not completed (they exist only with a net), nor are the columns the audit reads
+(`AUDITED_COLUMNS`), because NaN would read as a failure of h2 and resets: such a column stays absent, so a resumed solve
+the solver accepted loads with an `UnauditedCacheWarning` and no finding. The audit and the solver share their per-check
+predicates (`_h2_ok`, `_div_ok`, `_reset_ok`, `_ess_floor_ok`), so bounds and NaN handling cannot differ. On a cache
+hit the order is hash, provenance (`_check_provenance`), audit, completion. A `final.pt` with no history, or one of neither
+kind, is a `MalformedHistoryError` on every path (`fct solve` and `fct plot` report it in one line, `exp status` as
+`malformed`). Every
 solver field is in exactly one of the four lists or in `config.UNHASHED_SOLVER_FIELDS` (`tilt_tripwire_resid`, `tilt_tripwire_steps`, a check on
 the result that changes no number of it; a test enforces it), so a new field has to be given a hash rule explicitly. The train and analysis hashes never include the meanfield section, so solver settings never make a training
 cache stale.
@@ -936,7 +942,8 @@ def run_meanfield(cfg: Config, dataset: Dataset, net: MLP, cache_dir: Path, log=
     # constants of the action: prior_scale, alpha, rate_tilt (= rate_lambda) and learning_prefactor follow the network
     # (`network_constants`, beta = meanfield.beta or train.beta for SGLD / 1 for Adam); an explicit meanfield field overrides it.
     # X = dataset.x[:n_points], Y = dataset.y[:n_points]; lambda_w/lambda_r from cfg.train; phi/g/L from cfg.net
-    # hash = section_hash("data","net","train","meanfield") (meanfield as hash_payload); returns final.pt if present
+    # hash = section_hash("data","net","train","meanfield") (meanfield as hash_payload); returns final.pt if present, after
+    # solve's hash, provenance and health audit (UnhealthyCacheError unless allow_unhealthy=True logs the findings)
 def net_kernels(net: MLP, dataset: Dataset, cfg: Config) -> Tensor   # (L, P, P) float64
     # the trained net's empirical_kernels on exactly the solver's inputs (same slicing code as run_meanfield)
     # the net evaluated in its own dtype; for the theory-vs-net kernels figure
@@ -944,6 +951,7 @@ def load_meanfield(cache_dir: Path, cfg: Config, device, allow_unhealthy=False, 
     # FileNotFoundError if there is no result, StaleCacheError if the config (or MODEL_VERSION / LOSS_VERSION) changed,
     # UnhealthyCacheError if audit_history finds the solve fails the health checks (allow_unhealthy=True logs and returns it);
     # a sampled history is completed with NaN columns (complete_history), as a restored checkpoint is
+def check_cache_health(history: dict, solver: SolverConfig, where: Path, allow_unhealthy: bool, log) -> None   # the refusal / opt-out both loaders use
 def audit_history(history: dict, solver: SolverConfig) -> list[str]   # one line per failing outer step and layer; [] when none
     # UnauditedCacheWarning per missing audited column; MalformedHistoryError for a history of neither solver
 ```

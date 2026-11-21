@@ -56,10 +56,12 @@ def _solve_hash(exp, i):
 
 
 def _write_solved(root, exp, i, config_hash=None):
-    """A minimal meanfield/final.pt carrying the solve hash of setting i (or `config_hash`)."""
+    """A minimal meanfield/final.pt carrying the solve hash of setting i (or `config_hash`) and
+    the history of an exact linear solve."""
+    history = {"outer_step": [0], "exact_resid": [np.zeros(1)]}
     save_artefact(
         _dirs(root, exp, i).meanfield / "final.pt",
-        {"x": 0},
+        {"history": mf._history_to_lists(history)},
         config_hash or _solve_hash(exp, i),
     )
 
@@ -551,4 +553,25 @@ def test_the_solve_status_reads_each_final_once(small, tmp_path, monkeypatch):
 
     monkeypatch.setattr(torch, "load", counting_load)
     assert _status(tmp_path, small, 0, "solve") == "done"
+    assert sum(path.endswith("meanfield/final.pt") for path in reads) == 1
+
+
+def test_a_final_without_a_history_is_malformed(small, tmp_path):
+    save_artefact(_dirs(tmp_path, small, 0).meanfield / "final.pt", {"x": 0}, _solve_hash(small, 0))
+    assert _status(tmp_path, small, 0, "solve") == "malformed"
+
+
+def test_run_setting_reads_the_solve_once_for_its_refusal(small, tmp_path, monkeypatch):
+    save_exp(small, tmp_path)
+    _write_solved_with_history(tmp_path, small, 0, _sampled_history(3e3))
+    reads = []
+    real_load = torch.load
+
+    def counting_load(path, *args, **kwargs):
+        reads.append(str(path))
+        return real_load(path, *args, **kwargs)
+
+    monkeypatch.setattr(torch, "load", counting_load)
+    with pytest.raises(mf.UnhealthyCacheError, match="outer step 0, layer 1"):
+        run_setting(small, 0, tmp_path, log=QUIET, stage="solve")
     assert sum(path.endswith("meanfield/final.pt") for path in reads) == 1
