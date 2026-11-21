@@ -112,9 +112,10 @@ class LinearIterationError(RuntimeError):
     UnconvergedSolveError."""
 
 
-class _NotNormalisable(ArithmeticError):
+class NotNormalisable(ArithmeticError):
     """I + S T S is not positive definite in some layer: the tilted density does not exist.
-    `margin` is λ_min(I + S T S) ≤ 0, how far from normalisable it is."""
+    `margin` is λ_min(I + S T S) ≤ 0, how far from normalisable it is (for kernels diagonal in a
+    basis, `fct.ansatz_meanfield`, the smallest 1 + t σ over the modes)."""
 
     def __init__(self, layer: int, margin: float):
         super().__init__(layer, margin)
@@ -275,13 +276,13 @@ def lift_tilts(prob: LinearProblem, basis: Basis, Phi_r: torch.Tensor, G_r: torc
 
 # ----------------------------------------------------------------------------- the equations
 def site_kernel(Sigma: torch.Tensor, T: torch.Tensor, layer: int = 0) -> torch.Tensor:
-    """(a): ⟨hhᵀ⟩ = S(I + S T S)⁻¹S of N(0, Σ) · exp(-½ hᵀT h), S = Σ^½. _NotNormalisable
+    """(a): ⟨hhᵀ⟩ = S(I + S T S)⁻¹S of N(0, Σ) · exp(-½ hᵀT h), S = Σ^½. NotNormalisable
     (naming `layer` and λ_min(I + S T S)) unless I + S T S ≻ 0, which Cholesky decides."""
     S = _psd_sqrt(Sigma)
     M = _sym(torch.eye(S.shape[0], dtype=S.dtype, device=S.device) + S @ T @ S)
     chol, info = torch.linalg.cholesky_ex(M)
     if info.item() != 0:
-        raise _NotNormalisable(layer, torch.linalg.eigvalsh(M)[0].item())
+        raise NotNormalisable(layer, torch.linalg.eigvalsh(M)[0].item())
     return _sym(S @ torch.cholesky_solve(S, chol))
 
 
@@ -351,7 +352,7 @@ def saddle_residual(
         try:
             T = Phi_hat[l] + prob.rate_tilt * prob.eye
             Phi_a = site_kernel(prior_cov(prob, l, Phi), T, l)
-        except _NotNormalisable as err:
+        except NotNormalisable as err:
             resid.append(float("inf"))
             margin = min(margin, err.margin)
         else:
@@ -394,7 +395,7 @@ def error_estimate(resids: Sequence[float]) -> float:
 
 
 def evaluate(prob: LinearProblem, Phi_hat: torch.Tensor) -> Point:
-    """The point of the tilts Φ̂ (_NotNormalisable if some layer's density does not exist)."""
+    """The point of the tilts Φ̂ (NotNormalisable if some layer's density does not exist)."""
     Phi = kernels(prob, Phi_hat)
     Phi_hat_new = tilts(prob, Phi)
     resid, margin = saddle_residual(prob, Phi, Phi_hat_new)
@@ -438,7 +439,7 @@ def damped_sweep(
     while eta >= settings.eta_min:
         try:
             there = evaluate(prob, here.Phi_hat + eta * (here.Phi_hat_new - here.Phi_hat))
-        except _NotNormalisable as err:
+        except NotNormalisable as err:
             why = f"the tilts were not normalisable in layer {err.layer}"
         else:
             if _acceptable(there, bound, settings.tol):
@@ -462,7 +463,7 @@ def _start(prob: LinearProblem) -> Point:
     can do that)."""
     try:
         return evaluate(prob, torch.zeros_like(prob.Phi0).expand(prob.L, -1, -1).clone())
-    except _NotNormalisable as err:
+    except NotNormalisable as err:
         raise LinearIterationError(
             f"exact linear solve: the prior (Phi_hat = 0) is not normalisable in layer "
             f"{err.layer}: I + rate_tilt Sigma is not positive definite "

@@ -2235,13 +2235,7 @@ def run_meanfield(
     "sqrt_D_over_N" (the gain enters the constants, `network_constants`),
     SpatialPriorUnsupportedError if cfg.spatial is set, and ValueError if the dataset's P or
     D_out is not the config's (the cache hash describes the config) or n_points exceeds P."""
-    require_exact_linear(cfg.net.phi, cfg.meanfield)
-    D_out = _check_dataset_sizes(cfg, dataset)
-    settings = solve_settings(cfg, dataset.x.shape[0], D_out)
-    if cfg.spatial is not None:
-        raise SpatialPriorUnsupportedError(
-            "the mean-field solver has no spatial prior; unset `spatial` in the config"
-        )
+    settings = _run_settings(cfg, dataset)
     P, n = dataset.x.shape[0], settings.n_points
     if n < P:
         log(
@@ -2266,6 +2260,65 @@ def run_meanfield(
         allow_unhealthy=allow_unhealthy,
         gamma=settings.gamma,
     )
+
+
+def _run_settings(cfg: Config, dataset: Dataset) -> SolveSettings:
+    """`solve_settings` of cfg for its own dataset, after the refusals `run_meanfield` makes
+    before any file access, in its order: a phi or single site that is not solved exactly
+    (`require_exact_linear`), a dataset of other sizes than the config's, a readout the action
+    does not describe or n_points above P (`solve_settings`), and a spatial prior."""
+    require_exact_linear(cfg.net.phi, cfg.meanfield)
+    D_out = _check_dataset_sizes(cfg, dataset)
+    settings = solve_settings(cfg, dataset.x.shape[0], D_out)
+    if cfg.spatial is not None:
+        raise SpatialPriorUnsupportedError(
+            "the mean-field solver has no spatial prior; unset `spatial` in the config"
+        )
+    return settings
+
+
+def linear_problem(
+    X: torch.Tensor,
+    Y: torch.Tensor,
+    L: int,
+    lambda_w: float,
+    lambda_r: float,
+    g: float,
+    cfg: MeanFieldConfig,
+    readout_gain: float = 1.0,
+    *,
+    gamma: float,
+) -> lin.LinearProblem:
+    """The `fct.linear_meanfield.LinearProblem` that `solve` iterates for these arguments (phi =
+    id): the same constants, built by the same code, for solvers of the same action that are not
+    `solve` (`fct.ansatz_meanfield`). Its arguments are `solve`'s; `require_exact_linear` refuses
+    a cfg that is not solved exactly (linear_single_site "sampled") first."""
+    require_exact_linear(identity, cfg)
+    return _linear_problem(
+        _make_problem(X, Y, L, lambda_w, lambda_r, identity, g, cfg, readout_gain, gamma=gamma)
+    )
+
+
+def config_linear_problem(
+    cfg: Config, dataset: Dataset
+) -> tuple[lin.LinearProblem, lin.IterationSettings]:
+    """The problem `run_meanfield` solves for cfg and its dataset (on its first n_points
+    points), with the iteration settings of cfg.meanfield.solver, after the same refusals
+    (`_run_settings`). No file access."""
+    settings = _run_settings(cfg, dataset)
+    n = settings.n_points
+    problem = linear_problem(
+        dataset.x[:n],
+        dataset.y[:n],
+        cfg.net.L,
+        cfg.train.weight_lambda,
+        cfg.train.rate_lambda,
+        cfg.net.g,
+        settings.meanfield,
+        settings.readout_gain,
+        gamma=settings.gamma,
+    )
+    return problem, _iteration_settings(settings.meanfield.solver)
 
 
 def _check_dataset_sizes(cfg: Config, dataset: Dataset) -> int:

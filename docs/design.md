@@ -25,6 +25,7 @@ fct/
   importance.py    # ImportanceSampler: self-normalised IS of the single-site density from the prior
   meanfield.py     # saddle-point solver: the exact linear solve (public), the sampled Algorithm 1 with checkpoint / resume (private)
   linear_meanfield.py  # the exact linear saddle point: damped fixed-point iteration, pure computation
+  ansatz_meanfield.py  # the ansatz-restricted linear saddle point: kernels diagonal in a fixed basis (XX^T's or YY^T's eigenbasis), per-mode equations, distance from the general solve (pure)
   analyse.py       # pure analysis functions + cached wrappers
   modularity.py    # neuron-factor mutual information, preference, MIR (pure)
   tuning.py        # tuning_curves (MIR's bins) and select_neurons: pure helpers for the phase-transition notebook
@@ -982,6 +983,12 @@ def run_meanfield(cfg: Config, dataset: Dataset, net: MLP, cache_dir: Path, log=
     # solve_settings(cfg, P, D_out), which _config_provenance uses too. lambda_w/lambda_r from cfg.train; phi/g/L from cfg.net
     # hash = section_hash("data","net","train","meanfield") (meanfield as hash_payload); returns final.pt if present, after
     # solve's hash, record and health audit (UnhealthyCacheError unless allow_unhealthy=True logs the findings)
+def linear_problem(X, Y, L, lambda_w, lambda_r, g, cfg: MeanFieldConfig, readout_gain=1.0, *, gamma) -> linear_meanfield.LinearProblem
+    # require_exact_linear(identity, cfg) first; the problem solve iterates for these arguments (phi = id), built by the same code (_make_problem): for other
+    # solvers of the same action (ansatz_meanfield), whose constants must be the exact solve's
+def config_linear_problem(cfg: Config, dataset: Dataset) -> tuple[LinearProblem, IterationSettings]
+    # the problem run_meanfield solves for cfg and its dataset (first n_points points) and cfg.meanfield.solver's
+    # iteration settings, after run_meanfield's refusals in its order (_run_settings, shared with it); no file access
 def net_kernels(net: MLP, dataset: Dataset, cfg: Config) -> Tensor   # (L, P, P) float64
     # the trained net's empirical_kernels on exactly the solver's inputs (same slicing code as run_meanfield)
     # the net evaluated in its own dtype; for the theory-vs-net kernels figure
@@ -1123,6 +1130,58 @@ except that `align_net` / `dist_net` are omitted when `solve` is given no net (i
 lists of `None`). Both samplers fill every key: under importance sampling `hmc_ess_frac` is the Kish ESS fraction,
 `hmc_mc_err`, `hmc_stein_mismatch`, `hmc_h2_ratio` keep their meaning, and `hmc_accept`, `hmc_eps`, `hmc_div`,
 `hmc_reset`, `hmc_max_abs_dH`, `hmc_rho1` are NaN; under HMC `is_max_weight` (largest importance weight share) is NaN.
+
+## ansatz_meanfield.py (the ansatz-restricted linear saddle point)
+
+The action of `linear_meanfield` (readout gain and determinant term included) restricted to Phi_l = U diag(phi_l) U^T
+and Phi_hat_l = U diag(h_l) U^T for one fixed orthonormal U, on the same `LinearProblem` (`meanfield.linear_problem` /
+`config_linear_problem`, so the constants are the exact solve's by construction). The restricted gradient is the
+diagonal in U of the general one, so the stationary point solves the per-mode equations of
+latex/notes/linear_meanfield_iteration.tex (Section sec:modes) with x = diag(U^T Phi0 U), y = diag(U^T Y Y^T U):
+(a_k) phi_l = sigma_l / (1 + t_l sigma_l), (b_k) h_l = s t_{l+1} / (1 + s phi_l t_{l+1}),
+(c_k) h_L = -2c y / (alpha + phi_L)^2 + gamma / (alpha + phi_L), t = h + lambda_r, sigma_1 = s0 x, sigma_l = s phi_{l-1}.
+They decouple mode by mode when U diagonalises Phi0 (the XX^T basis); in any other basis layer 1 is the diagonal of
+the general site kernel on Phi0's range, phi_1 = diag(U^T Sigma_1 (I + T_1 Sigma_1)^-1 U), which couples the modes.
+When XX^T and YY^T commute and U is a shared eigenbasis the ansatz is the general saddle point (the test).
+
+```python
+BASES = ("xx", "yy")              # eigenbasis of Phi0 = XX^T / D_in (the prior's), of YY^T
+def eigenbasis(A, tiebreak) -> Tensor   # eigenvectors of A by descending eigenvalue; every degenerate span
+    # (DEGENERATE_RTOL = 1e-10 of the largest) rotated to diagonalise `tiebreak` in it, so that commuting
+    # matrices get a shared basis (eigh's basis of a degenerate span, e.g. a null space, is arbitrary)
+def ansatz_basis(prob, name) -> Tensor  # "xx": eigenbasis(Phi0, YY^T); "yy": eigenbasis(YY^T, Phi0); ValueError otherwise
+    # "yy" is a modelling choice beyond YY^T: its null span (rank YY^T <= D_out) is completed by Phi0's eigenvectors;
+    # another rotation of it is another ansatz (Phi_L moved 27-29% on a random problem), immaterial when
+    # range Y is inside range X (a linear teacher: both range Z)
+def decouples(prob, U) -> bool          # U diagonalises Phi0 to DECOUPLED_RTOL = 1e-12 (relative Frobenius)
+def mode_problem(prob, U) -> ModeProblem   # scalars, y, and layer 1's prior: per-mode sigma_1 (exact zeros off Phi0's
+    # range, linear_meanfield.RANK_RTOL) when U decouples, else W = U^T V_r and Sigma_r = s0 diag(w) of the range basis
+def mode_kernel(sigma, t); mode_inner_tilt(s, phi_l, t_next); mode_last_tilt(c, gamma, alpha, y, phi_L)   # (a_k), (b_k), (c_k)
+def first_layer_kernel(mp, t1) -> Tensor   # (a_k), or diag(W S(I + S T_rr S)^-1 S W^T) via linear_meanfield.site_kernel
+def kernels(mp, h); tilts(mp, phi); residual(mp, phi, h) -> (resid (L,), margin)   # the sweep's pieces, on (L, P)
+    # non-normalisable points raise linear_meanfield.NotNormalisable (layer, margin: the smallest 1 + t sigma)
+@dataclass(frozen=True)
+class AnsatzResult: problem; U; phi (L, P); h (L, P) = G(phi); decoupled: bool; history: dict[str, list]
+    # .Phi = U diag(phi_l) U^T, .Phi_hat, .n_sweeps; history per accepted sweep: resid (L,), eta, n_halved, error_estimate
+def solve_ansatz(prob, U, settings: IterationSettings) -> AnsatzResult
+    # the damped iteration of linear_meanfield._iterate on (phi, h), same rules (start h = 0, halve eta on a
+    # non-normalisable point or a residual above tol and the window's largest, the infinite-residual guard), so it
+    # takes the general iteration's path where that stays diagonal and lands on its branch; O(L P) per sweep.
+    # ValueError for a basis that is not P x P orthonormal (ORTHONORMAL_ATOL = 1e-10); LinearIterationError as solve_linear
+def predictor(prob, Phi_last) -> Tensor     # f = Phi_L (alpha I + Phi_L)^-1 Y; train_mse(prob, Phi_last) its mean square error
+@dataclass(frozen=True)
+class AnsatzDistance: kernel (L,); predictor; mse_general; mse_ansatz; of_learned (L,) | None; learned_resolved (L,) | None
+def ansatz_distance(general (L, P, P), ansatz, prior=None) -> AnsatzDistance
+    # ||Phi_a - Phi_g|| / ||Phi_g|| per layer (Frobenius), the same of f, both train MSEs, and with the saddle point
+    # without data (linear_meanfield.reference_saddle) ||Phi_a - Phi_g|| / ||Phi_g - Phi_prior||
+    # (NaN, flagged by learned_resolved and a PriorToWorkingPrecisionWarning, where ||Phi_g - Phi_prior|| / ||Phi_g||
+    # is at or below linear_meanfield.learned_floor)
+def compare_bases(prob, settings, bases=BASES) -> Comparison   # general solve (+ its Y = 0 reference; prior None and
+    # reference_failure set if that failed) and each basis
+```
+
+`scripts/ansatz_meanfield_table.py [--preset P] [--dtype D]` prints the distances on every setting of a preset as a
+markdown table (config by `exp.setting_config`, data by `data.make_dataset`, no training, nothing written).
 
 ## analyse.py
 
