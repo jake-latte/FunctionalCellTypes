@@ -3,6 +3,7 @@
 import argparse
 import io
 import json
+import shutil
 import sys
 
 import pytest
@@ -360,3 +361,20 @@ def test_there_is_no_sweep_command(capsys):
     with pytest.raises(SystemExit):
         main(["sweep", "count", "ROOT"])
     assert "invalid choice: 'sweep'" in capsys.readouterr().err
+
+
+def test_a_cached_solve_without_a_known_history_is_one_line_for_solve_and_plot(
+    pipeline, tmp_path, capsys
+):
+    cache, _ = pipeline
+    copy = tmp_path / "cache"
+    shutil.copytree(cache, copy)
+    final = copy / "meanfield" / "final.pt"
+    payload = torch.load(final, weights_only=True)
+    payload["history"] = {"outer_step": [0]}
+    torch.save(payload, final)
+    for command in (["solve", str(copy)], ["plot", str(copy), "--which", "solver"]):
+        capsys.readouterr()
+        assert main(command) == 1
+        err = capsys.readouterr().err.strip()
+        assert err.startswith("error:") and "neither" in err and "\n" not in err

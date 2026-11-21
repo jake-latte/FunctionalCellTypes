@@ -536,6 +536,10 @@ HEALTH_BOUND_FIELDS = tuple(HEALTH_BOUND_DEFAULTS)
 EXACT_LINEAR_FIELDS = ("linear_tol", "linear_eta", "linear_eta_min", "linear_max_sweeps")
 
 
+# The points a sampled solve takes when meanfield.n_points is unset (`MeanFieldConfig.points`).
+SAMPLED_DEFAULT_POINTS = 100
+
+
 class MeanFieldConfig(StrictModel):
     """The mean-field problem: which points, and the constants of the action (`beta`, the
     prior scale, `alpha`, the learning prefactor, the rate tilt; None means "follow the
@@ -546,8 +550,9 @@ class MeanFieldConfig(StrictModel):
     `solver` is an error.
     """
 
-    # Solve on the first n_points training points; None (the default) solves on all of them,
-    # so the ridge alpha is the network's (it grows with the number of points solved on).
+    # Solve on the first n_points training points. None (the default): the exact linear solve
+    # takes all of them, so the ridge alpha is the network's (it grows with the number of points
+    # solved on); the sampled solve takes SAMPLED_DEFAULT_POINTS, its default before (`points`).
     n_points: PosInt | None = None
     beta: PosFloat | None = None  # None: train.beta for SGLD, 1 for Adam
     prior_scale: PosFloat | None = None
@@ -584,14 +589,19 @@ class MeanFieldConfig(StrictModel):
         rest = {k: v for k, v in data.items() if k not in flat}
         return {**rest, "solver": {**group, **flat}}
 
-    def points(self, P: int) -> int:
-        """How many of the P training points are solved on: n_points, or all P when it is None.
-        ValueError when n_points exceeds P."""
-        if self.n_points is None:
-            return P
-        if self.n_points > P:
-            raise ValueError(f"meanfield.n_points={self.n_points} exceeds the dataset size P={P}")
-        return self.n_points
+    def points(self, P: int, phi: str) -> int:
+        """How many of the P training points a network of activation `phi` is solved on:
+        n_points if set; else all P for the exact linear solve (`is_exact_linear`) and
+        SAMPLED_DEFAULT_POINTS for the sampled one, which an expensive sampler run per point
+        keeps small (unreachable today, but its default must not change silently). ValueError
+        when the number exceeds P."""
+        if self.n_points is not None:
+            n = self.n_points
+        else:
+            n = P if self.is_exact_linear(phi) else SAMPLED_DEFAULT_POINTS
+        if n > P:
+            raise ValueError(f"meanfield.n_points={n} exceeds the dataset size P={P}")
+        return n
 
     def is_exact_linear(self, phi: str) -> bool:
         """Whether a network of activation `phi` (the net section's name) is solved by the

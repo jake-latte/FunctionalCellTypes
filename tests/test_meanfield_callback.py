@@ -26,7 +26,7 @@ def run(sampler, **kwargs):
     X, Y = relu_problem(8, 8, seed=50)
     return _solve_sampled(
         X, Y, 2, 1e-3, 1e-3, torch.relu, 1.0, SAMPLERS[sampler](), net=small_net(8), log=silent,
-        **kwargs,
+        gamma=0.0, **kwargs,
     )  # fmt: skip
 
 

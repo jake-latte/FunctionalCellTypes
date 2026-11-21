@@ -21,8 +21,9 @@ next layer's tilt alone; (a) reads only T_rr too, and A = blockdiag((αI + Φ_r)
 range block of (c) -2c a aᵀ + γ(αI + Φ_r)⁻¹ with a = (αI + Φ_r)⁻¹ V_rᵀY, and its null block
 -2c a_n a_nᵀ + (γ/α) I with a_n = V_nᵀY / α. So the iteration runs on r × r blocks (`reduce`) and
 never sees the null blocks, which are huge (about -2c YYᵀ/α² for a small α, multiplied by s per
-layer down through (b)) and whose round-off would otherwise leak into the range block. The result is lifted back (`lift`): Φ = V_r Φ_r V_rᵀ, and Φ̂ with its null blocks
-from the closed-form block solution of (b) and (c), which ∂S/∂Φ = 0 defines and no kernel
+layer down through (b)) and whose round-off would otherwise leak into the range block. The
+result is lifted back (`lift`): Φ = V_r Φ_r V_rᵀ, and Φ̂ with its null blocks from the
+closed-form block solution of (b) and (c), which ∂S/∂Φ = 0 defines and no kernel
 depends on. Eigenvalues of Φ0 at or below RANK_RTOL times the largest are taken as its null space.
 
 The iteration (`solve_linear`) starts at the prior, Φ̂ = 0 (normalisable for λ_r ≥ 0). At tilts
@@ -55,8 +56,8 @@ absolute, not relative: the data solve and the Y = 0 solve converge along the sa
 direction, so their errors cancel in the difference only if both stop at the same point of their
 convergence (the same sweep, at the same residual); then it is much smaller than the kernels'
 error (tested against a per-mode oracle), otherwise it keeps an error of order linear_tol. Its
-round-off is resolved only above `learned_floor` = LEARNED_FLOOR_EPS · eps; below it the answer is the saddle point
-without data to working precision, which `solve_linear` warns about
+round-off is resolved only above `learned_floor` = LEARNED_FLOOR_EPS · eps; below it the answer
+is the saddle point without data to working precision, which `solve_linear` warns about
 (PriorToWorkingPrecisionWarning). If the Y = 0 solve does not converge, the learned part is
 undefined (NaN, `Sweep.prior_converged` False), `reference_saddle` warns
 (ReferenceSolveFailedWarning) and the data solve goes on.
@@ -132,8 +133,9 @@ class LinearProblem:
     alpha: float
     rate_tilt: float
     learning_prefactor: float
-    # D_out / N, the weight of the readout determinant term; 0 is the action without it.
-    gamma: float = 0.0
+    # D_out / N, the weight of the readout determinant term; 0 is the action without it (the
+    # N -> infinity limit at fixed D_out). Required, so no caller drops the term by omission.
+    gamma: float
 
     @property
     def s(self) -> float:

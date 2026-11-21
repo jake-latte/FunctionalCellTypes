@@ -109,7 +109,7 @@ def pinned_solve(name: str, **meanfield_overrides):
         **{"tilt_tripwire_resid": 1e9, **spec["meanfield"], **meanfield_overrides}
     )
     return _solve_sampled(
-        X, Y, 2, LAMBDA_W, LAMBDA_R, torch.relu, 1.0, cfg, net=net, log=lambda _m: None
+        X, Y, 2, LAMBDA_W, LAMBDA_R, torch.relu, 1.0, cfg, net=net, log=lambda _m: None, gamma=0.0
     )
 
 

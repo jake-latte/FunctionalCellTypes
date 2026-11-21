@@ -207,8 +207,10 @@ def test_the_history_reports_the_determinant_term():
     assert all(v == 0.0 for v in without.history["s_det"])
 
 
-@pytest.mark.parametrize("bad", [-0.5, float("nan"), float("inf")])
-def test_a_gamma_that_is_not_finite_and_non_negative_is_refused(bad):
+@pytest.mark.parametrize(
+    "bad", [-0.5, float("nan"), float("inf"), True, np.bool_(False), "0.5", 10**400]
+)
+def test_a_gamma_that_is_not_a_finite_non_negative_real_is_refused(bad):
     X, Y = torch.randn(6, 4, **F64), torch.randn(6, 2, **F64)
     with pytest.raises(ValueError, match="gamma"):
         solve_id(X, Y, 1, constants(), gamma=bad)
@@ -326,13 +328,13 @@ def test_a_final_pt_without_the_action_version_is_refused_under_any_hash(tmp_pat
     Y = torch.randn(8, 2, generator=seeded(181), **F64)
     cfg = MeanFieldConfig(beta=3.0)
     solve(X, Y, 1, 0.6, 0.0, identity, 1.0, cfg, log=silent, checkpoint_dir=tmp_path,
-          config_hash="h")  # fmt: skip
+          config_hash="h", gamma=0.0)  # fmt: skip
     saved = torch.load(tmp_path / "final.pt", weights_only=True)
     del saved["action_version"], saved["config_hash"]
     save_artefact(tmp_path / "final.pt", saved, "h")
     with pytest.raises(StaleCacheError, match="action_version"):
         solve(X, Y, 1, 0.6, 0.0, identity, 1.0, cfg, log=silent, checkpoint_dir=tmp_path,
-              config_hash="h")  # fmt: skip
+              config_hash="h", gamma=0.0)  # fmt: skip
 
 
 # ----------------------------------------------------------------------------- provenance
@@ -409,8 +411,12 @@ def test_the_sampled_checkpoint_payload_carries_and_checks_the_record(tmp_path):
 
 
 # ----------------------------------------------------------------------------- gain validation
-@pytest.mark.parametrize("bad", [True, 10**200, 10**400], ids=["bool", "int 1e200", "int 1e400"])
-def test_a_bool_or_an_int_beyond_the_float_range_is_refused_as_a_gain(bad):
+@pytest.mark.parametrize(
+    "bad",
+    [True, np.bool_(True), "2.0", 10**200, 10**400],
+    ids=["bool", "numpy bool", "str", "int 1e200", "int 1e400"],
+)
+def test_a_bool_a_string_or_an_int_beyond_the_float_range_is_refused_as_a_gain(bad):
     with pytest.raises(ValueError, match="readout gain"):
         network_constants(10.0, 0.7, 0.2, 40, 16, readout_gain=bad)
 
@@ -425,3 +431,73 @@ def test_an_integer_gain_in_the_float_range_still_works():
     assert network_constants(10.0, 0.7, 0.0, 40, 16, readout_gain=4) == network_constants(
         10.0, 0.7, 0.0, 40, 16, readout_gain=4.0
     )
+
+
+# ----------------------------------------------------------------------------- review round 1
+def test_gamma_is_a_required_keyword_everywhere_the_action_is_built():
+    """No default: a caller that forgets gamma fails, instead of silently dropping the term."""
+    X, Y = torch.randn(6, 4, **F64), torch.randn(6, 2, **F64)
+    cfg = constants()
+    with pytest.raises(TypeError, match="gamma"):
+        solve(X, Y, 1, 1.0, 0.0, identity, 1.0, cfg, log=silent)
+    with pytest.raises(TypeError, match="gamma"):
+        mf._make_problem(X, Y, 1, 1.0, 0.0, identity, 1.0, cfg)
+    with pytest.raises(TypeError, match="gamma"):
+        mf._solve_sampled(X, Y, 1, 1.0, 0.0, torch.tanh, 1.0, cfg, log=silent)
+    with pytest.raises(TypeError, match="gamma"):
+        lin.LinearProblem(X @ X.T, Y, 1, 1.0, 1.0, 0.4, 0.0, 0.5)
+
+
+@pytest.mark.parametrize("n_points", [None, 10])
+def test_the_record_a_solve_writes_is_the_one_the_loaders_expect(tmp_path, n_points):
+    """`solve_settings` is the one derivation of gain, beta, gamma and points behind both."""
+    cfg = config(n_points=n_points)
+    run(cfg, tmp_path)
+    saved = torch.load(tmp_path / "meanfield" / "final.pt", weights_only=True)
+    wanted = mf._config_provenance(cfg)
+    assert {k: saved[k] for k in wanted} == wanted
+
+
+def test_exp_status_calls_a_solve_with_another_record_stale_as_the_loader_refuses_it(tmp_path):
+    from fct.cache import cache_paths
+    from fct.exp import _solve_state
+
+    cfg = config()
+    run(cfg, tmp_path)
+    paths = cache_paths(tmp_path)
+    assert _solve_state(paths, cfg)[0] == "done"
+    final = paths.meanfield / "final.pt"
+    saved = torch.load(final, weights_only=True)
+    del saved["config_hash"]
+    saved["gamma"] = 0.0
+    save_artefact(final, saved, meanfield_hash(cfg))  # the hash still matches
+    assert _solve_state(paths, cfg)[0] == "stale"
+    with pytest.raises(StaleCacheError, match="gamma"):
+        load_meanfield(tmp_path, cfg, "cpu")
+
+
+def test_unset_n_points_means_every_point_for_the_exact_solve_and_100_for_the_sampled_one():
+    unset = MeanFieldConfig()
+    assert unset.points(4096, "id") == 4096
+    assert unset.points(4096, "relu") == fct.config.SAMPLED_DEFAULT_POINTS == 100
+    assert MeanFieldConfig(linear_single_site="sampled").points(4096, "id") == 100
+    with pytest.raises(ValueError, match="n_points"):
+        unset.points(50, "tanh")
+    assert MeanFieldConfig(n_points=7).points(50, "relu") == 7
+
+
+def test_the_regeneration_script_refuses_before_writing_anything(tmp_path, monkeypatch):
+    import json
+
+    import regenerate_meanfield_fixtures as regen
+
+    pins = json.loads(regen.PRESET_HASHES.read_text())
+    del pins["tiny"]
+    pins_file, fixture = tmp_path / "preset_hashes.json", tmp_path / "fixture.pt"
+    pins_file.write_text(json.dumps(pins))
+    monkeypatch.setattr(regen, "PRESET_HASHES", pins_file)
+    monkeypatch.setattr(regen, "EXACT_LINEAR_READOUT_N", fixture)
+    with pytest.raises(ValueError, match="tiny"):
+        regen.main()
+    assert json.loads(pins_file.read_text()) == pins
+    assert not fixture.exists()

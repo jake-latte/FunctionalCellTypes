@@ -121,17 +121,18 @@ and nothing warns.
   the sampled checkpoint path (`_solve_sampled` resume with another gamma is refused).
 
 ## Open for the PI
-- **Convergence at γ ≳ 1 with small α.** In the damped Picard iteration γA feeds Φ_L back into
-  the last tilt with gain ≈ γ(Φ_L/(α + Φ_L))² per sweep. Harmless on large_data (α comparable with
-  Φ: 10 sweeps at γ = 1), but on the tiny preset (N = D_out = 8, γ = 1, α = 1.6e-5) it contracts by
-  0.998 per sweep and hits the 10⁴-sweep cap (residual 6e-8), and for γ > 1 in that regime it does
-  not contract at all. The exp-solve pipeline tests now use the tiny preset at N = 32 (γ = 1/4).
-  I tried solving the last layer's γ term implicitly (Φ_L as the positive root of
-  φ² + (α + (γ−1)k)φ − αk = 0 per eigenvalue k of the kernel at the data tilt): L = 1 then
-  converged (150 sweeps), but L = 2 got slower (the feedback moves into (b)), γ = 2 failed at the
-  start, and P = 2048 took 52 sweeps instead of 10, so I reverted it. A better iteration (Newton
-  / Anderson on the last layer, or a different branch rule for γ > 1, where the per-mode root is
-  not unique) is a design decision.
+- **Convergence at γ ≈ 1 with α ≪ Φ and L ≥ 2** (follow-up item linear-meanfield-convergence).
+  In the damped Picard iteration γA feeds Φ_L back into the last tilt with gain
+  ≈ γ(Φ_L/(α + Φ_L))² per sweep. Harmless on large_data (α comparable with Φ: 10 sweeps at γ = 1)
+  and on every shipped preset (review round 1 checked them). At γ near 1 with α far below the
+  kernels and L ≥ 2 the contraction per sweep tends to 1: measured 0.998 per sweep on the tiny
+  preset (N = D_out = 8, γ = 1, α = 1.6e-5), residual 6e-8 at the 10⁴-sweep cap. The Y = 0
+  reference solve and then the data solve each run to the cap before UnconvergedSolveError, so
+  such a failure is slow as well as loud. At L = 1 the per-mode root is unique for every γ (the
+  reviewer's correction of my earlier "γ > 1 does not contract" claim). The exp-solve pipeline
+  tests use the tiny preset at N = 32 (γ = 1/4). An implicit last-layer update I tried (Φ_L as
+  the positive root of φ² + (α + (γ−1)k)φ − αk = 0 per eigenvalue k) converged at L = 1 in 150
+  sweeps but made L = 2 slower and P = 2048 take 52 sweeps instead of 10, so it was reverted.
 - **Presets with an explicit `meanfield.n_points = 100`** keep solving a 100-point subset (now
   logged): phase_transition (id, P = 128), linear_ring and linear_ring_equivalence (id, P = 256),
   spatial_exp's id axis (P = 128), and linear_ring_tiny (P = 32 < 100, so its solve stage still
@@ -147,3 +148,28 @@ exp-solve pipeline tests on the tiny preset at γ = 1 hit the sweep cap (see "Op
 and `test_meanfield`'s sampled-run helper had to pass γ as `run_meanfield` does. Both fixed;
 the pins re-pinned in one commit.
 Second full suite: 3458 passed, 2 skipped (19 min); ruff: the pre-existing errors only.
+
+### Review round 1 (2026-11-21): found / fixed
+The reviewer confirmed the maths, hashes and presets (no shipped preset is in the slow regime).
+Found, and fixed (the new tests are in `tests/test_meanfield_readout_determinant.py`, section
+"review round 1"; they were written alongside the code this round, not strictly before it):
+- MEDIUM: `gamma` had a default of 0.0, so a caller could drop the term by omission. It is now a
+  required keyword of `solve`, `_solve_sampled`, `_make_problem` and `LinearProblem`; every caller
+  passes it (tests wanting the γ → 0 limit pass 0.0); `notebooks/exemplar_reference.py` passes
+  D_out / N and its docstring says so.
+- γ, the gain, β and the points were derived twice (run_meanfield and `_config_provenance`).
+  Now once, by `solve_settings(cfg, P, D_out)`; a test checks the written record is the expected
+  one, with and without n_points.
+- Merged main (ddeeba6, the cache-health audit). The order on every cache hit is hash, record,
+  audit, completion (`load_meanfield`, `solve`, the sampled hit). `fct.exp._solve_state` also
+  checks the record (`record_matches`; a mismatch is "stale"), tested. `write_final` of
+  `tests/test_cache_health_audit.py` writes the record, and its resumed-solve test stamps the
+  config's record on a solve made of another problem. No hash beyond the v2 bump moved (the
+  merge leaves preset_hashes.json and meanfield_hashes.json as they were; their tests pass).
+- LOW: the convergence limit restated (above; docstring and design.md without measured timings
+  or planning references, pointing at linear-meanfield-convergence).
+- LOW: `n_points = None` means all P only for the exact solve; the sampled solve keeps 100
+  (`SAMPLED_DEFAULT_POINTS`, `MeanFieldConfig.points(P, phi)`), documented and tested. The
+  regeneration script computes and checks both fixtures before writing either, and refuses
+  presets without pins (and pins without presets), tested. `_as_real` refuses bool, numpy bool,
+  str and bytes for the gain and gamma, tested. Over-long lines wrapped.

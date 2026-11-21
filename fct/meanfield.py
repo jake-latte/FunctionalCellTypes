@@ -27,9 +27,10 @@ Mapping of the network's (β, λ_w, λ_r) onto the action (`network_constants`; 
 overridden in MeanFieldConfig): prior_scale = 1/λ_w, α = λ_w P D_out / β, rate tilt λ_r,
 c = learning_prefactor = λ_w/2, each of α and c divided by c_r² for a readout of gain c_r
 (`net.readout`: c_r = 1 for "N", √D_out for "sqrt_D_over_N"; γ does not depend on it), with
-α computed from the P points solved on (`run_meanfield`: all training points unless
-meanfield.n_points picks the first n), β = train.beta for SGLD and 1 for Adam (`resolve_beta`).  The loss carries the weight prior as
-λ_w/(2β)‖θ‖² (`fct.train.prior_coefficient`), so the stationary law exp(-βL) of SGLD has weights
+α computed from the P points solved on (`run_meanfield`: all training points for the exact
+solve unless meanfield.n_points picks the first n; `MeanFieldConfig.points`), β = train.beta
+for SGLD and 1 for Adam (`resolve_beta`). The loss carries the weight prior as λ_w/(2β)‖θ‖²
+(`fct.train.prior_coefficient`), so the stationary law exp(-βL) of SGLD has weights
 N(0, 1/λ_w) for every β; the readout is a Gaussian likelihood of precision βN/(P D_out); the rate
 penalty λ_r/(2β) Σφ² (`fct.train.rate_coefficient`) enters the law as exp(-½λ_r Σφ²), a tilt of
 λ_r for every β (the tilt multiplies φᵀφ summed over the P solved points, a per-sample
@@ -48,6 +49,7 @@ The problem constants come from `MeanFieldConfig`, everything about how it is so
 import math
 import sys
 import time
+import warnings
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -176,6 +178,12 @@ class UnhealthySolveError(RuntimeError):
     message names the checks that failed and their values."""
 
 
+class UnhealthyCacheError(StaleCacheError):
+    """A cached solve whose recorded outer-gradient runs fail checks the current solver makes
+    (`audit_history`): the solver would have retaken or rejected those steps. Opt out with
+    `allow_unhealthy=True` to inspect it."""
+
+
 class UnconvergedSolveError(RuntimeError):
     """The solve did not reach a saddle point.
     Exact linear solve: the damped iteration stopped at its damping floor or sweep cap, or the
@@ -221,6 +229,178 @@ def require_exact_linear(phi: Activation | str, cfg: MeanFieldConfig) -> None:
         )
 
 
+# ----------------------------------------------------------------------------- health predicates
+# Each check of the sampler's health that the cache audit can repeat is one predicate, used by
+# the solver (`_health_failures`, `_accept_point`) and by the audit (`_row_findings`), so that
+# strictness and the handling of NaN cannot differ between them.
+def _h2_ok(ratio: float, bound: float) -> bool:
+    """The sample scale ||h||²/P over the prior's is within `bound` (a NaN fails)."""
+    return ratio <= bound
+
+
+def _div_frac(n_divergent: float, n_chains: int, n_trans: int) -> float:
+    """The fraction of divergent transitions of a run of n_trans transitions of n_chains."""
+    return n_divergent / (n_chains * n_trans)
+
+
+def _div_ok(frac: float, bound: float) -> bool:
+    """The divergent fraction is within `bound` (a NaN fails)."""
+    return frac <= bound
+
+
+def _reset_ok(n_reset: float) -> bool:
+    """No chain was reset."""
+    return n_reset == 0
+
+
+def _ess_floor_ok(ess: float, floor: float) -> bool:
+    """The ESS fraction reaches `floor` (a NaN passes: nothing is known to be below it)."""
+    return not ess < floor
+
+
+# ----------------------------------------------------------------------------- cache audit
+# The history columns the audit reads in some configuration. A column of these is never
+# completed with NaN on restore: NaN would read as a failure of h2 and resets.
+AUDITED_COLUMNS = ("hmc_h2_ratio", "hmc_div", "hmc_reset", "hmc_ess_frac")
+
+
+def _audit_columns(solver: SolverConfig) -> tuple[str, ...]:
+    """The history columns the audit reads under `solver.sampler`."""
+    if solver.sampler == "importance":
+        return ("hmc_h2_ratio", "hmc_ess_frac")
+    return ("hmc_h2_ratio", "hmc_div", "hmc_reset")
+
+
+def _step_label(history: History, k: int, layer: int) -> str:
+    return f"outer step {history['outer_step'][k]}, layer {layer}"
+
+
+def _row_findings(history: History, k: int, solver: SolverConfig) -> list[str]:
+    """What outer step index k's recorded outer-gradient run fails, per layer; the same
+    checks and messages as `_health_failures` and `_accept_point`, on the columns the history
+    holds."""
+    found = []
+    if "hmc_h2_ratio" in history:
+        for layer, ratio in enumerate(np.asarray(history["hmc_h2_ratio"][k], dtype=float)):
+            if not _h2_ok(ratio, solver.max_h2_prior_ratio):
+                found.append(
+                    f"{_step_label(history, k, layer)}: h2/prior {ratio:.3g} > "
+                    f"max_h2_prior_ratio={solver.max_h2_prior_ratio:g}"
+                )
+    if solver.sampler == "importance":
+        if "hmc_ess_frac" in history:
+            for layer, ess in enumerate(np.asarray(history["hmc_ess_frac"][k], dtype=float)):
+                if not _ess_floor_ok(ess, solver.min_ess_frac):
+                    found.append(
+                        f"{_step_label(history, k, layer)}: ESS fraction {ess:.3g} < "
+                        f"min_ess_frac={solver.min_ess_frac:g}"
+                    )
+        return found
+    if "hmc_div" in history:
+        for layer, div in enumerate(history["hmc_div"][k]):
+            frac = _div_frac(div, solver.n_chains, solver.n_trans_outer)
+            if not _div_ok(frac, solver.max_div_frac):
+                found.append(
+                    f"{_step_label(history, k, layer)}: divergent fraction "
+                    f"{frac:.3g} > max_div_frac={solver.max_div_frac:g}"
+                )
+    if "hmc_reset" in history:
+        for layer, reset in enumerate(history["hmc_reset"][k]):
+            if not _reset_ok(reset):
+                found.append(f"{_step_label(history, k, layer)}: {reset:g} chain resets")
+    return found
+
+
+class UnauditedCacheWarning(UserWarning):
+    """A cached sampled solve lacks a history column the audit reads, so that check was
+    skipped."""
+
+
+class MalformedHistoryError(ValueError):
+    """A history with neither the sampled solver's columns (hmc_*) nor the exact linear
+    solve's (exact_*): which solver wrote it, and so what to audit, is unknown."""
+
+
+def _is_sampled(history: History) -> bool:
+    """Whether `history` is a sampled solve's (hmc_* columns) rather than the exact linear
+    solve's (any exact_* column); MalformedHistoryError for neither."""
+    if any(k.startswith("hmc_") for k in history):
+        return True
+    if any(k.startswith("exact_") for k in history):
+        return False
+    raise MalformedHistoryError(
+        "history holds neither the sampled solver's columns (hmc_*) nor the exact linear "
+        "solve's (exact_*), so which solver wrote it is unknown"
+    )
+
+
+def _unaudited_columns(history: History, solver: SolverConfig) -> list[str]:
+    """The history columns `audit_history` reads under `solver` that `history` lacks (their
+    checks are skipped); empty for the exact linear solve, which has nothing to audit.
+    MalformedHistoryError for a history of neither kind."""
+    if not _is_sampled(history):
+        return []
+    return [c for c in _audit_columns(solver) if c not in history]
+
+
+def _warn_unaudited(history: History, solver: SolverConfig, stacklevel: int) -> None:
+    """One UnauditedCacheWarning per skipped column; `stacklevel` counts from this function."""
+    for column in _unaudited_columns(history, solver):
+        warnings.warn(
+            f"the history has no column {column!r}: the check that reads it was skipped",
+            UnauditedCacheWarning,
+            stacklevel=stacklevel,
+        )
+
+
+def _findings(history: History, solver: SolverConfig) -> list[str]:
+    """`audit_history` without the warnings: the findings of every step of a sampled history, none
+    for the exact linear solve."""
+    if not _is_sampled(history):
+        return []
+    return [f for k in range(len(history["outer_step"])) for f in _row_findings(history, k, solver)]
+
+
+def audit_history(history: History, solver: SolverConfig) -> list[str]:
+    """The outer steps and layers of a recorded solve whose outer-gradient run fails a check
+    the history lets one repeat, one line each (empty: no finding).
+
+    Sampled solve, per `solver`: h2/prior above max_h2_prior_ratio; under HMC a reset, or
+    divergences above max_div_frac of the chains x n_trans_outer transitions; under importance
+    sampling an ESS fraction below min_ess_frac. A column the history lacks skips its check
+    with an `UnauditedCacheWarning` naming it; the others run.
+
+    Not auditable, since each compares with a reference the history does not hold: the
+    step-to-step h2 growth (the inner point before), the HMC step-size collapse (`eps_ref`,
+    the warm-up step size), the importance ESS drop (`ess_ref`, the ESS of the last accepted
+    inner point, which is not the previous outer run's) and the MC error growth (`mc_ref`). A
+    cache can pass this audit and still differ from a fresh solve through them. The exact
+    linear solve (any exact_* column) records no sampler columns and runs no sampler, so it has
+    nothing to audit. MalformedHistoryError for a history of neither kind."""
+    _warn_unaudited(history, solver, stacklevel=3)
+    return _findings(history, solver)
+
+
+def check_cache_health(
+    history: History, solver: SolverConfig, where: Path, allow_unhealthy: bool, log: Log
+) -> None:
+    """Refuse (UnhealthyCacheError) a cached solve whose history `audit_history` finds
+    unhealthy; with `allow_unhealthy`, log the findings and go on. A warning for a skipped
+    column points at the caller of the public function that called this (stacklevel 4)."""
+    _warn_unaudited(history, solver, stacklevel=4)
+    findings = _findings(history, solver)
+    if not findings:
+        return
+    listing = "\n  ".join(findings)
+    if allow_unhealthy:
+        log(f"WARNING: {where} fails the solver's health checks (allow_unhealthy):\n  {listing}")
+        return
+    raise UnhealthyCacheError(
+        f"{where}: the recorded outer-gradient runs fail the solver's health checks:\n  "
+        f"{listing}\nDelete it to solve again, or pass allow_unhealthy=True to inspect it."
+    )
+
+
 # ----------------------------------------------------------------------------- public results
 def readout_activities(
     H: torch.Tensor, phi: Callable[[torch.Tensor], torch.Tensor]
@@ -244,7 +424,7 @@ def empirical_kernels(net: MLP, X: torch.Tensor) -> tuple[torch.Tensor, torch.Te
 def _solver_inputs(dataset: Dataset, cfg: Config) -> tuple[torch.Tensor, torch.Tensor]:
     """(X, Y) = the solver's inputs: the first cfg.meanfield.n_points training points, or all of
     them when it is None (`MeanFieldConfig.points`)."""
-    n = cfg.meanfield.points(dataset.x.shape[0])
+    n = cfg.meanfield.points(dataset.x.shape[0], cfg.net.phi)
     return dataset.x[:n], dataset.y[:n]
 
 
@@ -308,7 +488,8 @@ def _make_problem(
     g: float,
     cfg: MeanFieldConfig,
     readout_gain: float = 1.0,
-    gamma: float = 0.0,
+    *,
+    gamma: float,
 ) -> _Problem:
     if X.ndim != 2 or Y.ndim != 2 or X.shape[0] != Y.shape[0]:
         raise ValueError(f"X (P, D_in) and Y (P, D_out) must share P; got {X.shape}, {Y.shape}")
@@ -361,11 +542,26 @@ def _effective_constants(
 
 
 def _checked_gamma(gamma: float) -> float:
-    """γ = D_out / N as a float; ValueError unless it is finite and non-negative (0 drops the
-    determinant term)."""
-    if isinstance(gamma, bool) or not 0 <= float(gamma) < math.inf:
-        raise ValueError(f"gamma = D_out / N must be finite and >= 0, got {gamma!r}")
-    return float(gamma)
+    """γ = D_out / N as a float; ValueError unless it is a real number (`_as_real`) that is
+    finite and non-negative (0 drops the determinant term)."""
+    message = f"gamma = D_out / N must be a finite real >= 0, got {gamma!r}"
+    value = _as_real(gamma, message)
+    if not 0 <= value < math.inf:
+        raise ValueError(message)
+    return value
+
+
+def _as_real(x: object, message: str) -> float:
+    """x as a float; ValueError(message) for a bool (Python's or numpy's, which convert to 0 or 1
+    without complaint), a string (float("1e3") would parse it) or anything float() refuses or
+    overflows on (an int beyond the float range)."""
+    # ValueError, not TypeError: the documented contract is one ValueError for every bad value.
+    if isinstance(x, bool | np.bool_ | str | bytes):
+        raise ValueError(message)  # noqa: TRY004
+    try:
+        return float(x)
+    except (OverflowError, TypeError, ValueError) as err:
+        raise ValueError(message) from err
 
 
 def network_constants(
@@ -419,14 +615,7 @@ def _checked_gain_squared(readout_gain: float) -> float:
         "the readout gain must be a positive finite real with a representable square, "
         f"got {readout_gain!r}"
     )
-    # A bool converts to 0.0 or 1.0, so it is refused before the conversion, with the same
-    # ValueError as every other bad gain (the documented contract), not a TypeError.
-    if isinstance(readout_gain, bool):
-        raise ValueError(message)  # noqa: TRY004
-    try:
-        gain = float(readout_gain)
-    except (OverflowError, TypeError) as err:
-        raise ValueError(message) from err
+    gain = _as_real(readout_gain, message)
     c_r2 = gain * gain  # overflows to inf, where `**` would raise
     if not (0 < gain < math.inf and 0 < c_r2 < math.inf):
         raise ValueError(message)
@@ -702,7 +891,7 @@ def _accept_point(
     if c.sampler != "importance":
         return
     ess = diag["ess_frac"]
-    if ess < c.min_ess_frac:
+    if not _ess_floor_ok(ess, c.min_ess_frac):
         raise InadequateSamplerError(
             f"importance sampling from the prior is inadequate for this problem: at {where}, "
             f"layer {l} has ESS fraction {ess:.2g} < min_ess_frac={c.min_ess_frac:g} (P={prob.P}; "
@@ -794,7 +983,7 @@ def _health_failures(
             f"h2 growth {growth:.3g} > max_h2_growth={cfg.max_h2_growth:g}",
         ),
         (
-            ratio <= cfg.max_h2_prior_ratio,
+            _h2_ok(ratio, cfg.max_h2_prior_ratio),
             "h2_prior",
             f"h2/prior {ratio:.3g} > max_h2_prior_ratio={cfg.max_h2_prior_ratio:g}",
         ),
@@ -804,15 +993,15 @@ def _health_failures(
         message = f"ESS fraction {ess:.3g} < min_ess_drop x before = {floor:.3g}"
         checks.append((ess >= floor, "ess_drop", message))
     else:
-        div_frac = diag["n_divergent"] / (cfg.n_chains * n_tr)
+        div_frac = _div_frac(diag["n_divergent"], cfg.n_chains, n_tr)
         eps_min = cfg.eps_collapse * before.eps
         checks += [
             (
-                div_frac <= cfg.max_div_frac,
+                _div_ok(div_frac, cfg.max_div_frac),
                 "divergences",
                 f"divergent fraction {div_frac:.3g} > max_div_frac={cfg.max_div_frac:g}",
             ),
-            (diag["n_reset"] == 0, "resets", f"{diag['n_reset']} chain resets"),
+            (_reset_ok(diag["n_reset"]), "resets", f"{diag['n_reset']} chain resets"),
             (
                 diag["eps"] >= eps_min,
                 "eps_collapse",
@@ -1444,10 +1633,34 @@ def _history_to_lists(history: History) -> History:
     }
 
 
-def _history_from_lists(history: History) -> History:
+def history_from_lists(history: History) -> History:
+    """The inverse of `_history_to_lists`: per-layer entries are numpy arrays again."""
     return {
         k: [np.asarray(v) for v in vs] if k in _ARRAY_KEYS else list(vs)
         for k, vs in history.items()
+    }
+
+
+def _payload_history(payload: dict, path: Path) -> History:
+    """The history of a saved solve as numpy entries; MalformedHistoryError if it has none."""
+    if payload.get("history") is None:
+        raise MalformedHistoryError(f"{path} holds no history, so it cannot be audited or read")
+    return history_from_lists(payload["history"])
+
+
+def complete_history(history: History, L: int) -> History:
+    """`history` with NaN (per layer for the per-layer columns, a scalar otherwise) in every
+    column of a sampled solve that it lacks, for every step. A checkpoint saved before a
+    column existed would otherwise stay without it, since a step appends only the keys the
+    history has. Left out: the net columns, which exist only when a net was given, and the
+    columns the audit reads (`AUDITED_COLUMNS`), whose absence the audit reports and whose NaN it
+    would read as a failure."""
+    n_steps = len(history["outer_step"])
+    skipped = set(NET_KEYS) | set(AUDITED_COLUMNS)
+    missing = [k for k in HISTORY_KEYS if k not in history and k not in skipped]
+    return history | {
+        k: [np.full(L, np.nan) if k in _ARRAY_KEYS else float("nan") for _ in range(n_steps)]
+        for k in missing
     }
 
 
@@ -1516,7 +1729,7 @@ def _restore_state(
         # Older checkpoints have no mc_ref. The next inner ascent's first run sets it before
         # any step is judged against it, so it is saved for completeness only.
         mc_ref=list(payload.get("mc_ref", [float("nan")] * prob.L)),
-        history=_history_from_lists(payload["history"]),
+        history=complete_history(history_from_lists(payload["history"]), prob.L),
         mse_net=payload["mse_net"],
         net_Phi=payload["net_Phi"],
         elapsed=payload["elapsed"],
@@ -1549,7 +1762,9 @@ def solve(
     config_hash: str = "",
     on_outer: OnOuter | None = None,
     readout_gain: float = 1.0,
-    gamma: float = 0.0,
+    allow_unhealthy: bool = False,
+    *,
+    gamma: float,
 ) -> SolveResult:
     """Solve the saddle point of S(Φ, Φ̂) for a linear network, exactly.
 
@@ -1573,34 +1788,41 @@ def solve(
 
     `readout_gain` is the c_r of the network's output c_r Vᵀφ/N (`network_constants`); it changes
     the constants the cfg leaves to follow the network, and so the result. `gamma` = D_out / N
-    weighs the readout determinant term (γ/2) ln det(αI + Φ_L); the default 0 drops it, which is
-    the N → ∞ limit at fixed D_out (`run_meanfield` passes the network's). ValueError unless it is
-    finite and >= 0. All P rows of X and Y are solved on, and alpha is computed from that P.
-    In the damped iteration γ A feeds Φ_L back into the last tilt with a gain of about
-    γ (Φ_L / (α + Φ_L))² per sweep: harmless wherever α is comparable with the kernels (the
-    large_data presets converge in about 10 sweeps at γ = 1), slow at γ near 1 with α far below
-    them (0.998 per sweep measured at the tiny preset's α = 1.6e-5, N = D_out = 8), and not
-    contracting for γ > 1 there; such a solve ends in UnconvergedSolveError at the sweep cap.
+    (keyword, required) weighs the readout determinant term (γ/2) ln det(αI + Φ_L); 0 drops it,
+    the N → ∞ limit at fixed D_out (`run_meanfield` passes the network's, `solve_settings`).
+    ValueError unless it is finite and >= 0. All P rows of X and Y are solved on, and alpha is
+    computed from that P.
+
+    Convergence: γ A feeds Φ_L back into the last tilt with a gain of about γ (Φ_L / (α + Φ_L))²
+    per sweep. Where α is comparable with the kernels this is harmless; at γ near 1 with α far
+    below them and L >= 2 the contraction per sweep tends to 1 and the iteration runs to
+    linear_max_sweeps, the Y = 0 reference solve first and then the data solve, before raising
+    UnconvergedSolveError. (The per-mode saddle point itself is unique for every γ at L = 1.)
+    A faster iteration there is the follow-up item linear-meanfield-convergence.
 
     final.pt records the action version, the number of points, gamma and the effective constants
-    (and the gain while the cfg leaves alpha or learning_prefactor to it, `_provenance`); a final.pt
-    whose record differs from this call's, or that has no record (an earlier action), raises
-    StaleCacheError instead of being returned. The record covers what config_hash may not: here
-    it is whatever the caller passes, so it need not cover the inputs, the readout or gamma at
-    all (`run_meanfield` passes `meanfield_hash`, which covers the config, but not the dataset's
-    values; it checks the dataset's sizes against the config).
+    (and the gain while the cfg leaves alpha or learning_prefactor to it, `_provenance`). A
+    final.pt found is checked in this order: its config hash (`load_artefact`), its record (a
+    record that differs or is missing, an earlier action, raises StaleCacheError), then the
+    health audit (`audit_history`: UnhealthyCacheError if it fails the current health checks,
+    unless `allow_unhealthy` logs the findings instead; MalformedHistoryError if it holds no
+    history). The record covers what config_hash may not: here it is whatever the caller passes,
+    so it need not cover the inputs, the readout or gamma at all (`run_meanfield` passes
+    `meanfield_hash`, which covers the config, but not the dataset's values; it checks the
+    dataset's sizes against the config).
     """
     require_exact_linear(phi, cfg)
     _check_single_net(net)
     if checkpoint_dir is not None and not config_hash:
         raise ValueError("checkpoint_dir needs a non-empty config_hash to guard against reuse")
-    prob = _make_problem(X, Y, L, lambda_w, lambda_r, phi, g, cfg, readout_gain, gamma)
+    prob = _make_problem(X, Y, L, lambda_w, lambda_r, phi, g, cfg, readout_gain, gamma=gamma)
     final = None if checkpoint_dir is None else Path(checkpoint_dir) / FINAL_NAME
     if final is not None and final.exists():
         payload = load_artefact(final, config_hash, prob.dev)
         _check_provenance(payload, prob, final)
-        log(f"loaded finished solve from {final} ({len(payload['history']['outer_step'])} sweeps)")
-        history = _history_from_lists(payload["history"])
+        history = _payload_history(payload, final)
+        check_cache_health(history, cfg.solver, final, allow_unhealthy, log)
+        log(f"loaded finished solve from {final} ({len(history['outer_step'])} sweeps)")
         return SolveResult(payload["Phi"].to(F64), payload["Phi_hat"].to(F64), history, [])
     result, net_Phi = _solve_exact(prob, net, log, on_outer)
     if final is not None:
@@ -1745,16 +1967,38 @@ def _provenance(prob: _Problem) -> dict[str, float | int]:
     return _solve_record(constants, prob.cfg, prob.readout_gain, prob.gamma, prob.P)
 
 
+class SolveSettings(NamedTuple):
+    """What `run_meanfield` derives from the config besides the inputs: the meanfield section
+    with beta resolved (`resolve_beta`), the readout gain of the action, gamma = D_out / net.N
+    and the number of points solved on."""
+
+    meanfield: MeanFieldConfig
+    readout_gain: float
+    gamma: float
+    n_points: int
+
+
+def solve_settings(cfg: Config, P: int, d_out: int) -> SolveSettings:
+    """`SolveSettings` of `cfg` for a dataset of P points and d_out outputs: the one place both
+    `run_meanfield` and `_config_provenance` derive them, so the record a loader expects is the
+    record the solve writes. ReadoutUnsupportedError for a readout the action does not describe,
+    ValueError when n_points exceeds P."""
+    return SolveSettings(
+        meanfield=cfg.meanfield.model_copy(update={"beta": resolve_beta(cfg)}),
+        readout_gain=action_readout_gain(cfg.net.readout, d_out),
+        gamma=d_out / cfg.net.N,
+        n_points=cfg.meanfield.points(P, cfg.net.phi),
+    )
+
+
 def _config_provenance(cfg: Config) -> dict[str, float | int]:
     """`_solve_record` of the solve `run_meanfield` makes of `cfg`, from the config alone (the
     sizes of its dataset are those of cfg.data, which `run_meanfield` checks)."""
     _, d_out = task_dims(cfg.data)
-    n = cfg.meanfield.points(cfg.data.P)
-    gain = action_readout_gain(cfg.net.readout, d_out)
-    meanfield = cfg.meanfield.model_copy(update={"beta": resolve_beta(cfg)})
+    s = solve_settings(cfg, cfg.data.P, d_out)
     lambdas = (cfg.train.weight_lambda, cfg.train.rate_lambda)
-    constants = _effective_constants(meanfield, *lambdas, n, d_out, gain)
-    return _solve_record(constants, meanfield, gain, d_out / cfg.net.N, n)
+    constants = _effective_constants(s.meanfield, *lambdas, s.n_points, d_out, s.readout_gain)
+    return _solve_record(constants, s.meanfield, s.readout_gain, s.gamma, s.n_points)
 
 
 def _check_provenance(payload: dict, prob: _Problem, path: Path) -> None:
@@ -1765,18 +2009,37 @@ def _check_provenance(payload: dict, prob: _Problem, path: Path) -> None:
 def _check_record(payload: dict, wanted: dict[str, float | int], path: Path) -> None:
     """StaleCacheError if the saved solve at `path` lacks an entry of the record `wanted` (it was
     written by an earlier action, which recorded less) or holds another value for one."""
+    mismatch = _record_mismatch(payload, wanted)
+    if mismatch is not None:
+        raise StaleCacheError(
+            f"{path} {mismatch}; use a fresh cache directory or delete this file."
+        )
+
+
+def _record_mismatch(payload: dict, wanted: dict[str, float | int]) -> str | None:
+    """Why the payload's record is not `wanted` (the first entry that differs or is missing), or
+    None when it is."""
     for key, value in wanted.items():
         if key not in payload:
-            raise StaleCacheError(
-                f"{path} has no {key} recorded: it was solved under an earlier mean-field action "
-                f"(this one is version {MEANFIELD_ACTION_VERSION}); use a fresh cache directory "
-                "or delete this file."
+            return (
+                f"has no {key} recorded: it was solved under an earlier mean-field action (this "
+                f"one is version {MEANFIELD_ACTION_VERSION})"
             )
         if payload[key] != value:
-            raise StaleCacheError(
-                f"{path} was solved with {key}={payload[key]!r} but this call has {key}={value!r}; "
-                "use a fresh cache directory or delete this file."
-            )
+            return f"was solved with {key}={payload[key]!r} but this call has {key}={value!r}"
+    return None
+
+
+def record_matches(payload: dict, cfg: Config) -> bool:
+    """Whether a saved solve's record is the one `run_meanfield` writes for cfg
+    (`_config_provenance`): what `load_meanfield` checks after the hash, for listings that must
+    agree with it. False also for a config whose record cannot be formed (n_points above P, a
+    readout the action does not describe), which no saved solve can match."""
+    try:
+        wanted = _config_provenance(cfg)
+    except ValueError:
+        return False
+    return _record_mismatch(payload, wanted) is None
 
 
 def _exact_payload(result: SolveResult, net_Phi: torch.Tensor | None, prob: _Problem) -> dict:
@@ -1809,7 +2072,9 @@ def _solve_sampled(
     checkpoint_dir: Path | None = None,
     config_hash: str = "",
     on_outer: OnOuter | None = None,
-    gamma: float = 0.0,
+    allow_unhealthy: bool = False,
+    *,
+    gamma: float,
 ) -> SolveResult:
     """The sampled solve: not reachable from the public API (`solve` raises for every case it
     would serve: a nonlinear phi, or a linear one with linear_single_site="sampled"), and kept
@@ -1885,6 +2150,9 @@ def _solve_sampled(
     else:
         payload = load_artefact(saved, config_hash, prob.dev)
         _check_provenance(payload, prob, saved)
+        if saved.name == FINAL_NAME:
+            history = _payload_history(payload, saved)
+            check_cache_health(history, cfg.solver, saved, allow_unhealthy, log)
         st = _restore_state(prob, payload, gen, saved, with_net=net is not None)
         if saved.name == FINAL_NAME:
             log(f"loaded finished solve from {saved} ({st.outer} outer steps)")
@@ -1951,10 +2219,13 @@ def run_meanfield(
     cache_dir: Path,
     log: Log = print,
     on_outer: OnOuter | None = None,
+    allow_unhealthy: bool = False,
 ) -> SolveResult:
     """Solve on every training point (or the first cfg.meanfield.n_points of them, a subset
     problem whose alpha is that of those points, which is logged), caching under
-    CACHE_DIR/meanfield (returns final.pt if present).
+    CACHE_DIR/meanfield (returns final.pt if present, once its hash, record and health audit
+    pass: `solve` raises StaleCacheError, then UnhealthyCacheError, unless `allow_unhealthy`
+    logs the findings instead).
     The constants of the action follow the network (`network_constants`, beta from
     `resolve_beta`) unless `meanfield` sets them; the readout determinant term has
     gamma = D_out / net.N. `on_outer` is passed to `solve`.
@@ -1966,35 +2237,34 @@ def run_meanfield(
     D_out is not the config's (the cache hash describes the config) or n_points exceeds P."""
     require_exact_linear(cfg.net.phi, cfg.meanfield)
     D_out = _check_dataset_sizes(cfg, dataset)
-    gain = action_readout_gain(cfg.net.readout, D_out)
+    settings = solve_settings(cfg, dataset.x.shape[0], D_out)
     if cfg.spatial is not None:
         raise SpatialPriorUnsupportedError(
             "the mean-field solver has no spatial prior; unset `spatial` in the config"
         )
-    X, Y = _solver_inputs(dataset, cfg)
-    P, n = dataset.x.shape[0], X.shape[0]
+    P, n = dataset.x.shape[0], settings.n_points
     if n < P:
         log(
             f"meanfield.n_points={n} of the P={P} training points: a subset problem, its alpha "
             f"from those {n} points, not the network's"
         )
-    meanfield = cfg.meanfield.model_copy(update={"beta": resolve_beta(cfg)})
     return solve(
-        X,
-        Y,
+        dataset.x[:n],
+        dataset.y[:n],
         cfg.net.L,
         cfg.train.weight_lambda,
         cfg.train.rate_lambda,
         get_phi(cfg.net.phi),
         cfg.net.g,
-        meanfield,
+        settings.meanfield,
         net=net,
         log=log,
         checkpoint_dir=cache_paths(cache_dir).meanfield,
         config_hash=meanfield_hash(cfg),
         on_outer=on_outer,
-        readout_gain=gain,
-        gamma=D_out / cfg.net.N,
+        readout_gain=settings.readout_gain,
+        allow_unhealthy=allow_unhealthy,
+        gamma=settings.gamma,
     )
 
 
@@ -2011,14 +2281,26 @@ def _check_dataset_sizes(cfg: Config, dataset: Dataset) -> int:
 
 
 def load_meanfield(
-    cache_dir: Path, cfg: Config, device: torch.device | str
+    cache_dir: Path,
+    cfg: Config,
+    device: torch.device | str,
+    allow_unhealthy: bool = False,
+    log: Log = print,
 ) -> tuple[torch.Tensor, torch.Tensor, History]:
     """(Φ, Φ̂, history) of a finished solve; history entries are numpy arrays again.
     Raises FileNotFoundError if there is no result, StaleCacheError if the config changed or the
-    solve's record is not the one `run_meanfield` writes for cfg (`_config_provenance`)."""
+    solve's record is not the one `run_meanfield` writes for cfg (`_config_provenance`),
+    UnhealthyCacheError (a StaleCacheError) if `audit_history` finds the solve fails the
+    current health checks; `allow_unhealthy` returns it anyway, logging the findings. A sampled
+    history lacking columns gets NaN in them (`complete_history`). The checks run in that
+    order: hash, record, audit, then the completion."""
     path = cache_paths(cache_dir).meanfield / FINAL_NAME
     if not path.exists():
         raise FileNotFoundError(f"{path} does not exist; run `python -m fct solve` first")
     payload = load_artefact(path, meanfield_hash(cfg), device)
     _check_record(payload, _config_provenance(cfg), path)
-    return payload["Phi"], payload["Phi_hat"], _history_from_lists(payload["history"])
+    history = _payload_history(payload, path)
+    check_cache_health(history, cfg.meanfield.solver, path, allow_unhealthy, log)
+    if _is_sampled(history):  # the same columns as a restored checkpoint has
+        history = complete_history(history, payload["Phi"].shape[0])
+    return payload["Phi"], payload["Phi_hat"], history

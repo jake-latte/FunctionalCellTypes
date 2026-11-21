@@ -85,7 +85,7 @@ def layer(x0: float, eta: float, mc_err: float = 1e-3, **solver):
         inner_tol=1e-2, inner_tol_mc=2.0, project_tilt=False, eta_phihat=eta, **solver,
     )  # fmt: skip
     X = torch.eye(P, **F64) * math.sqrt(P)  # Φ0 = X Xᵀ / P = I
-    prob = mf._make_problem(X, torch.ones(P, 1, **F64), 1, 1.0, 0.0, identity, 1.0, cfg)
+    prob = mf._make_problem(X, torch.ones(P, 1, **F64), 1, 1.0, 0.0, identity, 1.0, cfg, gamma=0.0)
     sampler = ExactGaussianSampler(EYE, mc_err)
     sampler.set_tilt(x0 * EYE)
     st = mf._SolverState(
@@ -262,6 +262,7 @@ def solve_weak(problem: WeakTanh, cfg: MeanFieldConfig, on_outer=None) -> mf.Sol
         cfg,
         log=lambda _m: None,
         on_outer=on_outer,
+        gamma=0.0,
     )
 
 
@@ -331,6 +332,7 @@ def test_a_gaussian_layer_follows_the_legacy_path_to_the_same_saddle():
             linear_cfg(**solver),
             log=lambda _m: None,
             on_outer=record,
+            gamma=0.0,
         )
         return np.array(path)
 

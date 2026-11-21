@@ -118,7 +118,9 @@ def linear_cfg(**overrides):
 def linear_solution(linear_problem):
     X, Y = linear_problem
     start = time.perf_counter()
-    result = _solve_sampled(X, Y, 1, LAMBDA_W, 0.0, identity, 1.0, linear_cfg(), log=silent)
+    result = _solve_sampled(
+        X, Y, 1, LAMBDA_W, 0.0, identity, 1.0, linear_cfg(), log=silent, gamma=0.0
+    )
     return result, time.perf_counter() - start
 
 
@@ -181,6 +183,7 @@ def test_a_solve_ending_unconverged_raises_and_writes_no_final(linear_problem, t
             log=silent,
             checkpoint_dir=tmp_path,
             config_hash="h0",
+            gamma=0.0,
         )
     assert not (tmp_path / "final.pt").exists()
     assert list(tmp_path.glob("ckpt_*.pt"))  # kept for inspection
@@ -204,7 +207,7 @@ def test_the_tripwire_reads_the_largest_residual_of_the_last_steps():
 def test_phihat_change_is_nan_after_a_step_from_a_zero_tilt(linear_problem):
     X, Y = linear_problem
     cfg = linear_cfg(n_outer=1, init="lazy", tilt_tripwire_resid=ANY_RESID)
-    h = _solve_sampled(X, Y, 1, LAMBDA_W, 0.0, identity, 1.0, cfg, log=silent).history
+    h = _solve_sampled(X, Y, 1, LAMBDA_W, 0.0, identity, 1.0, cfg, log=silent, gamma=0.0).history
     assert np.isnan(h["phihat_change_rel"][0]).all()
 
 
@@ -215,7 +218,7 @@ def test_the_log_has_no_margin_for_a_bounded_phi():
         tilt_tripwire_resid=ANY_RESID,
     )  # fmt: skip
     lines = []
-    _solve_sampled(X, Y, 1, 1e-3, 0.0, torch.tanh, 1.0, cfg, log=lines.append)
+    _solve_sampled(X, Y, 1, 1e-3, 0.0, torch.tanh, 1.0, cfg, log=lines.append, gamma=0.0)
     assert any("margin=n/a" in line for line in lines)
 
 
@@ -223,7 +226,16 @@ def test_a_projection_needs_a_known_activation():
     X, Y = relu_problem(6, 8, seed=57)
     with pytest.raises(ValueError, match="normalisability rule"):
         _solve_sampled(
-            X, Y, 1, 1e-3, 0.0, torch.nn.functional.softplus, 1.0, MeanFieldConfig(), log=silent
+            X,
+            Y,
+            1,
+            1e-3,
+            0.0,
+            torch.nn.functional.softplus,
+            1.0,
+            MeanFieldConfig(),
+            log=silent,
+            gamma=0.0,
         )
 
 
@@ -276,7 +288,7 @@ def test_solve_without_checkpoint_dir_never_writes(linear_problem, monkeypatch):
         n_outer=2, warmup_trans=10, n_trans=2, n_trans_outer=2, n_inner_max=2,
         tilt_tripwire_resid=ANY_RESID,
     )  # fmt: skip
-    result = _solve_sampled(X, Y, 1, LAMBDA_W, 0.0, identity, 1.0, cfg, log=silent)
+    result = _solve_sampled(X, Y, 1, LAMBDA_W, 0.0, identity, 1.0, cfg, log=silent, gamma=0.0)
     assert len(result.history["outer_step"]) == 2
 
 
@@ -309,7 +321,9 @@ def test_smoke_relu_two_layers_with_net_is_fast_and_complete():
     )  # fmt: skip
     lines = []
     start = time.perf_counter()
-    result = _solve_sampled(X, Y, 2, 1e-3, 1e-3, torch.relu, 1.0, cfg, net=net, log=lines.append)
+    result = _solve_sampled(
+        X, Y, 2, 1e-3, 1e-3, torch.relu, 1.0, cfg, net=net, log=lines.append, gamma=0.0
+    )
     seconds = time.perf_counter() - start
     print(f"\nsmoke L=2 relu P=16: {seconds:.1f}s")
     assert seconds < 60
@@ -364,7 +378,7 @@ def test_init_net_requires_a_net():
     X, Y = relu_problem(8, 8, seed=40)
     cfg = MeanFieldConfig(init="net", n_chains=16, n_outer=1)
     with pytest.raises(ValueError, match="init='net'"):
-        _solve_sampled(X, Y, 2, 1e-3, 1e-3, torch.relu, 1.0, cfg, log=silent)
+        _solve_sampled(X, Y, 2, 1e-3, 1e-3, torch.relu, 1.0, cfg, log=silent, gamma=0.0)
 
 
 def test_init_net_runs():
@@ -373,7 +387,9 @@ def test_init_net_runs():
         beta=1e3, init="net", n_chains=32, n_outer=1, warmup_trans=5, n_inner_max=2, seed=0,
         tilt_tripwire_resid=ANY_RESID,
     )  # fmt: skip
-    result = _solve_sampled(X, Y, 2, 1e-3, 1e-3, torch.relu, 1.0, cfg, net=small_net(8), log=silent)
+    result = _solve_sampled(
+        X, Y, 2, 1e-3, 1e-3, torch.relu, 1.0, cfg, net=small_net(8), log=silent, gamma=0.0
+    )
     assert torch.isfinite(result.Phi).all()
 
 
@@ -381,7 +397,16 @@ def test_checkpoint_dir_needs_a_hash(tmp_path):
     X, Y = relu_problem(8, 8, seed=42)
     with pytest.raises(ValueError, match="config_hash"):
         _solve_sampled(
-            X, Y, 2, 1e-3, 1e-3, torch.relu, 1.0, MeanFieldConfig(), checkpoint_dir=tmp_path
+            X,
+            Y,
+            2,
+            1e-3,
+            1e-3,
+            torch.relu,
+            1.0,
+            MeanFieldConfig(),
+            checkpoint_dir=tmp_path,
+            gamma=0.0,
         )
 
 
@@ -426,7 +451,10 @@ def interrupt_on_call(monkeypatch, n):
 
 
 def solve_relu(X, Y, cfg, net=None, **kwargs):
-    return _solve_sampled(X, Y, 2, 1e-3, 1e-3, torch.relu, 1.0, cfg, net=net, log=silent, **kwargs)
+    """A sampled relu solve; gamma = 0, since these tests are of the sampler, not the action."""
+    return _solve_sampled(
+        X, Y, 2, 1e-3, 1e-3, torch.relu, 1.0, cfg, net=net, log=silent, gamma=0.0, **kwargs
+    )
 
 
 # The chain state is checkpointed in h-coordinates (float64) and re-whitened on load.  For
@@ -669,7 +697,7 @@ def test_importance_solve_recovers_analytic_saddle(linear_problem):
     """The same L=1 Gaussian problem as the HMC test, with fresh prior draws instead of chains."""
     X, Y = linear_problem
     cfg = linear_cfg(sampler="importance", n_importance_samples=4096, n_trans=25, n_trans_outer=50)
-    result = _solve_sampled(X, Y, 1, LAMBDA_W, 0.0, identity, 1.0, cfg, log=silent)
+    result = _solve_sampled(X, Y, 1, LAMBDA_W, 0.0, identity, 1.0, cfg, log=silent, gamma=0.0)
     Phi_star, _, Sigma, _ = analytic_saddle(X, Y)
     h = result.history
     dist = relative_fro(result.Phi[0], Phi_star)
@@ -787,6 +815,7 @@ def test_an_accepted_point_below_the_ess_floor_fails_loudly_even_with_one_inner_
             log=silent,
             checkpoint_dir=tmp_path,
             config_hash="h0",
+            gamma=0.0,
         )
     assert not (tmp_path / "final.pt").exists()
 
@@ -818,7 +847,7 @@ def test_init_from_net_matches_the_tilt_gradient_of_an_hmc_sampler():
     X, Y = relu_problem(8, 8, seed=55)
     net = small_net(8, L=3)
     cfg = MeanFieldConfig(beta=1e3, init="net", n_chains=8)
-    prob = mf._make_problem(X, Y, 3, 1e-3, 1e-2, torch.relu, 1.0, cfg)
+    prob = mf._make_problem(X, Y, 3, 1e-3, 1e-2, torch.relu, 1.0, cfg, gamma=0.0)
     net_Phi, net_H = empirical_kernels(net, prob.X)
     L, P = 3, prob.P
     Phi, Phi_hat = torch.zeros(L, P, P, **F64), torch.zeros(L, P, P, **F64)

@@ -46,7 +46,9 @@ def exact_linear_readout_n_problem() -> tuple[Config, Dataset]:
     return cfg, Dataset(x=x, y=y, Q=None, period=None)
 
 
-def write_exact_linear_readout_n(path: Path = EXACT_LINEAR_READOUT_N) -> None:
+def exact_linear_readout_n_payload(scratch: Path = FIXTURES) -> dict:
+    """The fixture's content, solved by `run_meanfield` (its cache in a throwaway directory
+    under `scratch`, never the system /tmp)."""
     from tempfile import TemporaryDirectory
 
     from fct.meanfield import meanfield_hash, run_meanfield
@@ -54,12 +56,13 @@ def write_exact_linear_readout_n(path: Path = EXACT_LINEAR_READOUT_N) -> None:
 
     cfg, dataset = exact_linear_readout_n_problem()
     net = make_net(cfg.net, cfg.data.D_in, dataset.y.shape[1], "cpu", torch.float64)
-    # The cache of this throwaway solve goes next to the fixture, never to the system /tmp.
-    with TemporaryDirectory(dir=path.parent) as cache:
+    with TemporaryDirectory(dir=scratch) as cache:
         result = run_meanfield(cfg, dataset, net, Path(cache), log=lambda _m: None)
-    torch.save(
-        {"Phi": result.Phi, "Phi_hat": result.Phi_hat, "meanfield_hash": meanfield_hash(cfg)}, path
-    )
+    return {"Phi": result.Phi, "Phi_hat": result.Phi_hat, "meanfield_hash": meanfield_hash(cfg)}
+
+
+def write_exact_linear_readout_n(path: Path = EXACT_LINEAR_READOUT_N) -> None:
+    torch.save(exact_linear_readout_n_payload(path.parent), path)
 
 
 def preset_hash_entry(name: str) -> dict:
@@ -79,21 +82,38 @@ def preset_hash_entry(name: str) -> dict:
     }
 
 
-def write_preset_solve_hashes(path: Path = PRESET_HASHES) -> None:
-    """Rewrite the "solve" list of every preset pin; ValueError naming the preset and key if
-    anything else of a pin would change."""
-    pins = json.loads(path.read_text())
+def preset_pins_with_new_solve_hashes(pins: dict) -> dict:
+    """`pins` (the content of preset_hashes.json) with every preset's "solve" list recomputed.
+    ValueError, before anything is returned, when the presets and the pinned names differ (a
+    preset without a pin, or a pin without a preset) or anything but a solve list would move."""
+    from fct.exp import preset_names
+
+    names = preset_names()
+    unpinned, orphaned = sorted(set(names) - set(pins)), sorted(set(pins) - set(names))
+    if unpinned or orphaned:
+        raise ValueError(
+            f"presets without a pin: {unpinned}; pins without a preset: {orphaned}. Pin a new "
+            "preset by hand (tests/test_exp_hashes.py), not with this script"
+        )
+    new = {}
     for name, pin in pins.items():
         now = preset_hash_entry(name)
         moved = [k for k in pin if k != "solve" and now[k] != pin[k]]
-        if moved:
+        if moved or set(now) != set(pin):
             raise ValueError(f"preset {name!r}: {moved} moved, not only the solve hashes")
-        pin["solve"] = now["solve"]
-    path.write_text(json.dumps(pins, indent=1) + "\n")
+        new[name] = {**pin, "solve": now["solve"]}
+    return new
+
+
+def main() -> None:
+    """Compute and check both fixtures, then write them: a refusal leaves both files as they
+    were."""
+    pins = preset_pins_with_new_solve_hashes(json.loads(PRESET_HASHES.read_text()))
+    payload = exact_linear_readout_n_payload()
+    torch.save(payload, EXACT_LINEAR_READOUT_N)
+    PRESET_HASHES.write_text(json.dumps(pins, indent=1) + "\n")
+    print(f"wrote {EXACT_LINEAR_READOUT_N} and the solve hashes in {PRESET_HASHES}")
 
 
 if __name__ == "__main__":
-    write_exact_linear_readout_n()
-    print(f"wrote {EXACT_LINEAR_READOUT_N}")
-    write_preset_solve_hashes()
-    print(f"rewrote the solve hashes in {PRESET_HASHES}")
+    main()

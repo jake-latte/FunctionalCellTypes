@@ -32,9 +32,8 @@ from fct.meanfield import (
     _learning_pieces,
     _make_problem,
     _prior_cov,
-    _solver_inputs,
     net_kernels,
-    resolve_beta,
+    solve_settings,
 )
 
 F64 = torch.float64
@@ -75,8 +74,9 @@ def picard_reference(
 def exemplar_reference(cfg: Config, dataset: Dataset, **kw) -> tuple[torch.Tensor, float]:
     """`picard_reference` for the config `cfg` on its solver inputs from `dataset`, and the
     relative change of its last iteration. The prior, the constants of the action and the Stein
-    target are the solver's own (`fct.meanfield.run_meanfield`'s inputs and problem), so the
-    reference differs from a solve only in how it reaches the fixed point."""
+    target -2c A Y Y^T A + gamma A (gamma = D_out / net.N, the readout determinant term) are the
+    solver's own (`fct.meanfield.solve_settings`, the derivation `run_meanfield` uses, and its
+    problem), so the reference differs from a solve only in how it reaches the fixed point."""
     if cfg.net.L != 1:
         raise ValueError(
             f"the Picard reference is for one hidden layer, the config has {cfg.net.L}"
@@ -84,17 +84,19 @@ def exemplar_reference(cfg: Config, dataset: Dataset, **kw) -> tuple[torch.Tenso
     phi = get_phi(cfg.net.phi)
     # No tilt projection is applied here, so only a bounded phi is accepted: its tilt stays
     # bounded and every density is normalisable. For a linear or relu phi the Stein target
-    # -2c A Y Y^T A is negative semi-definite and can make the density non-normalisable, after
+    # -2c A Y Y^T A + gamma A has a negative semi-definite data part that can make the density
+    # non-normalisable, after
     # which the iteration diverges without any sign of it.
     if known_tilt_class(phi) != "bounded":
         raise ValueError(
             f"the Picard reference applies no tilt projection, so it needs a bounded phi; "
             f"got phi={cfg.net.phi!r}"
         )
-    X, Y = _solver_inputs(dataset, cfg)
-    meanfield = cfg.meanfield.model_copy(update={"beta": resolve_beta(cfg)})
+    settings = solve_settings(cfg, dataset.x.shape[0], dataset.y.shape[1])
+    X, Y = dataset.x[: settings.n_points], dataset.y[: settings.n_points]
     prob = _make_problem(X, Y, 1, cfg.train.weight_lambda, cfg.train.rate_lambda, phi,
-                         cfg.net.g, meanfield)  # fmt: skip
+                         cfg.net.g, settings.meanfield, settings.readout_gain,
+                         gamma=settings.gamma)  # fmt: skip
 
     def target(Phi: torch.Tensor) -> torch.Tensor:
         return _last_stein_target(prob, _learning_pieces(prob, Phi)[0])

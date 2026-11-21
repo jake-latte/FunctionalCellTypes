@@ -77,7 +77,7 @@ def solve_gain(X, Y, lam, beta, gain):
     cfg = MeanFieldConfig(beta=beta)
     return solve(
         torch.tensor(X), torch.tensor(Y), 1, lam, 0.0, identity, 1.0, cfg,
-        log=silent, readout_gain=gain,
+        log=silent, readout_gain=gain, gamma=0.0,
     )  # fmt: skip
 
 
@@ -252,7 +252,7 @@ def test_a_readout_gain_that_is_not_finite_positive_and_representable_is_refused
     X, Y = torch.randn(6, 4, **F64), torch.randn(6, 4, **F64)
     with pytest.raises(ValueError, match="readout gain"):
         solve(X, Y, 1, 0.7, 0.0, identity, 1.0, MeanFieldConfig(beta=1.0), log=silent,
-              readout_gain=bad)  # fmt: skip
+              readout_gain=bad, gamma=0.0)  # fmt: skip
 
 
 def test_the_refusal_names_the_value():
@@ -266,7 +266,7 @@ def solve_into(root, gain, cfg=None):
     X, Y = torch.randn(8, 5, generator=g, **F64), torch.randn(8, 5, generator=g, **F64)
     return solve(
         X, Y, 1, 0.6, 0.0, identity, 1.0, cfg or MeanFieldConfig(beta=3.0), log=silent,
-        checkpoint_dir=root, config_hash="h", readout_gain=gain,
+        checkpoint_dir=root, config_hash="h", readout_gain=gain, gamma=0.0,
     )  # fmt: skip
 
 

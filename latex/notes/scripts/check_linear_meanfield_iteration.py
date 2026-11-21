@@ -44,7 +44,7 @@ def make_problem(
     gen = torch.Generator().manual_seed(seed)
     X = torch.randn(P, D_in, generator=gen, dtype=F64)
     Y = ysc * torch.randn(P, D_out, generator=gen, dtype=F64)
-    return lin.LinearProblem(X @ X.T / D_in, Y, L, s0, g, alpha, lam, c)
+    return lin.LinearProblem(X @ X.T / D_in, Y, L, s0, g, alpha, lam, c, gamma=0.0)
 
 
 def action(prob: lin.LinearProblem, Phi: torch.Tensor, Phi_hat: torch.Tensor) -> torch.Tensor:
@@ -382,7 +382,7 @@ def per_mode_problem(L, y_eig, x_eig, P=8, lam=0.2, s0=1.5, g=1.3, alpha=0.4, c=
     D_in = len(x_eig)
     X = U[:, :D_in] * (torch.tensor(x_eig, dtype=F64) * D_in).sqrt()
     Y = U[:, : len(y_eig)] * torch.tensor(y_eig, dtype=F64).sqrt()
-    return lin.LinearProblem(X @ X.T / D_in, Y, L, s0, g, alpha, lam, c), U
+    return lin.LinearProblem(X @ X.T / D_in, Y, L, s0, g, alpha, lam, c, gamma=0.0), U
 
 
 def check_per_mode(
@@ -467,7 +467,7 @@ def check_large_data_L1() -> list[Row]:
     alpha = consts["alpha"]
     assert abs(alpha - lam * P * D / beta) < 1e-12
     prob = lin.LinearProblem(
-        X @ X.T / D, Y, 1, consts["prior_scale"], 1.0, alpha, 0.0, consts["learning_prefactor"]
+        X @ X.T / D, Y, 1, consts["prior_scale"], 1.0, alpha, 0.0, consts["learning_prefactor"], gamma=0.0
     )
     pt = solve_quietly(prob)
     eye_P = torch.eye(P, dtype=F64)
@@ -513,7 +513,7 @@ def check_error_estimate_and_learned(ysc: float, abs_tol: float) -> list[Row]:
     y_eig = [ysc * v for v in [0.5, 1.0, 2.0, 0.0, 0.3, 1.5]]
     X = U * (torch.tensor(x_eig, dtype=F64) * P).sqrt()
     Y = U * torch.tensor(y_eig, dtype=F64).sqrt()
-    prob = lin.LinearProblem(X @ X.T / P, Y, 3, 50.0, 1.0, 0.4, 0.2, 0.5)
+    prob = lin.LinearProblem(X @ X.T / P, Y, 3, 50.0, 1.0, 0.4, 0.2, 0.5, gamma=0.0)
     loose = lin.IterationSettings(1e-8, 1.0, 1e-6, 20000)
     tight = lin.IterationSettings(1e-14, 1.0, 1e-6, 200000)
     ref_t, ref_l = lin.reference_saddle(prob, tight), lin.reference_saddle(prob, loose)
