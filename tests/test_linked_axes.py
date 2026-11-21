@@ -89,7 +89,10 @@ def test_the_task_cannot_be_linked():
             {"data.task+net.N": [["linear_teacher", 8]]},
             large_data=None,
             P=16,
-            linear_teacher={**preset("large_data_tiny").linear_teacher.model_dump(), "n_features": 8},
+            linear_teacher={
+                **preset("large_data_tiny").linear_teacher.model_dump(),
+                "n_features": 8,
+            },
         )
 
 
@@ -114,7 +117,9 @@ def test_the_task_label_is_compact_and_tells_the_tasks_apart():
     task = "data.teacher+data.orthonormal_scale+data.center+data.latent_min+data.latent_max"
     iso = _label_part(task, ["orthonormal", "variance_matched", True, [-1.0] * 3, [1.0] * 3])
     gauss = _label_part(task, ["gaussian", "unit", True, [-1.0] * 3, [1.0] * 3])
-    aniso = _label_part(task, ["orthonormal", "variance_matched", True, [-1, -0.7, -0.4], [1, 0.7, 0.4]])
+    aniso = _label_part(
+        task, ["orthonormal", "variance_matched", True, [-1, -0.7, -0.4], [1, 0.7, 0.4]]
+    )
     assert iso == "ortho+vm+center+latent_min-1_-1_-1+latent_max1_1_1"
     assert gauss.startswith("gauss+unit+center")
     assert len({iso, gauss, aniso}) == 3 and "0.7" in aniso
