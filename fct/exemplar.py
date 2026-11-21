@@ -27,7 +27,13 @@ from matplotlib.figure import Figure
 from fct.analyse import ExampleOutputs, example_outputs, pick_examples
 from fct.config import Config, SolverConfig
 from fct.data import Dataset
-from fct.draw import fig_kernels, fig_layer_kernels, fig_sampler_health, fig_solver_health
+from fct.draw import (
+    SAMPLER_HEALTH_KEYS,
+    fig_kernels,
+    fig_layer_kernels,
+    fig_sampler_health,
+    fig_solver_health,
+)
 from fct.meanfield import (
     History,
     Log,
@@ -110,14 +116,17 @@ def example_outputs_of(net: MLP, dataset: Dataset) -> ExampleOutputs:
 
 
 def live_figures(snapshot: OuterSnapshot) -> list[Figure]:
-    """The three live figures of one snapshot: the kernels Φ_l and Φ̂_l, solver health and
-    sampler health (layers counted from 1 in all three)."""
+    """The live figures of one snapshot: the kernels Φ_l and Φ̂_l, solver health and, for a
+    sampled solve, sampler health (layers counted from 1 in all three). The exact linear solve
+    has no sampler, so it gets the first two."""
     step = snapshot.outer
-    return [
+    figures = [
         fig_layer_kernels({"Φ": snapshot.Phi, "Φ̂": snapshot.Phi_hat}, title=f"outer step {step}"),
         fig_solver_health(snapshot.history),
-        fig_sampler_health(snapshot.history),
     ]
+    if any(key in snapshot.history for key in SAMPLER_HEALTH_KEYS):
+        figures.append(fig_sampler_health(snapshot.history))
+    return figures
 
 
 def live_plotter(every: int, show: Show) -> OnOuter:

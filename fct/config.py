@@ -438,6 +438,28 @@ class SolverConfig(StrictModel):
     importance_proposal_scale: PosFloat = 1.0
     min_ess_drop: Annotated[float, Field(gt=0, le=1)] = 0.1
     min_ess_frac: Annotated[float, Field(ge=0, le=1)] = 0.01
+    # The exact linear solve (phi = id, `meanfield.linear_single_site` "exact"; see
+    # `fct.linear_meanfield`): a damped Picard iteration of the saddle-point equations from the
+    # prior, on the range of Phi0. Its residual is the saddle-point residual
+    # max_l ||Phi_l^a - Phi_l|| / ||Phi_l|| (Phi^a: the kernels (a) gives at the tilts the
+    # kernels imply). It starts at the damping linear_eta and halves it (it never grows back)
+    # whenever a sweep's new tilts are not normalisable or its residual exceeds both linear_tol
+    # and the largest residual of the last 10 accepted sweeps; it stops when the residual is
+    # below linear_tol, and raises UnconvergedSolveError below linear_eta_min or after
+    # linear_max_sweeps sweeps, or when 50 of its last 100 sweeps had non-normalisable tilts.
+    # linear_tol is a threshold on that residual, not on the kernels' error: at slow
+    # contraction (L >= 2 with a rate tilt) the error, about residual / (1 - rho), can be ten to
+    # a thousand times linear_tol (history: exact_error_estimate). The part the data moved,
+    # ||Phi - Phi_prior|| / ||Phi|| against the saddle point without data (the same iteration at
+    # Y = 0, solved first), is far more accurate, because the two solves' errors cancel in it;
+    # it is resolved above its round-off, 100 eps, below which the solve warns that it is the
+    # prior to working precision (history: exact_learned, exact_learned_resolved,
+    # exact_prior_converged). Only the exact solve reads these four, and only its hash holds them
+    # (`EXACT_LINEAR_FIELDS`).
+    linear_tol: PosFloat = 1e-10
+    linear_eta: Annotated[float, Field(gt=0, le=1)] = 1.0
+    linear_eta_min: PosFloat = 1e-6
+    linear_max_sweeps: PosInt = 10_000
     # Initial guess, logging, checkpoints, randomness
     init: Literal["lazy", "gaussian", "net"] = "lazy"
     n_init_samples: PosInt = 20_000
@@ -502,6 +524,9 @@ STEP_CONTROL_FIELDS = tuple(STEP_CONTROL_LEGACY)
 # chains), whose inner steps max_mc_err rejected. Solves they never trip are unchanged by them.
 HEALTH_BOUND_DEFAULTS: dict[str, Any] = {"max_h2_prior_ratio": 100.0, "max_mc_err_growth": 10.0}
 HEALTH_BOUND_FIELDS = tuple(HEALTH_BOUND_DEFAULTS)
+# The settings of the exact linear iteration: with the problem fields, they are the whole hash
+# of an exact linear solve, which reads no sampler field; no other hash holds them.
+EXACT_LINEAR_FIELDS = ("linear_tol", "linear_eta", "linear_eta_min", "linear_max_sweeps")
 
 
 class MeanFieldConfig(StrictModel):
@@ -520,6 +545,11 @@ class MeanFieldConfig(StrictModel):
     alpha: PosFloat | None = None
     learning_prefactor: PosFloat | None = None
     rate_tilt: NonNegFloat | None = None
+    # The single site of a linear network (net.phi "id"): "exact" is Gaussian in closed form,
+    # solved without sampling; "sampled" (the sampler route, a future cross-check of the exact
+    # one) is disabled and raises. Every other phi is deferred and raises whatever this is.
+    # Hashed only at "sampled", so the hashes of configs that do not set it do not move.
+    linear_single_site: Literal["exact", "sampled"] = "exact"
     solver: SolverConfig = SolverConfig()
 
     @model_validator(mode="before")
@@ -545,14 +575,27 @@ class MeanFieldConfig(StrictModel):
         rest = {k: v for k, v in data.items() if k not in flat}
         return {**rest, "solver": {**group, **flat}}
 
-    def hash_payload(self) -> dict[str, Any]:
-        """The section as it enters a cache hash: the problem fields and LEGACY_SOLVER_FIELDS
-        in one flat dict (the pre-split layout), plus each of STEP_CONTROL_FIELDS that differs
-        from STEP_CONTROL_LEGACY and each of HEALTH_BOUND_FIELDS that differs from
-        HEALTH_BOUND_DEFAULTS, plus IMPORTANCE_FIELDS when the sampler is "importance", plus
-        RETIRED_SOLVER_FIELDS at their last values."""
+    def is_exact_linear(self, phi: str) -> bool:
+        """Whether a network of activation `phi` (the net section's name) is solved by the
+        exact linear iteration."""
+        return phi == "id" and self.linear_single_site == "exact"
+
+    def hash_payload(self, phi: str) -> dict[str, Any]:
+        """The section as it enters a cache hash, for a network of activation `phi`.
+
+        An exact linear solve (`is_exact_linear`): the problem fields and EXACT_LINEAR_FIELDS,
+        nothing about the sampler, which it never reads.
+        Otherwise: the problem fields and LEGACY_SOLVER_FIELDS in one flat dict (the pre-split
+        layout), plus each of STEP_CONTROL_FIELDS that differs from STEP_CONTROL_LEGACY and each
+        of HEALTH_BOUND_FIELDS that differs from HEALTH_BOUND_DEFAULTS, plus IMPORTANCE_FIELDS
+        when the sampler is "importance", plus RETIRED_SOLVER_FIELDS at their last values.
+        Either way `linear_single_site` enters only at "sampled"."""
         solver = self.solver.model_dump()
-        payload = self.model_dump(exclude={"solver"})
+        payload = self.model_dump(exclude={"solver", "linear_single_site"})
+        if self.linear_single_site != "exact":
+            payload["linear_single_site"] = self.linear_single_site
+        if self.is_exact_linear(phi):
+            return payload | {k: solver[k] for k in EXACT_LINEAR_FIELDS}
         payload.update({k: solver[k] for k in LEGACY_SOLVER_FIELDS} | RETIRED_SOLVER_FIELDS)
         payload.update(
             {k: solver[k] for k in STEP_CONTROL_FIELDS if solver[k] != STEP_CONTROL_LEGACY[k]}
@@ -659,7 +702,8 @@ class Config(StrictModel):
         its default (`fct.schema.exclude_at_default`), so a config that does not set such a
         field hashes as it did before the field existed. The `spatial` section enters with
         "train" only when it is set. The meanfield section enters as
-        `MeanFieldConfig.hash_payload()`, not as its dump.
+        `MeanFieldConfig.hash_payload(net.phi)`, not as its dump, whether or not "net" is among
+        the sections: the activation decides which solver the section configures.
         Canonical JSON (sorted keys) makes the hash independent of field and argument order.
         """
         if not sections:
@@ -675,7 +719,7 @@ class Config(StrictModel):
         omitted.setdefault("train", {}).update(dict.fromkeys(UNHASHED_TRAIN_FIELDS, True))
         hashed = self.model_dump(include={*sections, "dtype"}, exclude=omitted)
         if "meanfield" in sections:
-            hashed["meanfield"] = self.meanfield.hash_payload()
+            hashed["meanfield"] = self.meanfield.hash_payload(self.net.phi)
         if "net" in sections:  # the forward pass belongs to the net section
             hashed["model_version"] = MODEL_VERSION
         if "train" in sections:  # the loss definition lives in the train section

@@ -93,7 +93,7 @@ def pinned_inputs(seed: int = 90) -> tuple[torch.Tensor, torch.Tensor]:
 def pinned_solve(name: str, **meanfield_overrides):
     """Run the pinned solve `name` (optionally with extra meanfield settings)."""
     from fct.config import MeanFieldConfig, NetConfig
-    from fct.meanfield import solve
+    from fct.meanfield import _solve_sampled
     from fct.model import make_net
 
     spec = PINNED_SOLVES[name]
@@ -106,7 +106,9 @@ def pinned_solve(name: str, **meanfield_overrides):
     cfg = MeanFieldConfig(
         **{"tilt_tripwire_resid": 1e9, **spec["meanfield"], **meanfield_overrides}
     )
-    return solve(X, Y, 2, LAMBDA_W, LAMBDA_R, torch.relu, 1.0, cfg, net=net, log=lambda _m: None)
+    return _solve_sampled(
+        X, Y, 2, LAMBDA_W, LAMBDA_R, torch.relu, 1.0, cfg, net=net, log=lambda _m: None
+    )
 
 
 def pinned_solve_payload(result) -> dict:

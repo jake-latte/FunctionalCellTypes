@@ -23,7 +23,8 @@ fct/
   samples.py       # the store of posterior samples along SGLD chains (train/samples/): schedule, write, resume check, extension merge, disk budget, lazy SampleSet (I/O layer)
   hmc.py           # SingleSiteHMC sampler, the pure single-site density pieces, linear-algebra helpers
   importance.py    # ImportanceSampler: self-normalised IS of the single-site density from the prior
-  meanfield.py     # saddle-point solver (Algorithm 1) with checkpoint / resume
+  meanfield.py     # saddle-point solver: the exact linear solve (public), the sampled Algorithm 1 with checkpoint / resume (private)
+  linear_meanfield.py  # the exact linear saddle point: damped fixed-point iteration, pure computation
   analyse.py       # pure analysis functions + cached wrappers
   modularity.py    # neuron-factor mutual information, preference, MIR (pure)
   tuning.py        # tuning_curves (MIR's bins) and select_neurons: pure helpers for the phase-transition notebook
@@ -129,7 +130,11 @@ parent is None (an unset `spatial` section). A new field of this kind is a new t
 
 `schema.LatentBound = float | list[float]` types `latent_min` / `latent_max`; `schema.per_latent_bounds(latent_min, latent_max, n_latents) -> (lo, hi)` (two lists of `n_latents` floats, a scalar broadcast) is the one place the bounds are validated (list length, `lo_i < hi_i`, finite width, errors naming the field and the latent) and normalised; the data and experiment validators, the generator, the lattice and the experiment's axis-repeat check all use it. A scalar bound dumps as the bare float, so scalar configs hash as they always did.
 
-The meanfield section enters every hash as `MeanFieldConfig.hash_payload()`, not as its nested dump: the problem fields
+The meanfield section enters every hash as `MeanFieldConfig.hash_payload(net.phi)`, not as its nested dump. For an
+exact linear solve (`net.phi = "id"` and `linear_single_site = "exact"`, `MeanFieldConfig.is_exact_linear`) it is the
+problem fields and `config.EXACT_LINEAR_FIELDS` (`linear_tol`, `linear_eta`, `linear_eta_min`, `linear_max_sweeps`) and
+nothing about the sampler; no other payload holds those four. `linear_single_site` enters any payload only at
+`"sampled"`. Otherwise (every other activation, whose caches were written by the sampled solver) it is, unchanged: the problem fields
 and the solver fields that existed before the sampler choice (`config.LEGACY_SOLVER_FIELDS`, `log_int` and `save_int`
 included) in one flat dict, which is how the section was hashed before it was split. The step-control fields
 (`config.STEP_CONTROL_FIELDS`: `inner_step_control`, `eta_max_phihat`, `phi_step_scale`, `inner_start`) are added each
@@ -834,9 +839,43 @@ def empirical_kernels(net, X) -> tuple[Tensor, Tensor]     # Phi_l = phi(h^l) ph
 @dataclass
 class SolveResult: Phi: Tensor; Phi_hat: Tensor; history: dict[str, list]; samplers: list[SingleSiteHMC | ImportanceSampler]
 class OuterSnapshot(NamedTuple): outer: int; history: dict[str, list]; Phi: Tensor; Phi_hat: Tensor
+class NonlinearMeanFieldDeferred(NotImplementedError)        # phi is not the identity (until relu-tilt-rule is decided)
+class SampledLinearSingleSiteDisabled(NotImplementedError)   # phi = id with meanfield.linear_single_site = "sampled"
+def require_exact_linear(phi: Activation | str, cfg: MeanFieldConfig) -> None   # raises the two above; solve,
+    # run_meanfield, `fct solve` (before the net is loaded) and exp.run_setting(stage="solve") (before anything is written) call it first
+EXACT_HISTORY_KEYS = ("outer_step", "time", "exact_resid", "exact_step", "exact_eta", "exact_n_halved",
+                      "exact_error_estimate", "exact_learned", "exact_learned_resolved",
+                      "exact_prior_converged",
+                      "train_mse_theory", "train_mse_net", "align_net", "dist_net")   # NET_KEYS only with a net
+    # linear_tol is a threshold on the residual, not on the kernels' error: at slow contraction (L >= 2 with a rate
+    # tilt) the error is about residual / (1 - rho), ten to a thousand times linear_tol; exact_error_estimate is that,
+    # with rho from the ratio of the last 10 residuals (NaN before three sweeps, inf if they did not fall; unreliable
+    # while the damping is being halved, for oscillating residuals and at round-off).
+    # exact_learned = ||Phi - Phi_prior|| / ||Phi|| per layer, Phi_prior the saddle point without data (the same
+    # iteration at Y = 0, linear_meanfield.reference_saddle, solved first and logged, before history["time"] starts;
+    # not the kernels at Phi_hat = 0, which (b) moves under a rate tilt). It relies on the two solves' errors
+    # cancelling (they stop along the same slow direction; tested against a per-mode oracle), and is resolved
+    # (exact_learned_resolved) above its round-off, linear_meanfield.learned_floor = 100 eps. Below it solve_linear
+    # warns (PriorToWorkingPrecisionWarning): the answer is the prior to working precision. If the Y = 0 solve does
+    # not converge, ReferenceSolveFailedWarning (with the reason), exact_prior_converged False and exact_learned NaN;
+    # the data solve still returns or raises as usual
 def solve(X, Y, L, lambda_w, lambda_r, phi, g, cfg: MeanFieldConfig, net=None, log=print,
           checkpoint_dir: Path | None = None, config_hash: str = "",
           on_outer: Callable[[OuterSnapshot], Any] | None = None) -> SolveResult
+    # The exact linear solve: require_exact_linear first, then `linear_meanfield.solve_linear` on the problem
+    # constants (_make_problem). It iterates on the r x r range block of Phi0 (r = rank, eigenvalues above
+    # linear_meanfield.RANK_RTOL = 1e-12 of the largest) and lifts the result; Phi_hat's null blocks come from the
+    # closed-form block solution of (b), (c) (they affect no kernel). Line search: the saddle residual against the
+    # largest of the last 10 accepted sweeps (`_acceptable`): a finite residual must be at most max(that, linear_tol);
+    # an infinite one (the implied tilts not normalisable) is taken only while that window holds another; 50 of the last
+    # 100 accepted sweeps with infinite residuals raise (`_check_infinite_residuals`, naming the layers). Result: Phi, Phi_hat = G(Phi) (the tilts (b)/(c) of the returned kernels), a history
+    # of EXACT_HISTORY_KEYS (one entry per sweep), samplers = []. UnconvergedSolveError at the damping floor, the sweep
+    # cap, a prior that is not normalisable, or when the tilts keep failing to be normalisable
+    # (`_check_infinite_residuals`). With checkpoint_dir: final.pt if present (logged "loaded finished
+    # solve from ... (n sweeps)"), else solve and write final.pt = {"single_site": "exact", "meanfield_config",
+    # "Phi", "Phi_hat", "history", "net_Phi"}; no checkpoints. on_outer is called after every sweep.
+def _solve_sampled(...same signature...) -> SolveResult
+    # The sampled solve, unreachable from the public API and kept, with its tests, in working order:
     # on_outer (default None: nothing changes): called after every outer step run in this call with an OuterSnapshot
     # (the step index, the history so far, Phi, Phi_hat), for live plots. The kernels and the history's lists are copies
     # (the history's numpy entries are shared, read-only); it draws nothing from the generator and runs after the
@@ -871,7 +910,8 @@ def solve(X, Y, L, lambda_w, lambda_r, phi, g, cfg: MeanFieldConfig, net=None, l
     # versa); write ckpt_<outer:05d>.pt every cfg.save_int outer steps and final.pt at the end, which then
     # replaces the checkpoints; every checkpoint stores cfg.model_dump() as "meanfield_config" for provenance
 def run_meanfield(cfg: Config, dataset: Dataset, net: MLP, cache_dir: Path, log=print, on_outer=None) -> SolveResult
-    # raises SpatialPriorUnsupportedError (a ValueError) when cfg.spatial is set, before touching the cache: the solver knows only the iid prior;
+    # raises require_exact_linear's errors first (net.phi, linear_single_site), then ReadoutUnsupportedError
+    # (net.readout != "N"), then SpatialPriorUnsupportedError (a ValueError) when cfg.spatial is set, before touching the cache: the solver knows only the iid prior;
     # `python -m fct solve` and `python -m fct exp run` (with or without --index) report it as a one-line error
     # constants of the action: prior_scale, alpha, rate_tilt (= rate_lambda) and learning_prefactor follow the network
     # (`network_constants`, beta = meanfield.beta or train.beta for SGLD / 1 for Adam); an explicit meanfield field overrides it.

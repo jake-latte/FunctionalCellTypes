@@ -70,12 +70,15 @@ from fct.exp_migrate import MigrationError, migrate_exp
 from fct.exp_migrate_lr import migrate_lr
 from fct.meanfield import (
     InadequateSamplerError,
+    NonlinearMeanFieldDeferred,
     ReadoutUnsupportedError,
+    SampledLinearSingleSiteDisabled,
     SpatialPriorUnsupportedError,
     UnconvergedSolveError,
     UnhealthySolveError,
     load_meanfield,
     net_kernels,
+    require_exact_linear,
     run_meanfield,
 )
 from fct.model import MLP
@@ -207,7 +210,9 @@ def cmd_train(args: argparse.Namespace) -> int:
 USER_FIXABLE_ERRORS = (
     ExpError,
     InadequateSamplerError,
+    NonlinearMeanFieldDeferred,
     ReadoutUnsupportedError,
+    SampledLinearSingleSiteDisabled,
     SpatialPriorUnsupportedError,
     UnconvergedSolveError,
     UnhealthySolveError,
@@ -216,6 +221,10 @@ USER_FIXABLE_ERRORS = (
 
 def cmd_solve(args: argparse.Namespace) -> int:
     cfg, dataset = _load_inputs(args.cache_dir)
+    try:  # before the net is loaded: a solve that is not run needs no trained net
+        require_exact_linear(cfg.net.phi, cfg.meanfield)
+    except USER_FIXABLE_ERRORS as err:
+        raise CliError(str(err)) from err
     n_points, P = cfg.meanfield.n_points, dataset.x.shape[0]
     if n_points > P:
         raise CliError(f"meanfield.n_points={n_points} exceeds the dataset size data.P={P}")
@@ -491,9 +500,9 @@ def _run_all(exp: ExpConfig, root: Path, stage: Stage) -> None:
 def cmd_exp_run(args: argparse.Namespace) -> int:
     """One setting with --index (a SLURM array task), else every setting in order.
 
-    Only the USER_FIXABLE_ERRORS (bad index or config mismatch, an inadequate sampler, a spatial
-    config the solver refuses, a tripped tilt tripwire) become CliError; anything else raised by training or solving keeps
-    its traceback.
+    Only the USER_FIXABLE_ERRORS (bad index or config mismatch, a solve deferred or disabled for
+    the setting's phi, an inadequate sampler, a spatial config the solver refuses, an unconverged
+    solve) become CliError; anything else raised by training or solving keeps its traceback.
     """
     exp = _load_exp(args.root)
     if args.index is None:

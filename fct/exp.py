@@ -48,6 +48,7 @@ from fct.cache import (
     read_field,
 )
 from fct.config import (
+    EXACT_LINEAR_FIELDS,
     SGLD_STEP_VERSION,
     UNHASHED_TRAIN_FIELDS,
     Config,
@@ -64,6 +65,7 @@ from fct.config import (
     PosFloat,
     PosInt,
     Readout,
+    SolverConfig,
     StrictModel,
     Teacher,
     TrainConfig,
@@ -75,7 +77,7 @@ from fct.config import (
     save_config,
 )
 from fct.data import Dataset, get_dataset, make_dataset, task_dims
-from fct.meanfield import meanfield_hash, run_meanfield
+from fct.meanfield import meanfield_hash, require_exact_linear, run_meanfield
 from fct.monitor import make_monitor
 from fct.schema import LatentBound, exclude_at_default, per_latent_bounds
 from fct.spatial import SpatialConfig
@@ -699,6 +701,9 @@ EXP_JSON_OMITTED_AT_DEFAULT: dict[str, Any] = {
     "sample_int": TrainConfig().sample_int,
     "max_sample_bytes": TrainConfig().max_sample_bytes,
     "member_noise": TrainConfig().member_noise,
+    # The exact linear solve's settings.
+    "meanfield.linear_single_site": MeanFieldConfig().linear_single_site,
+    **{f"meanfield.solver.{k}": getattr(SolverConfig(), k) for k in EXACT_LINEAR_FIELDS},
 }
 
 
@@ -1466,7 +1471,9 @@ def run_setting(
     StaleCacheError if the stage was finished under another config or loss definition: its
     results would silently stand in for a run of the current one. ExpError for the solve
     stage of an ensemble setting (net.B > 1), before anything is written, whether or not it is
-    trained yet: the solve compares with one trained network.
+    trained yet: the solve compares with one trained network. NonlinearMeanFieldDeferred /
+    SampledLinearSingleSiteDisabled for the solve stage of a setting the solver does not solve
+    (`fct.meanfield.require_exact_linear`), also before anything is written.
 
     A train/final.pt of fewer members than net.B, written under this config otherwise (the
     experiment was extended, `extend_experiment`), gains the members it lacks
@@ -1481,6 +1488,8 @@ def run_setting(
             f"setting {index}: the solve compares with one trained network, but the setting "
             f"is an ensemble of net.B={cfg.net.B}; solving ensembles is not supported"
         )
+    if stage == "solve":
+        require_exact_linear(cfg.net.phi, cfg.meanfield)
     if stage == "train":
         _check_members_fit(root, exp, setting, cfg)
     _write_or_reconcile_config(cfg, directory)

@@ -23,7 +23,7 @@ from fct.activations import phi_prime
 from fct.data import make_dataset
 from fct.exemplar import exemplar_config, with_solver
 from fct.hmc import jittered_prior, project_tilt, relu_orthant_check, tilt_and_grad
-from fct.meanfield import solve
+from fct.meanfield import _solve_sampled
 from tests.pinned_runs import LEGACY_STEP_CONTROL
 
 F64 = torch.float64
@@ -133,8 +133,18 @@ def relu_solve(ex: Exemplar, n_outer: int, **solver) -> list[mf.OuterSnapshot]:
     )  # fmt: skip
     meanfield = cfg.meanfield.model_copy(update={"beta": BETA})
     snapshots = []
-    solve(ex.X, ex.Y, 1, WEIGHT_LAMBDA, RATE_LAMBDA, torch.relu, 1.0, meanfield, log=silent,
-          on_outer=snapshots.append)  # fmt: skip
+    _solve_sampled(
+        ex.X,
+        ex.Y,
+        1,
+        WEIGHT_LAMBDA,
+        RATE_LAMBDA,
+        torch.relu,
+        1.0,
+        meanfield,
+        log=silent,
+        on_outer=snapshots.append,
+    )
     return snapshots
 
 
