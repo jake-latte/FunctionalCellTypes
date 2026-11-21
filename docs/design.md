@@ -880,7 +880,12 @@ def solve(X, Y, L, lambda_w, lambda_r, phi, g, cfg: MeanFieldConfig, net=None, l
     # A = (alpha I + Phi_L)^-1, whose null-space block (lifted in closed form) is (gamma / alpha) I - 2c Y_n Y_n^T / alpha^2.
     # gamma = 0 (the default of a direct solve, which knows no width) is the N -> infinity limit at fixed D_out;
     # run_meanfield passes D_out / net.N. ValueError unless gamma is finite and >= 0. All P rows of X, Y are solved
-    # on and alpha is computed from that P.
+    # on and alpha is computed from that P. Convergence: in the damped iteration gamma A feeds Phi_L back into the
+    # last tilt with a gain of about gamma (Phi_L / (alpha + Phi_L))^2 per sweep: harmless where alpha is comparable
+    # with the kernels (large_data, gamma = 1: about 10 sweeps), slow at gamma near 1 with alpha far below them
+    # (0.998 per sweep at the tiny preset's alpha = 1.6e-5, N = D_out = 8: over the 10^4-sweep cap), and not
+    # contracting for gamma > 1 there (UnconvergedSolveError). An open question for the PI (issue
+    # meanfield-readout-determinant).
     # The exact linear solve: require_exact_linear first, then `linear_meanfield.solve_linear` on the problem
     # constants (_make_problem). It iterates on the r x r range block of Phi0 (r = rank, eigenvalues above
     # linear_meanfield.RANK_RTOL = 1e-12 of the largest) and lifts the result; Phi_hat's null blocks come from the

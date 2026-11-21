@@ -13,7 +13,6 @@ from fct.config import NetConfig
 from fct.exp import (
     expand,
     load_exp,
-    preset,
     run_setting,
     setting_config,
     setting_dir,
@@ -27,7 +26,7 @@ from notebooks.build_spatial import execute_notebook
 from notebooks.build_spatial_exp import build_notebook
 from tests.report_helpers import QUIET
 from tests.test_build_spatial import N_FIGURES, _n_figures_in, _text_outputs
-from tests.test_exp_solve import TINY_MEANFIELD
+from tests.test_exp_solve import tiny_solved
 from tests.test_lrtune import _table
 
 CPU64 = (torch.device("cpu"), torch.float64)
@@ -116,8 +115,7 @@ def test_lrplot_draws_id_in_its_own_colour():
 def test_iid_id_solve_stage_completes_with_a_finite_residual(tmp_path):
     """Only completion and finiteness are checked here; the closed-form saddle of the linear case
     is checked in test_meanfield (`analytic_saddle`)."""
-    base = preset("tiny").model_copy(update={"meanfield": TINY_MEANFIELD})
-    exp = with_axes(base, {"net.phi": ["id"]})
+    exp = with_axes(tiny_solved(), {"net.phi": ["id"]})
     run_setting(exp, 0, tmp_path, stage="solve", **QUIET)
     s = expand(exp)[0]
     history = load_meanfield(setting_dir(tmp_path, s), setting_config(exp, s), "cpu")[2]

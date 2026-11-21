@@ -1576,6 +1576,11 @@ def solve(
     weighs the readout determinant term (γ/2) ln det(αI + Φ_L); the default 0 drops it, which is
     the N → ∞ limit at fixed D_out (`run_meanfield` passes the network's). ValueError unless it is
     finite and >= 0. All P rows of X and Y are solved on, and alpha is computed from that P.
+    In the damped iteration γ A feeds Φ_L back into the last tilt with a gain of about
+    γ (Φ_L / (α + Φ_L))² per sweep: harmless wherever α is comparable with the kernels (the
+    large_data presets converge in about 10 sweeps at γ = 1), slow at γ near 1 with α far below
+    them (0.998 per sweep measured at the tiny preset's α = 1.6e-5, N = D_out = 8), and not
+    contracting for γ > 1 there; such a solve ends in UnconvergedSolveError at the sweep cap.
 
     final.pt records the action version, the number of points, gamma and the effective constants
     (and the gain while the cfg leaves alpha or learning_prefactor to it, `_provenance`); a final.pt

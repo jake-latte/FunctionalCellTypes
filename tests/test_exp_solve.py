@@ -32,13 +32,22 @@ TINY_SOLVER = SolverConfig(
     n_chains=32, n_outer=3, save_int=1, log_int=1, warmup_trans=10, tilt_tripwire_resid=1e9
 )
 TINY_MEANFIELD = MeanFieldConfig(n_points=10, beta=1e3, solver=TINY_SOLVER)
+# The width of the solved tiny settings: gamma = D_out / N = 8 / 32 = 1/4. At the tiny preset's
+# own N = 8 (gamma = 1), with alpha = 1.6e-5 far below the kernels, the exact iteration's last
+# layer contracts by about gamma per sweep (0.998 measured) and exceeds the sweep cap.
+TINY_SOLVE_N = 32
+
+
+def tiny_solved(meanfield: MeanFieldConfig = TINY_MEANFIELD) -> ExpConfig:
+    """The tiny preset at TINY_SOLVE_N with the tiny solve."""
+    return preset("tiny").model_copy(update={"meanfield": meanfield, "N": TINY_SOLVE_N})
 
 
 @pytest.fixture
 def small() -> ExpConfig:
     """Two linear settings (L = 1, 2; phi = id, the only activation solved) with the tiny
     solve."""
-    base = preset("tiny").model_copy(update={"meanfield": TINY_MEANFIELD})
+    base = tiny_solved()
     return with_axes(base, {"net.L": [1, 2], "net.phi": ["id"]})
 
 

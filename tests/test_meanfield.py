@@ -508,7 +508,7 @@ def run_sampled(cfg, dataset, net, cache_dir, log=silent):
     return _solve_sampled(
         X, Y, cfg.net.L, cfg.train.weight_lambda, cfg.train.rate_lambda, get_phi(cfg.net.phi),
         cfg.net.g, meanfield, net=net, log=log, checkpoint_dir=cache_paths(cache_dir).meanfield,
-        config_hash=mf.meanfield_hash(cfg),
+        config_hash=mf.meanfield_hash(cfg), gamma=dataset.y.shape[1] / cfg.net.N,
     )  # fmt: skip
 
 
