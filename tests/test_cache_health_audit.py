@@ -222,6 +222,7 @@ def test_the_pinned_solves_pass_the_audit():
 def write_final(cache_dir, cfg, history):
     kernels = torch.zeros(L, 2, 2, dtype=torch.float64)
     payload = {"Phi": kernels, "Phi_hat": kernels, "history": mf._history_to_lists(history)}
+    payload |= mf._config_provenance(cfg)  # the record the loaders check before the audit
     save_artefact(cache_paths(cache_dir).meanfield / mf.FINAL_NAME, payload, mf.meanfield_hash(cfg))
 
 
@@ -455,6 +456,11 @@ def test_a_resumed_solve_missing_an_audited_column_loads_with_a_warning_and_no_f
     payload["history"] = {k: v for k, v in payload["history"].items() if k != "hmc_h2_ratio"}
     torch.save(payload, ckpt)
     solve_relu(X, Y, solve_cfg, net, checkpoint_dir=directory, config_hash=mf.meanfield_hash(cfg))
+    # The solve ran on its own small problem, not cfg's, so its record is cfg's only once stamped.
+    final = directory / mf.FINAL_NAME
+    stamped = torch.load(final, weights_only=True) | mf._config_provenance(cfg)
+    del stamped["config_hash"]
+    save_artefact(final, stamped, mf.meanfield_hash(cfg))
 
     with pytest.warns(mf.UnauditedCacheWarning, match="hmc_h2_ratio"):
         _, _, history = mf.load_meanfield(tmp_path, cfg, "cpu")

@@ -58,7 +58,9 @@ def exemplar() -> Exemplar:
     dataset = make_dataset(cfg.data, torch.device("cpu"), F64)
     X, Y = dataset.x, dataset.y
     meanfield = cfg.meanfield.model_copy(update={"beta": BETA})
-    prob = mf._make_problem(X, Y, 1, WEIGHT_LAMBDA, RATE_LAMBDA, torch.relu, 1.0, meanfield)
+    prob = mf._make_problem(
+        X, Y, 1, WEIGHT_LAMBDA, RATE_LAMBDA, torch.relu, 1.0, meanfield, gamma=0.0
+    )
     prior = jittered_prior(mf._prior_cov(prob, 0, None), JITTER_REL)
     return Exemplar(cfg, X, Y, prob, *prior)
 
@@ -144,6 +146,7 @@ def relu_solve(ex: Exemplar, n_outer: int, **solver) -> list[mf.OuterSnapshot]:
         meanfield,
         log=silent,
         on_outer=snapshots.append,
+        gamma=0.0,
     )
     return snapshots
 

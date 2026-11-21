@@ -3,13 +3,14 @@
 With φ = id the single-site density of layer l is N(0, Σ_l) · exp(-½ hᵀT_l h), T_l = Φ̂_l + λ_r I,
 a Gaussian, so ln Z_l = -½ ln det(I + T_l Σ_l) exactly and the action of `fct.meanfield`,
 
-    S = -½ Σ_l Tr Φ_l Φ̂_l + c Tr[Yᵀ(αI + Φ_L)⁻¹Y] - Σ_l ln Z_l,
+    S = -½ Σ_l Tr Φ_l Φ̂_l + c Tr[Yᵀ(αI + Φ_L)⁻¹Y] + (γ/2) ln det(αI + Φ_L) - Σ_l ln Z_l,
 
-with Σ_1 = s0 Φ0 (s0 = prior_scale) and Σ_l = s Φ_{l-1} (s = prior_scale · g²), is stationary at
+with Σ_1 = s0 Φ0 (s0 = prior_scale) and Σ_l = s Φ_{l-1} (s = prior_scale · g²), and γ = D_out / N
+the weight of the readout determinant term (see `fct.meanfield`), is stationary at
 
     (a) Φ_l = Σ_l(I + T_l Σ_l)⁻¹ = S(I + S T_l S)⁻¹S,  S = Σ_l^½              (∂S/∂Φ̂_l = 0)
     (b) Φ̂_l = s T_{l+1}(I + Σ_{l+1} T_{l+1})⁻¹ = s (I + T_{l+1} Σ_{l+1})⁻¹ T_{l+1},  l < L
-    (c) Φ̂_L = -2c A Y Yᵀ A,  A = (αI + Φ_L)⁻¹                                  (∂S/∂Φ_l = 0)
+    (c) Φ̂_L = -2c A Y Yᵀ A + γ A,  A = (αI + Φ_L)⁻¹                            (∂S/∂Φ_l = 0)
 
 The density is normalisable iff I + S T_l S ≻ 0; (b) is a linear solve, so no kernel is inverted.
 
@@ -17,11 +18,12 @@ The range basis. Every Σ_l, and so every Φ_l, lives in range(Φ0), of rank r =
 In an orthonormal basis [V_r V_n] of range(Φ0) and its complement, Σ = [[Σ_r, 0], [0, 0]], and
 the range block of (b) is s (I + T_rr Σ_r)⁻¹ T_rr, which depends on the range block T_rr of the
 next layer's tilt alone; (a) reads only T_rr too, and A = blockdiag((αI + Φ_r)⁻¹, α⁻¹I) makes the
-range block of (c) -2c a aᵀ with a = (αI + Φ_r)⁻¹ V_rᵀY. So the iteration runs on r × r blocks
-(`reduce`) and never sees the null blocks, which are huge (about -2c YYᵀ/α² for a small α,
-multiplied by s per layer down through (b)) and whose round-off would otherwise leak into the
-range block. The result is lifted back (`lift`): Φ = V_r Φ_r V_rᵀ, and Φ̂ with its null blocks
-from the closed-form block solution of (b) and (c), which ∂S/∂Φ = 0 defines and no kernel
+range block of (c) -2c a aᵀ + γ(αI + Φ_r)⁻¹ with a = (αI + Φ_r)⁻¹ V_rᵀY, and its null block
+-2c a_n a_nᵀ + (γ/α) I with a_n = V_nᵀY / α. So the iteration runs on r × r blocks (`reduce`) and
+never sees the null blocks, which are huge (about -2c YYᵀ/α² for a small α, multiplied by s per
+layer down through (b)) and whose round-off would otherwise leak into the range block. The
+result is lifted back (`lift`): Φ = V_r Φ_r V_rᵀ, and Φ̂ with its null blocks from the
+closed-form block solution of (b) and (c), which ∂S/∂Φ = 0 defines and no kernel
 depends on. Eigenvalues of Φ0 at or below RANK_RTOL times the largest are taken as its null space.
 
 The iteration (`solve_linear`) starts at the prior, Φ̂ = 0 (normalisable for λ_r ≥ 0). At tilts
@@ -54,8 +56,8 @@ absolute, not relative: the data solve and the Y = 0 solve converge along the sa
 direction, so their errors cancel in the difference only if both stop at the same point of their
 convergence (the same sweep, at the same residual); then it is much smaller than the kernels'
 error (tested against a per-mode oracle), otherwise it keeps an error of order linear_tol. Its
-round-off is resolved only above `learned_floor` = LEARNED_FLOOR_EPS · eps; below it the answer is the saddle point
-without data to working precision, which `solve_linear` warns about
+round-off is resolved only above `learned_floor` = LEARNED_FLOOR_EPS · eps; below it the answer
+is the saddle point without data to working precision, which `solve_linear` warns about
 (PriorToWorkingPrecisionWarning). If the Y = 0 solve does not converge, the learned part is
 undefined (NaN, `Sweep.prior_converged` False), `reference_saddle` warns
 (ReferenceSolveFailedWarning) and the data solve goes on.
@@ -131,6 +133,9 @@ class LinearProblem:
     alpha: float
     rate_tilt: float
     learning_prefactor: float
+    # D_out / N, the weight of the readout determinant term; 0 is the action without it (the
+    # N -> infinity limit at fixed D_out). Required, so no caller drops the term by omission.
+    gamma: float
 
     @property
     def s(self) -> float:
@@ -180,8 +185,9 @@ class Sweep:
     layer it made; the damping η it was taken with and how often η was halved before; the
     estimate residual / (1 - ρ̂) of the kernels' error (`error_estimate`); and, filled by
     `solve_linear`, the learned part ||Φ_l - Φ_prior,l|| / ||Φ_l|| against the saddle point
-    without data, whether it is above `learned_floor`, and whether that Y = 0 solve converged
-    (if not, the learned part is NaN and never resolved)."""
+    without data, whether it is above `learned_floor`, whether that Y = 0 solve converged
+    (if not, the learned part is NaN and never resolved), and the readout determinant term of
+    the action at the point (`determinant_term`)."""
 
     point: Point
     step: np.ndarray  # (L,)
@@ -191,6 +197,7 @@ class Sweep:
     learned: np.ndarray | None = None  # (L,)
     learned_resolved: np.ndarray | None = None  # (L,) bool
     prior_converged: bool | None = None
+    s_det: float = float("nan")
 
 
 def _sym(A: torch.Tensor) -> torch.Tensor:
@@ -227,6 +234,7 @@ def reduce(prob: LinearProblem) -> tuple[LinearProblem, Basis]:
         alpha=prob.alpha,
         rate_tilt=prob.rate_tilt,
         learning_prefactor=prob.learning_prefactor,
+        gamma=prob.gamma,
     )
     return reduced, basis
 
@@ -246,14 +254,16 @@ def lift_kernels(basis: Basis, Phi_r: torch.Tensor) -> torch.Tensor:
 def lift_tilts(prob: LinearProblem, basis: Basis, Phi_r: torch.Tensor, G_r: torch.Tensor):
     """The full tilts G(Φ) (L, P, P) of the kernels Φ_r, whose range blocks are G_r: (c) and (b)
     in block form. (c): with a_r = (αI + Φ_r)⁻¹ V_rᵀY, a_n = V_nᵀY / α the blocks are
-    -2c a aᵀ. (b) with B = (I + T_rr Σ_r)⁻¹: rr = s B T_rr, rn = s B T_rn,
+    -2c a aᵀ plus γ A = γ blockdiag((αI + Φ_r)⁻¹, I/α), whose range block G_r already holds and
+    whose null block is (γ/α) I. (b) with B = (I + T_rr Σ_r)⁻¹: rr = s B T_rr, rn = s B T_rn,
     nn = s (T_nn - T_nr Σ_r B T_rn), from the next layer's full tilt T."""
     c, s, lam = prob.learning_prefactor, prob.s, prob.rate_tilt
     eye_r = torch.eye(G_r.shape[-1], dtype=F64, device=G_r.device)
     eye_n = torch.eye(basis.V_n.shape[1], dtype=F64, device=G_r.device)
     a_r = torch.linalg.solve(prob.alpha * eye_r + Phi_r[-1], basis.V_r.mT @ prob.Y)
     a_n = basis.Y_n / prob.alpha
-    blocks = [(G_r[-1], -2.0 * c * a_r @ a_n.mT, _sym(-2.0 * c * a_n @ a_n.mT))]
+    nn_last = _sym(-2.0 * c * a_n @ a_n.mT + (prob.gamma / prob.alpha) * eye_n)
+    blocks = [(G_r[-1], -2.0 * c * a_r @ a_n.mT, nn_last)]
     for l in reversed(range(prob.L - 1)):
         rr_next, rn_next, nn_next = blocks[0]
         T_rr, T_rn, T_nn = rr_next + lam * eye_r, rn_next, nn_next + lam * eye_n
@@ -290,9 +300,19 @@ def kernels(prob: LinearProblem, Phi_hat: torch.Tensor) -> torch.Tensor:
 
 
 def last_tilt(prob: LinearProblem, Phi_last: torch.Tensor) -> torch.Tensor:
-    """(c): -2c A Y Yᵀ A, A = (αI + Φ_L)⁻¹."""
-    AY = torch.linalg.solve(prob.alpha * prob.eye + Phi_last, prob.Y)
-    return _sym(-2.0 * prob.learning_prefactor * AY @ AY.mT)
+    """(c): -2c A Y Yᵀ A + γ A, A = (αI + Φ_L)⁻¹."""
+    M = prob.alpha * prob.eye + Phi_last
+    AY = torch.linalg.solve(M, prob.Y)
+    A = torch.linalg.solve(M, prob.eye)
+    return _sym(-2.0 * prob.learning_prefactor * AY @ AY.mT + prob.gamma * A)
+
+
+def determinant_term(gamma: float, alpha: float, Phi_last: torch.Tensor) -> float:
+    """(γ/2) ln det(I + Φ_L/α): the readout determinant term of the action, without the
+    constant (γ/2) P ln α, so 0 at Φ_L = 0 (and at γ = 0). Φ_L = V_r Φ_r V_rᵀ has the value of
+    its range block Φ_r, so it can be evaluated on r × r."""
+    eye = torch.eye(Phi_last.shape[-1], dtype=Phi_last.dtype, device=Phi_last.device)
+    return 0.5 * gamma * torch.linalg.slogdet(eye + Phi_last / alpha)[1].item()
 
 
 def inner_tilt(
@@ -562,7 +582,8 @@ def solve_linear(
 
     def full(sweep: Sweep) -> Sweep:
         lifted = lift(prob, basis, sweep)
-        return replace(lifted, **learned_part(reference.Phi, lifted.point.Phi))
+        s_det = determinant_term(prob.gamma, prob.alpha, sweep.point.Phi[-1])  # on r x r
+        return replace(lifted, s_det=s_det, **learned_part(reference.Phi, lifted.point.Phi))
 
     def report(k: int, sweep: Sweep) -> None:
         if on_sweep is not None:

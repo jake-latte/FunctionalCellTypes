@@ -21,7 +21,7 @@ cannot detect a collapse on its own.
 
 The ESS fraction is a property of the density, not of the sample size: it falls roughly
 exponentially with P and with the strength of the tilt, so the prior proposal suits small P and
-mild tilts only (at the solver's default n_points=100 it is ~1e-3 or less; use HMC there).
+mild tilts only (at n_points = 100 points it is ~1e-3 or less; use HMC there).
 """
 
 import math

@@ -36,7 +36,7 @@ and the per-mode equations}
 For $\phi=\mathrm{id}$ the single-site density of every layer is Gaussian, so the saddle point of the
 mean-field action $\Sact(\Phi,\hat\Phi)$ of \code{fct/meanfield.py} is the solution of three matrix equations: (a)
 $\Phi_l = S_l(I+S_lT_lS_l)^{-1}S_l$ ($S_l=\Sigma_l^{1/2}$), (b)
-$\hat\Phi_l = s\,T_{l+1}(I+\Sigma_{l+1}T_{l+1})^{-1}$, (c) $\hat\Phi_L=-2c\,AYY^\T A$.
+$\hat\Phi_l = s\,T_{l+1}(I+\Sigma_{l+1}T_{l+1})^{-1}$, (c) $\hat\Phi_L=-2c\,AYY^\T A+\gamma A$, with $\gamma=D_{\rm out}/N$ the weight of the readout's log-determinant.
 This note derives them (including the exact normaliser and the normalisability condition, and a form of (a), (b)
 that inverts no kernel), the reduction of the iteration to the $r\times r$ range block of $\Phi_0 = XX^\T/D_{\rm in}$ and the exact
 lift of the null blocks of $\hat\Phi$, and states the damped Picard iteration of \code{fct/linear_meanfield.py} exactly as
@@ -46,7 +46,7 @@ the kernels, which is about residual$/(1-\rho)$; we say how \code{exact_error_es
 \emph{learned part} (the movement of the kernels away from the saddle point without data) can be more accurate (in absolute terms, when the two solves stop together; otherwise its error is $O(\texttt{linear\_tol})$), and what its round-off floor is. When
 $\Phi_0$ and $YY^\T$ share an eigenbasis the problem decouples into $2L$ scalar equations per mode, which are the test oracle; for
 $L=1$ they are the existing equations of \code{linear_solution_limits.tex} (same equation, other notation) and of
-\code{large_data_saddle_point.tex} (the same equation without that note's log-determinant term). Every displayed equation has been evaluated on random
+\code{large_data_saddle_point.tex} (the same equation, with that note's log-determinant term). Every displayed equation has been evaluated on random
 problems and compared with the code (Section~\ref{sec:checks}).
 \end{abstract}
 
@@ -61,9 +61,10 @@ symmetric; $\Frob{\cdot}$ is the Frobenius norm.
 
 \paragraph{The action} (module docstring of \code{fct/meanfield.py}). The solver looks for the stationary point of
 \begin{equation}
-  \Sact(\Phi,\hat\Phi) \;=\; -\frac12\sum_{l=1}^L \Tr\,\Phi_l\hat\Phi_l \;+\; c\,\Tr\!\big[Y^\T(\alpha I+\Phi_L)^{-1}Y\big] \;-\; \sum_{l=1}^L \ln Z_l ,
+  \Sact(\Phi,\hat\Phi) \;=\; -\frac12\sum_{l=1}^L \Tr\,\Phi_l\hat\Phi_l \;+\; c\,\Tr\!\big[Y^\T(\alpha I+\Phi_L)^{-1}Y\big] \;+\; \frac\gamma2\ln\det(\alpha I+\Phi_L) \;-\; \sum_{l=1}^L \ln Z_l ,
   \label{eq:action}
 \end{equation}
+$\gamma=D_{\rm out}/N$ (\code{LinearProblem.gamma}; \code{run_meanfield} passes $D_{\rm out}/$\code{net.N}, a direct \code{solve} takes it as an argument, default $0$),
 where $Z_l$ normalises the single-site density of layer $l$. For $\phi=\mathrm{id}$, the density of the pre-activation $h\in\R^n$ of one unit is the prior
 $\Nor(0,\Sigma_l)$ tilted by $\exp(-\frac12 h^\T\hat\Phi_lh-\frac12\lambda_rh^\T h)$,
 \begin{equation}
@@ -93,9 +94,9 @@ The weights are $\Nor(0,1/\lambda_w)$ for every $\beta$, so the kernels carry th
 unscaled second moments of $h$, and \eqref{eq:sigma} puts the prior scale into $\Sigma$). The readout is a Gaussian likelihood of precision $\kappa N$, $\kappa=\beta/(PD_{\rm out})$, with
 $\Nor(0,1/\lambda_w)$ weights; integrating it out (\code{large_data_saddle_point.tex}, Lemma~1 and \texttt{eq:readout}) gives, per unit of width, $\frac12\sum_{o=1}^{D_{\rm out}} y_o^\T(\Phi_L/\lambda_w+\kappa^{-1})^{-1}y_o=\frac{\lambda_w}2\Tr[Y^\T(\Phi_L+\alpha)^{-1}Y]$ ($y_o$ the $o$-th column of $Y$) with
 $\alpha=\lambda_w/\kappa$, which is the data term of \eqref{eq:action} with $c=\lambda_w/2$.
-The same equation of that note also carries the factor $\det(I+\kappa\Phi/\lambda_w)^{-D_{\rm out}/2}$, that is a term $\frac{D_{\rm out}}{2N}\ln\det(I+\kappa\Phi_L/\lambda_w)$ per unit of width; the action \eqref{eq:action} drops it. It is $O(D_{\rm out}/N)$, negligible at fixed $D_{\rm out}$ but not in the extensive regime $\gamma=D_{\rm out}/N=O(1)$ (see that note's Remark on the determinant and its \texttt{eq:backward}, and Section~\ref{sec:modes} below). The rate penalty enters the law as $\exp(-\frac12\lambda_r\sum\phi^2)$, a tilt of
+The same equation of that note also carries the factor $\det(I+\kappa\Phi/\lambda_w)^{-D_{\rm out}/2}$, that is a term $\frac{D_{\rm out}}{2N}\ln\det(I+\kappa\Phi_L/\lambda_w)=\frac\gamma2\ln\det(\alpha I+\Phi_L)+\mathrm{const}$ per unit of width ($\kappa/\lambda_w=1/\alpha$), the third term of \eqref{eq:action}. It is $O(D_{\rm out}/N)$, negligible at fixed $D_{\rm out}$ but not in the extensive regime $\gamma=O(1)$ (see that note's Remark on the determinant and its \texttt{eq:backward}). A readout gain $c_r$ ($f=c_rV^\T\phi/N$) replaces $\Phi_L$ by $c_r^2\Phi_L$ in both readout terms, which is $\alpha\to\alpha/c_r^2$, $c\to c/c_r^2$ and leaves $\gamma$ unchanged. The history reports the term as \code{s_det} $=\frac\gamma2\ln\det(I+\Phi_L/\alpha)$ (without the constant $\frac\gamma2P\ln\alpha$; \code{determinant_term}). The rate penalty enters the law as $\exp(-\frac12\lambda_r\sum\phi^2)$, a tilt of
 $\lambda_r$ whatever $\beta$. Each constant can be overridden in \code{MeanFieldConfig}; the solver only ever sees $(s_0,g,\alpha,\lambda_r,c)$
-(\code{LinearProblem}: \code{prior_scale}, \code{g}, \code{alpha}, \code{rate_tilt}, \code{learning_prefactor}).
+(\code{LinearProblem}: \code{prior_scale}, \code{g}, \code{alpha}, \code{rate_tilt}, \code{learning_prefactor}), and $\gamma$ (\code{gamma}).
 
 \section{The Gaussian single site}
 \label{sec:site}
@@ -142,12 +143,12 @@ With \eqref{eq:action-gauss}, the stationarity conditions are as follows.
 \end{equation}
 \emph{Code:} \code{linear_meanfield.py:site_kernel} (the $S$-form, via \code{_psd_sqrt} and a Cholesky solve), applied for each layer in turn by \code{kernels}, with $T=\hat\Phi_l+\lambda_rI$ and $\Sigma$ from \code{prior_cov}.
 
-\paragraph{(c) $\partial\Sact/\partial\Phi_L=0$.} $\Phi_L$ enters only the data term (there is no $\Sigma_{L+1}$). With $A=(\alpha I+\Phi_L)^{-1}$, $\partial_{\Phi_L}\Tr[Y^\T AY]=-AYY^\T A$, so $0=-\frac12\hat\Phi_L-cAYY^\T A$:
+\paragraph{(c) $\partial\Sact/\partial\Phi_L=0$.} $\Phi_L$ enters only the two readout terms (there is no $\Sigma_{L+1}$). With $A=(\alpha I+\Phi_L)^{-1}$, $\partial_{\Phi_L}\Tr[Y^\T AY]=-AYY^\T A$ and $\partial_{\Phi_L}\ln\det(\alpha I+\Phi_L)=A$, so $0=-\frac12\hat\Phi_L-cAYY^\T A+\frac\gamma2A$:
 \begin{equation}
   \tag{c}\label{eq:c}
-  \hat\Phi_L = -2c\,A\,YY^\T A,\qquad A=(\alpha I+\Phi_L)^{-1}.
+  \hat\Phi_L = -2c\,A\,YY^\T A+\gamma A,\qquad A=(\alpha I+\Phi_L)^{-1}.
 \end{equation}
-\emph{Code:} \code{linear_meanfield.py:last_tilt} (a linear solve for $AY$, then $-2c\,(AY)(AY)^\T$).
+\emph{Code:} \code{linear_meanfield.py:last_tilt} (linear solves for $AY$ and $A$, then $-2c\,(AY)(AY)^\T+\gamma A$); \code{fct/meanfield.py:_last_stein_target} for the sampled path.
 
 \paragraph{(b) $\partial\Sact/\partial\Phi_l=0$, $l<L$.} $\Phi_l$ enters $-\frac12\Tr\Phi_l\hat\Phi_l$ and $\Sigma_{l+1}=s\Phi_l$ in the term $+\frac12\ln\det(I+T_{l+1}\Sigma_{l+1})$.
 Since $\dd\ln\det(I+sT\Phi)=\Tr[(I+sT\Phi)^{-1}sT\,\dd\Phi]$, the gradient is $\frac s2\,T(I+\Sigma T)^{-1}$ and
@@ -187,11 +188,14 @@ The action does not depend on the null blocks of $\hat\Phi$ either: $\Tr\Phi_l\h
 
 \paragraph{(c) in blocks.} $A=\mathrm{diag}\big((\alpha I+\Phi_{L,r})^{-1},\ \alpha^{-1}I\big)$, so with
 \begin{equation}
-  a_r=(\alpha I+\Phi_{L,r})^{-1}V_r^\T Y,\qquad a_n=V_n^\T Y/\alpha,\qquad
-  \hat\Phi_L=-2c\begin{pmatrix}a_ra_r^\T&a_ra_n^\T\\a_na_r^\T&a_na_n^\T\end{pmatrix}.
+  \begin{gathered}
+  a_r=(\alpha I+\Phi_{L,r})^{-1}V_r^\T Y,\qquad a_n=V_n^\T Y/\alpha,\\
+  \hat\Phi_L=-2c\begin{pmatrix}a_ra_r^\T&a_ra_n^\T\\a_na_r^\T&a_na_n^\T\end{pmatrix}
+  +\gamma\begin{pmatrix}(\alpha I+\Phi_{L,r})^{-1}&0\\0&\alpha^{-1}I\end{pmatrix}.
+  \end{gathered}
   \tag{c$_{\rm blocks}$}\label{eq:c-blocks}
 \end{equation}
-The range block $-2c\,a_ra_r^\T$ needs only $\Phi_{L,r}$ and $V_r^\T Y$.
+The range block $-2c\,a_ra_r^\T+\gamma(\alpha I+\Phi_{L,r})^{-1}$ needs only $\Phi_{L,r}$ and $V_r^\T Y$; the null block is $-2c\,a_na_n^\T+(\gamma/\alpha)I$, and the off-diagonal block has no $\gamma$ term ($A$ is block diagonal). \code{lift_tilts} forms the null block so.
 
 \paragraph{(b) in blocks.} The next layer's prior is $\Sigma=\mathrm{diag}(\Sigma_r,0)$, $\Sigma_r=s\Phi_{l,r}$, and its tilt is $T=\hat\Phi_{l+1}+\lambda_rI$ with blocks $T_{rr},T_{rn},T_{nn}$.
 Then $I+T\Sigma=\begin{pmatrix}I+T_{rr}\Sigma_r&0\\T_{nr}\Sigma_r&I\end{pmatrix}$, whose inverse is $\begin{pmatrix}B&0\\-T_{nr}\Sigma_rB&I\end{pmatrix}$ with $B=(I+T_{rr}\Sigma_r)^{-1}$, so
@@ -203,7 +207,7 @@ Then $I+T\Sigma=\begin{pmatrix}I+T_{rr}\Sigma_r&0\\T_{nr}\Sigma_r&I\end{pmatrix}
   \tag{b$_{\rm blocks}$}\label{eq:b-blocks}
 \end{equation}
 ($\hat\Phi_{l,nr}$ is the transpose of $\hat\Phi_{l,rn}$: $T_{nr}[I-\Sigma_rBT_{rr}]=T_{nr}(I+\Sigma_rT_{rr})^{-1}=(BT_{rn})^\T$.)
-The range block of layer $l$ depends on the range block $T_{rr}=\hat\Phi_{l+1,rr}+\lambda_rI$ of the next layer alone. The null blocks do not feed back, and they are large: by (c), $\hat\Phi_{L,nn}=-2c\,Y_nY_n^\T/\alpha^2$ with $Y_n=V_n^\T Y$ (huge for a small $\alpha$),
+The range block of layer $l$ depends on the range block $T_{rr}=\hat\Phi_{l+1,rr}+\lambda_rI$ of the next layer alone. The null blocks do not feed back, and they are large: by (c), $\hat\Phi_{L,nn}=-2c\,Y_nY_n^\T/\alpha^2+(\gamma/\alpha)I$ with $Y_n=V_n^\T Y$ (huge for a small $\alpha$),
 and by \eqref{eq:b-blocks} $\hat\Phi_{l,nn}$ is $s\,\hat\Phi_{l+1,nn}$ plus a term with $\lambda_rI$ and a correction through $B$, so it grows by a factor $s$ per layer going down.
 Iterated on the full space, their round-off would leak into the range block through $B$; this is why the iteration runs on the range block.
 
@@ -338,19 +342,19 @@ $\sigma_1=s_0x_k$, $\sigma_{l+1}=s\varphi_l$, $t_l=h_l+\lambda_r$, with $\varphi
 \begin{align}
   \text{(a)}\quad &\varphi_l=\frac{\sigma_l}{1+t_l\sigma_l},&& l=1,\dots,L,\tag{a$_k$}\label{eq:a-k}\\
   \text{(b)}\quad &h_l=\frac{s\,t_{l+1}}{1+\sigma_{l+1}t_{l+1}}=\frac{s\,t_{l+1}}{1+s\varphi_lt_{l+1}},&& l=1,\dots,L-1,\tag{b$_k$}\label{eq:b-k}\\
-  \text{(c)}\quad &h_L=-\frac{2c\,y_k}{(\alpha+\varphi_L)^2}.\tag{c$_k$}\label{eq:c-k}
+  \text{(c)}\quad &h_L=-\frac{2c\,y_k}{(\alpha+\varphi_L)^2}+\frac{\gamma}{\alpha+\varphi_L}.\tag{c$_k$}\label{eq:c-k}
 \end{align}
-The modes decouple; the normalisability condition is $1+t_l\sigma_l>0$ in every layer. A mode with $x_k=0$ has $\sigma_1=0$, so $\varphi_l=0$ for all $l$: it carries no kernel, and its tilts are the null-block recursion $h_L=-2cy_k/\alpha^2$, $h_l=s(h_{l+1}+\lambda_r)$ of \eqref{eq:b-blocks}.
+The modes decouple; the normalisability condition is $1+t_l\sigma_l>0$ in every layer. A mode with $x_k=0$ has $\sigma_1=0$, so $\varphi_l=0$ for all $l$: it carries no kernel, and its tilts are the null-block recursion $h_L=-2cy_k/\alpha^2+\gamma/\alpha$, $h_l=s(h_{l+1}+\lambda_r)$ of \eqref{eq:b-blocks}.
 \emph{Test oracles} (\code{tests/test_linear_meanfield.py}): \code{scalar_mode} for $L=1$ and \code{mode_saddle} for any $L$, which solves the $2L$ equations in the dimensionless variables $a_l=\varphi_l/\sigma_l$, $b_l=h_l\sigma_l$ with \code{scipy.optimize.root} and continuation (first $\lambda_r$ from $0$ with $Y=0$, where $a=1$, $b=0$ is exact; then the data strength), independent of the solver.
 We do not claim the per-mode system has a unique solution for $L\ge2$; the iteration from the prior, and the continuation from the same prior, follow the branch connected to it.
 
 \paragraph{$L=1$.} With $\sigma=s_0x_k$ and $y=y_k$, \eqref{eq:a-k}, \eqref{eq:c-k} give
 \begin{equation}
-  \varphi=\frac{\sigma}{1+\big(\lambda_r-\frac{2cy}{(\alpha+\varphi)^2}\big)\sigma},\qquad
-  \Delta(\varphi)\equiv1+\Big(\lambda_r-\frac{2cy}{(\alpha+\varphi)^2}\Big)\sigma>0 ,
+  \varphi=\frac{\sigma}{1+\big(\lambda_r-\frac{2cy}{(\alpha+\varphi)^2}+\frac{\gamma}{\alpha+\varphi}\big)\sigma},\qquad
+  \Delta(\varphi)\equiv1+\Big(\lambda_r-\frac{2cy}{(\alpha+\varphi)^2}+\frac{\gamma}{\alpha+\varphi}\Big)\sigma>0 ,
   \label{eq:L1}
 \end{equation}
-and $\varphi \Delta(\varphi)=\sigma$ is solved on the branch $\Delta>0$ (normalisability), where $\varphi \Delta(\varphi)$ is increasing, so the root is unique (bisection in the test). Modes with $\sigma=0$ have $\varphi=0$.
+and $\varphi \Delta(\varphi)=\sigma$ is solved on the branch $\Delta>0$ (normalisability), where $\varphi \Delta(\varphi)$ is increasing (the $\gamma$ term adds $\gamma\sigma\varphi/(\alpha+\varphi)$, whose derivative $\gamma\sigma\alpha/(\alpha+\varphi)^2$ is positive), so the root is unique (bisection in the test, at $\gamma=0$). Modes with $\sigma=0$ have $\varphi=0$.
 
 \subsection{Relation to the existing linear notes}
 \paragraph{\code{linear_solution_limits.tex}} (a spatially embedded hidden layer of $N$ units, lattice kernel $K=F\Lambda F^\dagger$, input noise $\sigma_{\rm n}^2$, rate penalty $r$, readout prior scale $k_1$). Its per-mode equation (\texttt{eq:per-mode}) is
@@ -363,8 +367,8 @@ $d^{-1}=\hat s_X^{-2}+r-\hat s_Y^2/c^2$, $c=\delta+d$, which is \eqref{eq:L1} \e
 
 \paragraph{\code{large_data_saddle_point.tex}} ($L=1$, iid prior, $K$ latents, $\Phi=ZQZ^\T$, with $\Lambda=(\Phi/\lambda+\kappa^{-1}I)^{-1}$). The two actions agree term by term up to normalisation: the notes' $\hat\Phi$ enters $W$ as $\exp(+\frac12\phi^\T\hat\Phi\phi)$, here as $\exp(-\frac12h^\T\hat\Phi h)$, so $\hat\Phi_{\rm there}=-\hat\Phi_{\rm here}$; $\Lambda=\lambda_wA$ (since $\alpha=\lambda_w/\kappa$), so
 its first term $\hat\Phi_{\rm there}\supset\lambda^{-1}\Lambda YY^\T\Lambda=\lambda_wAYY^\T A=2c\,AYY^\T A$ is (c) with the opposite sign convention; $\Phi_{\rm there}=Z\Omega_XZ^\T/\lambda$ at the prior is $\Sigma_1$ with $s_0=1/\lambda_w$; and the data term per neuron is $c\Tr[Y^\T AY]$.
-The one difference is the log-determinant term $\frac D{2N}\ln\det(I+\kappa\Phi/\lambda)$ of the note (the $-\gamma\Lambda/\lambda$ in its \texttt{eq:backward}, $\gamma R$ in \texttt{eq:saddle-Q}), kept there because $D\propto N$; the action \eqref{eq:action} has no such term. So for $L=1$ and $\lambda_r=0$ the solver solves
-\texttt{eq:saddle-Q} with $\gamma=D/N\to0$, \emph{the same equation in a different normalisation, with that note's $O(D/N)$ log-determinant correction absent}; they do not coincide at finite $\gamma$. For $\gamma=0$ it is checked numerically in Section~\ref{sec:checks}.
+The log-determinant term $\frac D{2N}\ln\det(I+\kappa\Phi/\lambda)$ of the note (the $-\gamma\Lambda/\lambda$ in its \texttt{eq:backward}, $\gamma R$ in \texttt{eq:saddle-Q}) is the third term of \eqref{eq:action}, and $\gamma A=\gamma\Lambda/\lambda_w$ in (c) is its $-\gamma\Lambda/\lambda$ with the opposite sign convention. So for $L=1$ and $\lambda_r=0$ the solver solves
+\texttt{eq:saddle-Q} at the same $\gamma=D/N$, \emph{the same equation in a different normalisation}. Checked numerically at $\gamma=0$ in Section~\ref{sec:checks}, and at finite $\gamma$ by the tests listed there.
 
 \section{Symbols and code identifiers}
 \label{sec:symbols}
@@ -429,7 +433,7 @@ $\sigma_l,\varphi_l,h_l,t_l$ & per-mode prior variance, kernel, tilt, $h_l+\lamb
 
 \section{Numerical checks}
 \label{sec:checks}
-\path{latex/notes/scripts/check_linear_meanfield_iteration.py} evaluates every displayed equation on random problems and compares it with the functions of \code{fct/linear_meanfield.py} (or with an independent quadrature, autograd, or root-finder). Problems: $P=7$, $D_{\rm in}=4$ ($r=4$), $D_{\rm out}=3$, $s_0=1.5$, $g=1.3$, $\alpha=0.4$, $c=0.5$, $\lambda_r=0.2$, $L=1,2,3$ unless stated. Agreement (relative, unless stated):
+\path{latex/notes/scripts/check_linear_meanfield_iteration.py} evaluates every displayed equation on random problems and compares it with the functions of \code{fct/linear_meanfield.py} (or with an independent quadrature, autograd, or root-finder). Problems: $P=7$, $D_{\rm in}=4$ ($r=4$), $D_{\rm out}=3$, $s_0=1.5$, $g=1.3$, $\alpha=0.4$, $c=0.5$, $\lambda_r=0.2$, $L=1,2,3$ unless stated, all at $\gamma=0$. The $\gamma$ terms are checked by \path{tests/test_meanfield_readout_determinant.py}, each within its test's bound: the per-mode root of \eqref{eq:a-k}, \eqref{eq:c-k} with $\gamma$ at $L=1$ (the note's per-latent \texttt{eq:saddle-Q}, Brent), $\gamma\in\{1,\frac12,\frac18,\frac1{64}\}$, $c_r^2\in\{1,D\}$, to $10^{-8}$ in $\Phi$; $\partial\Sact/\partial\Phi=\partial\Sact/\partial\hat\Phi=0$ by autograd of \eqref{eq:action} with the term, $L=1,2,3$, singular $\Phi_0$, to $10^{-8}$; the null block of \eqref{eq:c-blocks} and the dense (c), to $10^{-12}$ and $10^{-10}$; and the matrix \texttt{eq:saddle-Q} of \path{scripts/large_data_theory.py} on the \texttt{large\_data} constants ($P=2N$, $D=N$, $\gamma=1$, $N=16$ to $128$), to $10^{-6}$. Agreement (relative, unless stated):
 \begin{center}\small
 \begin{tabular}{p{0.44\linewidth}p{0.18\linewidth}p{0.30\linewidth}}
 \toprule

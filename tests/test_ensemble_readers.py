@@ -105,7 +105,7 @@ def test_the_solver_refuses_an_ensemble():
     X = torch.randn(4, 3, dtype=torch.float64, generator=torch.Generator().manual_seed(0))
     Y = torch.randn(4, 2, dtype=torch.float64, generator=torch.Generator().manual_seed(1))
     with pytest.raises(TypeError, match="ensemble of B=2"):
-        solve(X, Y, 1, 1e-3, 1e-3, identity, 1.0, MeanFieldConfig(), net=net, log=print)
+        solve(X, Y, 1, 1e-3, 1e-3, identity, 1.0, MeanFieldConfig(), net=net, log=print, gamma=0.0)
 
 
 def test_the_spatial_view_refuses_to_train_an_ensemble(root, tmp_path):

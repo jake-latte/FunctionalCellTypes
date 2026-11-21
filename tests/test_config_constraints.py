@@ -9,6 +9,7 @@ from pydantic import ValidationError
 import fct.config
 from fct.config import (
     LOSS_VERSION,
+    MEANFIELD_ACTION_VERSION,
     MODEL_VERSION,
     AnalysisConfig,
     DataConfig,
@@ -152,6 +153,7 @@ def test_train_section_hashes_hold_the_loss_version(sections):
     del payload["train"]["member_noise"]  # the global noise stream
     if "meanfield" in sections:  # hashed in its flat pre-split layout, see hash_payload
         payload["meanfield"] = cfg.meanfield.hash_payload(cfg.net.phi)
+        payload["meanfield_action_version"] = MEANFIELD_ACTION_VERSION
     expected = hashlib.sha256(json.dumps(payload, sort_keys=True).encode()).hexdigest()[:12]
     assert cfg.section_hash(*sections) == expected
 

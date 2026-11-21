@@ -14,11 +14,12 @@ P, D_IN, D_OUT, N = 5, 3, 4, 6
 CPU, F64 = torch.device("cpu"), torch.float64
 SECTIONS = [("net",), ("data", "net", "train"), ("data", "net", "train", "meanfield")]
 # Section digests written before `readout` existed (Config() and a preset-like net): they must
-# not move.
+# not move. The meanfield one was recomputed when MEANFIELD_ACTION_VERSION 2 (the readout
+# determinant term, n_points None) moved every hash holding the meanfield section.
 KNOWN = {
     ("net",): "41e959edab56",
     ("data", "net", "train"): "629c7b68d953",
-    ("data", "net", "train", "meanfield"): "1d7593e6a04d",
+    ("data", "net", "train", "meanfield"): "a53b8eae5d01",
 }
 KNOWN_PRESET_LIKE = {("net",): "7b8e931ee716", ("data", "net", "train"): "55d8adddc35f"}
 

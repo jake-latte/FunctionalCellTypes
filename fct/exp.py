@@ -86,6 +86,7 @@ from fct.meanfield import (
     audit_history,
     history_from_lists,
     meanfield_hash,
+    record_matches,
     require_exact_linear,
     run_meanfield,
 )
@@ -1206,9 +1207,10 @@ def setting_status(root: Path, exp: ExpConfig, setting: Setting, stage: Stage = 
 
 def _solve_state(paths: CachePaths, cfg: Config) -> tuple[Status, list[str]]:
     """The solve stage's status and, when it is "unhealthy", the audit's findings, from one
-    read of meanfield/final.pt. As `_artefact_status`, and stale also when a trained net exists
-    that the solve did not compare with (`_done_without_net`); a done solve whose history fails
-    the current health checks (`audit_history`) is "unhealthy", one whose history is of no
+    read of meanfield/final.pt. As `_artefact_status`, and stale also when its record is not the
+    one `run_meanfield` writes for cfg (`fct.meanfield.record_matches`, which `load_meanfield`
+    checks too) or a trained net exists that the solve did not compare with
+    (`_done_without_net`); a done solve whose history fails the current health checks (`audit_history`) is "unhealthy", one whose history is of no
     known solver (or none) "malformed"."""
     final = paths.meanfield / "final.pt"
     if not final.exists():
@@ -1218,6 +1220,8 @@ def _solve_state(paths: CachePaths, cfg: Config) -> tuple[Status, list[str]]:
     except ValueError:  # an unreadable final.pt cannot be reused, whatever config it had
         return "stale", []
     if payload.get("config_hash") != meanfield_hash(cfg):
+        return "stale", []
+    if not record_matches(payload, cfg):  # as load_meanfield refuses it, after the hash
         return "stale", []
     if (paths.train / "final.pt").exists() and payload.get("net_Phi") is None:
         return "stale", []
@@ -1276,16 +1280,22 @@ def setting_statuses(
 
 def _done_without_net(paths: CachePaths, cfg: Config) -> bool:
     """A solve finished under the CURRENT config that ran with no net, while a trained net now
-    exists. The hash matches (so a solve of another config is never taken for this case); only
-    the stored kernels of the net (absent) tell, and only that entry is read."""
-    if not (paths.train / "final.pt").exists():
-        return False
-    if _artefact_status(paths.meanfield, meanfield_hash(cfg)) != "done":
+    exists: its hash and its record (`fct.meanfield.record_matches`) are the config's and it has
+    a history, so a solve of another config or action is never taken for this case (it stays
+    stale and refused); only the stored kernels of the net (absent) tell."""
+    final = paths.meanfield / "final.pt"
+    if not (paths.train / "final.pt").exists() or not final.exists():
         return False
     try:
-        return read_field(paths.meanfield / "final.pt", "net_Phi") is None
-    except ValueError:  # became unreadable since the hash was read: stale, not a redo
+        payload = read_payload(final)
+    except ValueError:  # unreadable: stale, not a redo
         return False
+    return (
+        payload.get("config_hash") == meanfield_hash(cfg)
+        and record_matches(payload, cfg)
+        and payload.get("history") is not None
+        and payload.get("net_Phi") is None
+    )
 
 
 def _write_or_reconcile_config(cfg: Config, directory: Path) -> None:
@@ -1567,11 +1577,11 @@ def run_setting(
             remove_staging(paths.train, log)
         log(f"setting {index} ({directory}) already done ({stage})")
         return
-    if stage == "solve" and cfg.meanfield.n_points > cfg.data.P:
-        raise ExpError(
-            f"setting {index}: meanfield.n_points={cfg.meanfield.n_points} exceeds the dataset "
-            f"size P={cfg.data.P}; lower it in exp.json"
-        )
+    if stage == "solve":
+        try:
+            cfg.meanfield.points(cfg.data.P, cfg.net.phi)
+        except ValueError as err:  # n_points above P
+            raise ExpError(f"setting {index}: {err}; lower it in exp.json") from err
     log(f"setting {index}: {directory} ({stage})")
     dataset = get_dataset(directory, cfg)
     if stage == "train":

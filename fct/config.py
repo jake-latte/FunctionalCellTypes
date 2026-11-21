@@ -57,6 +57,13 @@ MODEL_VERSION = 2
 SGLD_STEP_VERSION = 2
 SGLD_STEP_VERSIONS = (1, 2)
 
+# Version of the mean-field action (`fct.meanfield`), folded into every hash that holds the
+# meanfield section: a solve of another action is another saddle point, so its cache is refused
+# as stale instead of read as this one's. History: 1 had no readout determinant term; 2 adds
+# (gamma / 2) log det(alpha I + Phi_L), gamma = D_out / net.N, and solves on every training
+# point unless meanfield.n_points says otherwise.
+MEANFIELD_ACTION_VERSION = 2
+
 
 def reject_latent_range(data: Any) -> None:
     """ValueError naming the replacement fields if `data` (a raw mapping) carries the removed
@@ -529,6 +536,10 @@ HEALTH_BOUND_FIELDS = tuple(HEALTH_BOUND_DEFAULTS)
 EXACT_LINEAR_FIELDS = ("linear_tol", "linear_eta", "linear_eta_min", "linear_max_sweeps")
 
 
+# The points a sampled solve takes when meanfield.n_points is unset (`MeanFieldConfig.points`).
+SAMPLED_DEFAULT_POINTS = 100
+
+
 class MeanFieldConfig(StrictModel):
     """The mean-field problem: which points, and the constants of the action (`beta`, the
     prior scale, `alpha`, the learning prefactor, the rate tilt; None means "follow the
@@ -539,7 +550,11 @@ class MeanFieldConfig(StrictModel):
     `solver` is an error.
     """
 
-    n_points: PosInt = 100  # solve on the first n_points training points
+    # Solve on the first n_points training points. None (the default): the exact linear solve
+    # takes all of them, so the ridge alpha is the network's (it grows with the number of points
+    # solved on); the sampled solve takes SAMPLED_DEFAULT_POINTS (`points`). Unset and an
+    # explicit value equal to it hash differently (the hash holds the field as given).
+    n_points: PosInt | None = None
     beta: PosFloat | None = None  # None: train.beta for SGLD, 1 for Adam
     prior_scale: PosFloat | None = None
     alpha: PosFloat | None = None
@@ -574,6 +589,27 @@ class MeanFieldConfig(StrictModel):
             )
         rest = {k: v for k, v in data.items() if k not in flat}
         return {**rest, "solver": {**group, **flat}}
+
+    def points(self, P: int, phi: str) -> int:
+        """How many of the P training points a network of activation `phi` is solved on:
+        n_points if set; else all P for the exact linear solve (`is_exact_linear`) and
+        SAMPLED_DEFAULT_POINTS for the sampled one, which an expensive sampler run per point
+        keeps small. ValueError when the number exceeds P, naming n_points or, when it is
+        unset, the default."""
+        if self.n_points is not None:
+            if self.n_points > P:
+                raise ValueError(
+                    f"meanfield.n_points={self.n_points} exceeds the dataset size P={P}"
+                )
+            return self.n_points
+        if self.is_exact_linear(phi):
+            return P
+        if SAMPLED_DEFAULT_POINTS > P:
+            raise ValueError(
+                f"meanfield.n_points is unset, and the sampled solve's default "
+                f"{SAMPLED_DEFAULT_POINTS} points exceed the dataset size P={P}; set n_points"
+            )
+        return SAMPLED_DEFAULT_POINTS
 
     def is_exact_linear(self, phi: str) -> bool:
         """Whether a network of activation `phi` (the net section's name) is solved by the
@@ -691,7 +727,8 @@ class Config(StrictModel):
         """Hash of the named sections, so an artefact can tell which config it came from.
 
         The top-level `dtype` is always folded in: it changes every artefact's numbers but
-        belongs to no section. So is `MODEL_VERSION` when "net" is among the sections, and the
+        belongs to no section. So is `MODEL_VERSION` when "net" is among the sections,
+        `MEANFIELD_ACTION_VERSION` when "meanfield" is, and the
         loss version when "train" is (`hashed_loss_version`: `RATE_FREE_LOSS_VERSION` without a
         rate penalty), and for SGLD `sgld_step_version` (`SGLD_STEP_VERSION`; pass 1 for the hash
         a run of the old rule was stamped with, which lacks the key). `train.optimizer` /
@@ -720,6 +757,7 @@ class Config(StrictModel):
         hashed = self.model_dump(include={*sections, "dtype"}, exclude=omitted)
         if "meanfield" in sections:
             hashed["meanfield"] = self.meanfield.hash_payload(self.net.phi)
+            hashed["meanfield_action_version"] = MEANFIELD_ACTION_VERSION
         if "net" in sections:  # the forward pass belongs to the net section
             hashed["model_version"] = MODEL_VERSION
         if "train" in sections:  # the loss definition lives in the train section

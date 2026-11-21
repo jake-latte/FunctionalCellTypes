@@ -33,13 +33,22 @@ TINY_SOLVER = SolverConfig(
     n_chains=32, n_outer=3, save_int=1, log_int=1, warmup_trans=10, tilt_tripwire_resid=1e9
 )
 TINY_MEANFIELD = MeanFieldConfig(n_points=10, beta=1e3, solver=TINY_SOLVER)
+# The width of the solved tiny settings: gamma = D_out / N = 8 / 32 = 1/4. At the tiny preset's
+# own N = 8 (gamma = 1), with alpha = 1.6e-5 far below the kernels, the exact iteration's last
+# layer contracts by about gamma per sweep (0.998 measured) and exceeds the sweep cap.
+TINY_SOLVE_N = 32
+
+
+def tiny_solved(meanfield: MeanFieldConfig = TINY_MEANFIELD) -> ExpConfig:
+    """The tiny preset at TINY_SOLVE_N with the tiny solve."""
+    return preset("tiny").model_copy(update={"meanfield": meanfield, "N": TINY_SOLVE_N})
 
 
 @pytest.fixture
 def small() -> ExpConfig:
     """Two linear settings (L = 1, 2; phi = id, the only activation solved) with the tiny
     solve."""
-    base = preset("tiny").model_copy(update={"meanfield": TINY_MEANFIELD})
+    base = tiny_solved()
     return with_axes(base, {"net.L": [1, 2], "net.phi": ["id"]})
 
 
@@ -55,13 +64,19 @@ def _solve_hash(exp, i):
     return meanfield_hash(setting_config(exp, expand(exp)[i]))
 
 
+def _record(exp, i):
+    """The record (`fct.meanfield._config_provenance`) a solve of setting i writes, which the
+    solve status checks after the hash."""
+    return mf._config_provenance(setting_config(exp, expand(exp)[i]))
+
+
 def _write_solved(root, exp, i, config_hash=None):
-    """A minimal meanfield/final.pt carrying the solve hash of setting i (or `config_hash`) and
-    the history of an exact linear solve."""
+    """A minimal meanfield/final.pt carrying the solve hash of setting i (or `config_hash`), its
+    record and the history of an exact linear solve."""
     history = {"outer_step": [0], "exact_resid": [np.zeros(1)]}
     save_artefact(
         _dirs(root, exp, i).meanfield / "final.pt",
-        {"history": mf._history_to_lists(history)},
+        {"history": mf._history_to_lists(history)} | _record(exp, i),
         config_hash or _solve_hash(exp, i),
     )
 
@@ -463,12 +478,47 @@ def test_cli_init_sets_the_solver_by_dotted_key(tmp_path, capsys):
 
 
 # ---------------------------------------------------------------------------- unhealthy cache
-def _write_solved_with_history(root, exp, i, history):
+def _write_solved_with_history(root, exp, i, history, **record_changes):
+    """final.pt of setting i with its hash, its record (changed by `record_changes`) and
+    `history`."""
     save_artefact(
         _dirs(root, exp, i).meanfield / "final.pt",
-        {"history": mf._history_to_lists(history)},
+        {"history": mf._history_to_lists(history)} | _record(exp, i) | record_changes,
         _solve_hash(exp, i),
     )
+
+
+def test_a_wrong_record_is_stale_before_an_unhealthy_history_is_audited(small, tmp_path):
+    """The order is hash, record, audit: a solve of another gamma is stale whatever its health."""
+    save_exp(small, tmp_path)
+    _write_solved_with_history(tmp_path, small, 0, _sampled_history(3e3), gamma=0.999)
+    assert _status(tmp_path, small, 0, "solve") == "stale"
+    s = expand(small)[0]
+    with pytest.raises(StaleCacheError, match="gamma") as loaded:
+        load_meanfield(setting_dir(tmp_path, s), setting_config(small, s), "cpu")
+    assert not isinstance(loaded.value, mf.UnhealthyCacheError)
+    with pytest.raises(StaleCacheError) as run:
+        run_setting(small, 0, tmp_path, log=QUIET, stage="solve")
+    assert not isinstance(run.value, mf.UnhealthyCacheError)
+
+
+def test_a_netless_solve_with_a_wrong_record_is_refused_not_redone_once_the_net_exists(
+    small, tmp_path
+):
+    """Only a solve of the current config and action is redone with the net; one with another
+    record is stale, as its status says, and is left in place."""
+    save_exp(small, tmp_path)
+    history = {"outer_step": [0], "exact_resid": [np.zeros(1)]}
+    _write_solved_with_history(tmp_path, small, 0, history, gamma=0.999, net_Phi=None)
+    train_final = _dirs(tmp_path, small, 0).train / "final.pt"
+    train_final.parent.mkdir(parents=True)
+    train_final.touch()  # a trained net exists
+    assert _status(tmp_path, small, 0, "solve") == "stale"
+    lines = []
+    with pytest.raises(StaleCacheError):
+        run_setting(small, 0, tmp_path, log=lines.append, stage="solve")
+    assert not [line for line in lines if "solved without the net" in line]
+    assert (_dirs(tmp_path, small, 0).meanfield / "final.pt").exists()
 
 
 def _sampled_history(h2):
@@ -538,7 +588,8 @@ def test_cli_status_counts_malformed_solves_on_their_own(small, root, capsys):
 def test_the_solve_status_reads_each_final_once(small, tmp_path, monkeypatch):
     save_artefact(
         _dirs(tmp_path, small, 0).meanfield / "final.pt",
-        {"history": mf._history_to_lists(_sampled_history(1.0)), "net_Phi": torch.zeros(1)},
+        {"history": mf._history_to_lists(_sampled_history(1.0)), "net_Phi": torch.zeros(1)}
+        | _record(small, 0),
         _solve_hash(exp=small, i=0),
     )
     train_final = _dirs(tmp_path, small, 0).train / "final.pt"
@@ -557,7 +608,8 @@ def test_the_solve_status_reads_each_final_once(small, tmp_path, monkeypatch):
 
 
 def test_a_final_without_a_history_is_malformed(small, tmp_path):
-    save_artefact(_dirs(tmp_path, small, 0).meanfield / "final.pt", {"x": 0}, _solve_hash(small, 0))
+    payload = {"x": 0} | _record(small, 0)
+    save_artefact(_dirs(tmp_path, small, 0).meanfield / "final.pt", payload, _solve_hash(small, 0))
     assert _status(tmp_path, small, 0, "solve") == "malformed"
 
 
