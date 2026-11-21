@@ -22,7 +22,11 @@ step-rule marker every SGLD exp.json states (`ExpConfig.sgld_step_version`) move
 the linear (phi = id) solve became exact, the solve pins of the 41 linear settings were
 recomputed (their result hash holds the exact iteration's settings, not the sampler's) and no
 other pin moved: a sampled solve of a phi = id setting cached before then reads `stale`, and
-`exp run --stage solve` refuses it with a StaleCacheError advising a fresh ROOT. A renamed or restructured experiment must not move any of them, or
+`exp run --stage solve` refuses it with a StaleCacheError advising a fresh ROOT. When
+`fct.config.MEANFIELD_ACTION_VERSION` 2 put the readout determinant term into the action (and
+made n_points default to every point) every solve pin was recomputed, by
+scripts/regenerate_meanfield_fixtures.py, which rewrites the solve lists only and refuses if
+anything else of a pin moved. A renamed or restructured experiment must not move any of them, or
 finished runs would be taken for stale.
 """
 

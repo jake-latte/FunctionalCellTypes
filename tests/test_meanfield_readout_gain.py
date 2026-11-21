@@ -6,9 +6,10 @@ Oracles, none of which calls the solver:
   teacher whose latents, input maps and output maps have orthogonal columns;
 - the limit theory of scripts/large_data_theory.py (the note's matrix saddle point, c^2 = D), on the
   `large_data` constants.
+The direct solves here leave `gamma` at 0, the action without the readout determinant term (its
+N -> infinity limit at fixed D_out); the term is tested in test_meanfield_readout_determinant.py.
 """
 
-import itertools
 import sys
 from pathlib import Path
 
@@ -174,25 +175,6 @@ def test_solve_is_the_limit_saddle_point_without_the_determinant_term(N):
     assert rel(solved_phi(Z, W_X, W_Y, D), no_det) < 1e-6  # measured 4e-9 to 2e-8
 
 
-@pytest.mark.parametrize("N", [16, 32, 64])
-def test_solve_differs_from_the_full_theory_at_gamma_one_by_the_determinant_term(N):
-    """At the large_data ratio gamma = D / N = 1 the determinant term is an O(1) correction to
-    Phi: the solve is not the limit theory of scripts/large_data_theory.py there."""
-    Z, W_X, W_Y, m, D = large_data_problem(N)
-    gap = rel(solved_phi(Z, W_X, W_Y, D), theory_phi(Z, m, N, D))
-    assert 0.3 < gap < 1.0  # measured 0.60 to 0.78: solve above its prior's trace, theory below
-
-
-def test_the_gap_to_the_full_theory_halves_with_gamma():
-    """At fixed D the full theory's gamma = D / N -> 0 reaches the solve, linearly (the first
-    halving, from gamma = 1, is still 2.4: the term is not yet in its linear regime)."""
-    Z, W_X, W_Y, m, D = large_data_problem(32)
-    phi = solved_phi(Z, W_X, W_Y, D)
-    gaps = [rel(phi, theory_phi(Z, m, int(D / g), D)) for g in (1.0, 0.5, 0.25, 0.125, 0.0625)]
-    ratios = [a / b for a, b in itertools.pairwise(gaps[1:])]
-    assert all(1.8 < r < 2.3 for r in ratios), (gaps, ratios)
-
-
 # ----------------------------------------------------------------------------- run_meanfield
 def readout_config(readout):
     return Config(
@@ -225,7 +207,7 @@ def test_run_meanfield_applies_the_gain_of_the_configs_readout(tmp_path):
     direct = solve(
         ds.x[:10], ds.y[:10], 1, 0.5, 0.0, identity, 1.0,
         cfg.meanfield.model_copy(update={"beta": 10.0}), log=silent,
-        readout_gain=cfg.data.d**0.5,
+        readout_gain=cfg.data.d**0.5, gamma=cfg.data.d / cfg.net.N,
     )  # fmt: skip
     scaled = run(cfg, tmp_path / "sqrt")
     torch.testing.assert_close(scaled.Phi, direct.Phi, rtol=0, atol=0)
@@ -245,24 +227,16 @@ def test_a_scaled_readout_has_its_own_solve_hash():
     assert meanfield_hash(readout_config("N")) != meanfield_hash(readout_config("sqrt_D_over_N"))
 
 
-def test_the_n_readout_solve_is_bitwise_the_one_before_the_gain_existed(tmp_path):
-    """The fixture holds Phi, Phi_hat and the hash of this config as the code before the readout
-    gain existed produced them (generated from that commit's tree, see the issue's Record)."""
-    cfg = Config(
-        data=DataConfig(P=12, D_in=8),
-        net=NetConfig(N=16, L=2, phi="id"),
-        train=TrainConfig(weight_lambda=0.5, rate_lambda=0.1, beta=10.0, optimizer="sgld"),
-        meanfield=MeanFieldConfig(n_points=10),
-        device="cpu",
-    )
-    gen = torch.Generator().manual_seed(1)
-    x = torch.randn(12, 8, generator=gen, **F64)
-    y = torch.randn(12, 8, generator=gen, **F64)
+def test_the_n_readout_solve_is_bitwise_the_pinned_one(tmp_path):
+    """The fixture holds Phi, Phi_hat and the hash of this config (action version 2: with the
+    readout determinant term at gamma = 8 / 16, on n_points = 10 of the 12 points), written by
+    scripts/regenerate_meanfield_fixtures.py, which builds the same config and data."""
+    import regenerate_meanfield_fixtures as regen
+
+    cfg, dataset = regen.exact_linear_readout_n_problem()
     net = make_net(cfg.net, 8, 8, "cpu", torch.float64)
-    result = mf.run_meanfield(
-        cfg, Dataset(x=x, y=y, Q=None, period=None), net, tmp_path, log=silent
-    )
-    pinned = torch.load(ROOT / "tests" / "fixtures" / "meanfield_exact_linear_readout_n.pt")
+    result = mf.run_meanfield(cfg, dataset, net, tmp_path, log=silent)
+    pinned = torch.load(regen.EXACT_LINEAR_READOUT_N)
     assert meanfield_hash(cfg) == pinned["meanfield_hash"]
     assert torch.equal(result.Phi, pinned["Phi"])
     assert torch.equal(result.Phi_hat, pinned["Phi_hat"])
@@ -319,26 +293,25 @@ def test_a_final_pt_with_other_effective_constants_is_refused(tmp_path):
         solve_into(tmp_path, gain=1.0, cfg=MeanFieldConfig(beta=3.0, alpha=0.123))
 
 
-def test_a_final_pt_written_before_the_gain_was_recorded_counts_as_gain_one(tmp_path):
+def test_a_final_pt_written_before_the_record_is_refused(tmp_path):
+    """Without the record it was solved by an earlier action (no determinant term)."""
     solve_into(tmp_path, gain=1.0)
     saved = torch.load(tmp_path / "final.pt", weights_only=True)
-    for key in ("readout_gain", "alpha", "learning_prefactor"):
+    for key in ("readout_gain", "alpha", "learning_prefactor", "action_version", "gamma"):
         del saved[key]
     torch.save(saved, tmp_path / "final.pt")
-    assert solve_into(tmp_path, gain=1.0).Phi.shape == (1, 8, 8)
-    with pytest.raises(StaleCacheError, match="readout_gain"):
-        solve_into(tmp_path, gain=2.0)
+    with pytest.raises(StaleCacheError, match="no action_version recorded"):
+        solve_into(tmp_path, gain=1.0)
 
 
-def test_the_exp_solve_stage_runs_a_large_data_tiny_experiment(tmp_path):
+def test_the_exp_solve_stage_runs_a_large_data_tiny_experiment_on_all_its_points(tmp_path):
     exp = preset("large_data_tiny")
-    exp = exp.model_copy(
-        update={
-            "meanfield": exp.meanfield.model_copy(update={"n_points": 16}),
-            "axes": {"net.N": [8], "net.B": [1]},
-        }
-    )
+    exp = exp.model_copy(update={"axes": {"net.N": [8], "net.B": [1]}})
     save_exp(exp, tmp_path)
     assert main(["exp", "run", str(tmp_path), "--index", "0"]) == 0
     assert main(["exp", "run", str(tmp_path), "--index", "0", "--stage", "solve"]) == 0
-    assert list(tmp_path.rglob("meanfield/final.pt"))
+    (final,) = tmp_path.rglob("meanfield/final.pt")
+    saved = torch.load(final, weights_only=True)
+    assert saved["Phi"].shape == (1, 16, 16)  # P = 2N = 16 at N = 8
+    assert saved["n_points"] == 16
+    assert saved["gamma"] == 1.0  # D = N = 8

@@ -196,19 +196,22 @@ RATE_FREE = {
 # Hashes of the configs above from the LOSS_VERSION 4, MODEL_VERSION 2 code, before the rate
 # penalty was scaled by 1 / (2 beta): a config without a rate penalty must keep them. They predate
 # the SGLD step rule in the hash too, so they are compared at sgld_step_version 1 (which leaves
-# an Adam hash as it is): the loss version is what these pins guard.
+# an Adam hash as it is): the loss version is what these pins guard. The RESULT pins were
+# recomputed when MEANFIELD_ACTION_VERSION 2 (the readout determinant term, n_points None) moved every
+# hash holding the meanfield section; the TRAIN pins are the original ones.
 RATE_FREE_PINS = {
-    "adam": {TRAIN: "bfb7ec92fda0", RESULT: "d5b83dea0258"},
-    "sgld": {TRAIN: "91f4d1cbc870", RESULT: "f270bb8e6903"},
+    "adam": {TRAIN: "bfb7ec92fda0", RESULT: "e73a1ecc33fd"},
+    "sgld": {TRAIN: "91f4d1cbc870", RESULT: "4cd9e0f595a6"},
 }
 WITH_RATE = {
     "adam": Config(),  # rate_lambda = 1e-3
     "sgld": Config(train=TrainConfig(optimizer="sgld", beta=4.0)),
 }
 # Hashes of the configs above from that same LOSS_VERSION 4 code: their loss changed, so must they.
+# The RESULT pins were recomputed for MEANFIELD_ACTION_VERSION 2, as above.
 WITH_RATE_VERSION_4 = {
-    "adam": {TRAIN: "97e1aa717ba3", RESULT: "feeae8d33c73"},
-    "sgld": {TRAIN: "94520fc857f8", RESULT: "577f88ef4903"},
+    "adam": {TRAIN: "97e1aa717ba3", RESULT: "213a1133b73c"},
+    "sgld": {TRAIN: "94520fc857f8", RESULT: "323bab448353"},
 }
 
 
