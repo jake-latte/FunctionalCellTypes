@@ -22,6 +22,7 @@ from fct.exp import (
     setting_config,
     setting_dir,
     setting_status,
+    setting_unaudited,
     with_axes,
 )
 from fct.meanfield import InadequateSamplerError, load_meanfield, meanfield_hash
@@ -491,7 +492,9 @@ def test_solve_status_is_unhealthy_for_a_done_solve_that_fails_the_health_checks
 def test_run_setting_refuses_an_unhealthy_solve_naming_the_step(small, tmp_path):
     save_exp(small, tmp_path)
     _write_solved_with_history(tmp_path, small, 0, _sampled_history(3e3))
-    with pytest.raises(mf.UnhealthyCacheError, match=r"(?s)setting 0.*outer step 0, layer 1.*3e\+03"):
+    with pytest.raises(
+        mf.UnhealthyCacheError, match=r"(?s)setting 0.*outer step 0, layer 1.*3e\+03"
+    ):
         run_setting(small, 0, tmp_path, log=QUIET, stage="solve")
 
 
@@ -506,3 +509,18 @@ def test_cli_run_of_an_unhealthy_solve_is_one_line_without_a_traceback(small, ro
     _write_solved_with_history(root, small, 0, _sampled_history(3e3))
     code, _, err = _cli(capsys, "run", root, "--index", 0, "--stage", "solve")
     assert code == 1 and "outer step 0, layer 1" in err and "Traceback" not in err
+
+
+def test_a_done_solve_missing_an_audited_column_stays_done_and_is_counted_unaudited(
+    small, root, capsys
+):
+    history = _sampled_history(1.0)
+    del history["hmc_h2_ratio"]
+    _write_solved_with_history(root, small, 0, history)
+    _write_solved_with_history(root, small, 1, _sampled_history(1.0))
+    assert _status(root, small, 0, "solve") == "done"
+    assert setting_unaudited(root, small, expand(small)[0])
+    assert not setting_unaudited(root, small, expand(small)[1])
+    _, out, _ = _cli(capsys, "status", root, "--stage", "solve")
+    assert out.splitlines()[0].split()[:2] == ["0", "done"]
+    assert "2 done, 0 partial, 0 missing, 0 stale, 1 unaudited" in out

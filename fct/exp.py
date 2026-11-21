@@ -28,6 +28,7 @@ import math
 import numbers
 import os
 import re
+import warnings
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from importlib import resources
@@ -78,12 +79,14 @@ from fct.config import (
 )
 from fct.data import Dataset, get_dataset, make_dataset, task_dims
 from fct.meanfield import (
+    UnauditedCacheWarning,
     UnhealthyCacheError,
     _history_from_lists,
     audit_history,
     meanfield_hash,
     require_exact_linear,
     run_meanfield,
+    unaudited_columns,
 )
 from fct.monitor import make_monitor
 from fct.schema import LatentBound, exclude_at_default, per_latent_bounds
@@ -1097,10 +1100,29 @@ def _solve_status(directory: Path, cfg: Config) -> Status:
         history = read_field(directory / "final.pt", "history")
         if history is None:
             return "done"
-        findings = audit_history(_history_from_lists(history), cfg.meanfield.solver)
+        with warnings.catch_warnings():  # a listing is not the place for the per-cache warning
+            warnings.simplefilter("ignore", UnauditedCacheWarning)
+            findings = audit_history(_history_from_lists(history), cfg.meanfield.solver)
     except ValueError:  # unreadable, or a history no solver wrote: nothing to reuse
         return "stale"
     return "unhealthy" if findings else "done"
+
+
+def setting_unaudited(root: Path, exp: ExpConfig, setting: Setting) -> bool:
+    """A finished solve (status "done") whose history lacks a column the audit reads, so a
+    check of the health audit was skipped (`unaudited_columns`). False without a solve, or
+    when its history is absent or of no known solver."""
+    cfg = setting_config(exp, setting)
+    if setting_status(root, exp, setting, "solve") != "done":
+        return False
+    final = cache_paths(setting_dir(root, setting)).meanfield / "final.pt"
+    try:
+        history = read_field(final, "history")
+        return history is not None and bool(
+            unaudited_columns(_history_from_lists(history), cfg.meanfield.solver)
+        )
+    except ValueError:
+        return False
 
 
 def _train_status(train_dir: Path, cfg: Config) -> Status:

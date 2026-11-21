@@ -7,6 +7,7 @@ history; `load_meanfield` / `run_meanfield` refuse such a cache, and `exp status
 """
 
 import math
+import warnings
 
 import numpy as np
 import pytest
@@ -123,11 +124,30 @@ def test_every_failing_step_and_layer_is_listed():
     assert len(mf.audit_history(history, HMC)) == 3
 
 
-def test_a_sampled_history_missing_a_column_is_reported_not_passed():
+def test_a_missing_column_skips_its_check_with_a_warning_and_the_rest_still_run():
     history = hmc_history()
     del history["hmc_h2_ratio"]
-    findings = mf.audit_history(history, HMC)
-    assert len(findings) == 1 and "hmc_h2_ratio" in findings[0] and "cannot" in findings[0]
+    set_entry(history, "hmc_reset", 1, 0, 1)
+    with pytest.warns(mf.UnauditedCacheWarning, match="hmc_h2_ratio"):
+        findings = mf.audit_history(history, HMC)
+    assert len(findings) == 1 and "reset" in findings[0]
+    assert mf.unaudited_columns(history, HMC) == ["hmc_h2_ratio"]
+
+
+def test_a_complete_history_raises_no_warning():
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        mf.audit_history(hmc_history(), HMC)
+        mf.audit_history(exact_history(), HMC)
+    assert mf.unaudited_columns(exact_history(), HMC) == []
+
+
+def test_a_cache_without_the_h2_column_still_loads_with_a_warning(tmp_path, cfg):
+    history = hmc_history(steps=3)
+    del history["hmc_h2_ratio"]
+    write_final(tmp_path, cfg, history)
+    with pytest.warns(mf.UnauditedCacheWarning, match="hmc_h2_ratio"):
+        mf.load_meanfield(tmp_path, cfg, "cpu")
 
 
 def test_a_history_of_the_exact_linear_solve_has_nothing_to_audit():

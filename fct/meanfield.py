@@ -38,6 +38,7 @@ The problem constants come from `MeanFieldConfig`, everything about how it is so
 
 import math
 import time
+import warnings
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -223,18 +224,18 @@ def _step_label(history: History, k: int, layer: int) -> str:
 
 def _row_findings(history: History, k: int, solver: SolverConfig) -> list[str]:
     """What outer step index k's recorded outer-gradient run fails, per layer; the same
-    checks and messages as `_health_failures`, on the values the history holds."""
+    checks and messages as `_health_failures`, on the columns the history holds."""
     found = []
-    ratios = np.asarray(history["hmc_h2_ratio"][k], dtype=float)
-    for layer, ratio in enumerate(ratios):
-        if not ratio <= solver.max_h2_prior_ratio:  # NaN fails, as in the solver
-            found.append(
-                f"{_step_label(history, k, layer)}: h2/prior {ratio:.3g} > "
-                f"max_h2_prior_ratio={solver.max_h2_prior_ratio:g}"
-            )
+    if "hmc_h2_ratio" in history:
+        for layer, ratio in enumerate(np.asarray(history["hmc_h2_ratio"][k], dtype=float)):
+            if not ratio <= solver.max_h2_prior_ratio:  # NaN fails, as in the solver
+                found.append(
+                    f"{_step_label(history, k, layer)}: h2/prior {ratio:.3g} > "
+                    f"max_h2_prior_ratio={solver.max_h2_prior_ratio:g}"
+                )
     if solver.sampler == "importance":
-        if k == 0:
-            return found  # no step before to compare with
+        if k == 0 or "hmc_ess_frac" not in history:  # no step before to compare with
+            return found
         ess = np.asarray(history["hmc_ess_frac"][k], dtype=float)
         before = np.asarray(history["hmc_ess_frac"][k - 1], dtype=float)
         for layer, (now, prev) in enumerate(zip(ess, before)):
@@ -245,15 +246,45 @@ def _row_findings(history: History, k: int, solver: SolverConfig) -> list[str]:
                 )
         return found
     n_transitions = solver.n_chains * solver.n_trans_outer
-    for layer, (div, reset) in enumerate(zip(history["hmc_div"][k], history["hmc_reset"][k])):
-        if not div / n_transitions <= solver.max_div_frac:
-            found.append(
-                f"{_step_label(history, k, layer)}: divergent fraction "
-                f"{div / n_transitions:.3g} > max_div_frac={solver.max_div_frac:g}"
-            )
-        if reset != 0:
-            found.append(f"{_step_label(history, k, layer)}: {reset:g} chain resets")
+    if "hmc_div" in history:
+        for layer, div in enumerate(history["hmc_div"][k]):
+            if not div / n_transitions <= solver.max_div_frac:
+                found.append(
+                    f"{_step_label(history, k, layer)}: divergent fraction "
+                    f"{div / n_transitions:.3g} > max_div_frac={solver.max_div_frac:g}"
+                )
+    if "hmc_reset" in history:
+        for layer, reset in enumerate(history["hmc_reset"][k]):
+            if reset != 0:
+                found.append(f"{_step_label(history, k, layer)}: {reset:g} chain resets")
     return found
+
+
+class UnauditedCacheWarning(UserWarning):
+    """A cached sampled solve lacks a history column the audit reads (it was written before
+    the column existed), so that check was skipped."""
+
+
+def _is_sampled(history: History) -> bool:
+    """Whether `history` is a sampled solve's (hmc_* columns); False for the exact linear
+    solve's (no sampler columns, exact_error_estimate); ValueError for neither."""
+    if any(k.startswith("hmc_") for k in history):
+        return True
+    if "exact_error_estimate" in history:
+        return False
+    raise ValueError(
+        "history holds neither the sampled solver's columns (hmc_*) nor the exact linear "
+        "solve's (exact_*), so which solver wrote it is unknown"
+    )
+
+
+def unaudited_columns(history: History, solver: SolverConfig) -> list[str]:
+    """The history columns `audit_history` reads under `solver` that `history` lacks (their
+    checks are skipped); empty for the exact linear solve, which has nothing to audit.
+    ValueError for a history of neither kind."""
+    if not _is_sampled(history):
+        return []
+    return [c for c in _audit_columns(solver) if c not in history]
 
 
 def audit_history(history: History, solver: SolverConfig) -> list[str]:
@@ -264,24 +295,21 @@ def audit_history(history: History, solver: SolverConfig) -> list[str]:
     divergences above max_div_frac of the chains x n_trans_outer transitions; under importance
     sampling an ESS fraction below min_ess_drop times that of the step before (the solver
     compares with the accepted point before, which may be an earlier validated run: the step
-    before is the closest the history holds). A column the history lacks is a finding: that
-    check cannot be made.
+    before is the closest the history holds). A column the history lacks (a cache older than
+    the column) skips its check with an `UnauditedCacheWarning` naming it; the others run.
 
     Not auditable, since the history does not hold what they compare with: the step-to-step
     h2 growth (needs the inner point before), and the HMC step-size collapse (needs the
     warm-up step size). The exact linear solve records no sampler columns and runs no sampler,
     so it has nothing to audit. ValueError for a history of neither kind."""
-    sampled = any(k.startswith("hmc_") for k in history)
-    if not sampled:
-        if "exact_error_estimate" in history:
-            return []
-        raise ValueError(
-            "history holds neither the sampled solver's columns (hmc_*) nor the exact linear "
-            "solve's (exact_*), so which solver wrote it is unknown"
+    for column in unaudited_columns(history, solver):
+        warnings.warn(
+            f"the history has no column {column!r}: the check that reads it was skipped",
+            UnauditedCacheWarning,
+            stacklevel=2,
         )
-    missing = [c for c in _audit_columns(solver) if c not in history]
-    if missing:
-        return [f"cannot audit: the history has no column {c!r}" for c in missing]
+    if not _is_sampled(history):
+        return []
     return [f for k in range(len(history["outer_step"])) for f in _row_findings(history, k, solver)]
 
 

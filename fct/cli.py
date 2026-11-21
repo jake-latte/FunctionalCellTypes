@@ -64,6 +64,7 @@ from fct.exp import (
     setting_dir,
     setting_members,
     setting_statuses,
+    setting_unaudited,
 )
 from fct.exp_migrate import MigrationError, migrate_exp
 from fct.exp_migrate_lr import migrate_lr
@@ -465,9 +466,17 @@ def cmd_exp_status(args: argparse.Namespace) -> int:
         for kind in ("done", "partial", "missing", "stale")
     ]
     unhealthy = sum(state == "unhealthy" for _, state, _, _ in states)
-    # a solve cache that fails the health checks has its own count, shown only when there is one
-    print("{} done, {} partial, {} missing, {} stale".format(*counts), end="")
-    print(f", {unhealthy} unhealthy" if unhealthy else "")
+    unaudited = (
+        sum(setting_unaudited(args.root, exp, s) for s in expand(exp))
+        if args.stage == "solve"
+        else 0
+    )
+    # solves that fail the health checks, and done ones that could not be fully audited, are
+    # counted apart from the four states, each shown only when there is one
+    tail = (f", {unhealthy} unhealthy" if unhealthy else "") + (
+        f", {unaudited} unaudited" if unaudited else ""
+    )
+    print("{} done, {} partial, {} missing, {} stale".format(*counts) + tail)
     return 0
 
 
