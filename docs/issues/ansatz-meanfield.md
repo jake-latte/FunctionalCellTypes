@@ -171,3 +171,7 @@ cap 20000 sweeps; general solve without its Y = 0 reference):
 Branch `ansatz-meanfield` from main dc9876e. Tests first (`tests/test_ansatz_meanfield.py`, 36
 tests). They failed at collection without the module, then all passed on the module's first
 version, apart from a brentq rtol below scipy's minimum in the test itself. ruff: no new errors.
+Full suite at 60ca62c (OMP_NUM_THREADS=4, CPU): 3558 passed, 2 skipped, 12.5 min. The one later
+commit (1e6a6df) narrows an except clause in the module and parametrises one test over both
+bases; tests/test_ansatz_meanfield.py passes after it (37 tests). ruff: the three pre-existing
+errors only.
