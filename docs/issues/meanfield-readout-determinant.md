@@ -1,7 +1,7 @@
 ---
 type: infrastructure
 complexity: complex
-status: in review
+status: done
 ---
 
 <!-- status: todo | in progress | in review | done | blocked |
@@ -178,3 +178,19 @@ Found, and fixed (the new tests are in `tests/test_meanfield_readout_determinant
   (now stale by the record check). Their helpers now write the setting's record; that file then
   passed in full (48). ruff: the pre-existing errors only (fct/exp.py TRY004, the notebook and
   test_large_data_exp I001).
+
+### Confirmation review (2026-11-21): approved pending M1; found / fixed
+- M1: `fct.exp._done_without_net` checked only the hash, so a net-less final.pt with a matching
+  hash but another record was deleted and re-solved ("solved without the net, but the net is
+  trained now") although its status said stale. It now requires the hash, the record
+  (`record_matches`) and a history; that case raises StaleCacheError and leaves the file. Test
+  first (it failed on the old exp.py): `test_a_netless_solve_with_a_wrong_record_is_refused_...`.
+- L1: regression test of the check order, an unhealthy history with a wrong gamma record:
+  StaleCacheError (not UnhealthyCacheError) from load_meanfield and run_setting, status stale.
+- L2: the run_meanfield spy in tests/test_exemplar.py forwards readout_gain and gamma.
+- L4/L5: the history phrasing in the n_points comment removed; with n_points unset the sampled
+  solve's error names "the default 100 points"; the listed over-long lines wrapped.
+- L3 (note): design.md and the config comment state that n_points unset and an explicit equal
+  value hash differently; not canonicalised.
+- Touched tests (exp, meanfield, config, cli, exemplar, pins and hash files: 740) pass; ruff: the
+  pre-existing errors only.

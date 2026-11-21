@@ -467,7 +467,8 @@ def check_large_data_L1() -> list[Row]:
     alpha = consts["alpha"]
     assert abs(alpha - lam * P * D / beta) < 1e-12
     prob = lin.LinearProblem(
-        X @ X.T / D, Y, 1, consts["prior_scale"], 1.0, alpha, 0.0, consts["learning_prefactor"], gamma=0.0
+        X @ X.T / D, Y, 1, consts["prior_scale"], 1.0, alpha, 0.0, consts["learning_prefactor"],
+        gamma=0.0,
     )
     pt = solve_quietly(prob)
     eye_P = torch.eye(P, dtype=F64)

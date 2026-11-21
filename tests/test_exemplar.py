@@ -64,8 +64,9 @@ def _problem_run_meanfield_solves(cfg, tmp_path, monkeypatch):
 
     def spy(X, Y, L, lambda_w, lambda_r, phi, g, meanfield, **kwargs):
         seen["problem"] = mf._make_problem(
-            X, Y, L, lambda_w, lambda_r, phi, g, meanfield, gamma=0.0
-        )
+            X, Y, L, lambda_w, lambda_r, phi, g, meanfield, kwargs["readout_gain"],
+            gamma=kwargs["gamma"],
+        )  # fmt: skip
 
     monkeypatch.setattr(mf, "solve", spy)
     run = exemplar.train_exemplar(cfg, tmp_path, **QUIET)

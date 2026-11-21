@@ -478,12 +478,47 @@ def test_cli_init_sets_the_solver_by_dotted_key(tmp_path, capsys):
 
 
 # ---------------------------------------------------------------------------- unhealthy cache
-def _write_solved_with_history(root, exp, i, history):
+def _write_solved_with_history(root, exp, i, history, **record_changes):
+    """final.pt of setting i with its hash, its record (changed by `record_changes`) and
+    `history`."""
     save_artefact(
         _dirs(root, exp, i).meanfield / "final.pt",
-        {"history": mf._history_to_lists(history)} | _record(exp, i),
+        {"history": mf._history_to_lists(history)} | _record(exp, i) | record_changes,
         _solve_hash(exp, i),
     )
+
+
+def test_a_wrong_record_is_stale_before_an_unhealthy_history_is_audited(small, tmp_path):
+    """The order is hash, record, audit: a solve of another gamma is stale whatever its health."""
+    save_exp(small, tmp_path)
+    _write_solved_with_history(tmp_path, small, 0, _sampled_history(3e3), gamma=0.999)
+    assert _status(tmp_path, small, 0, "solve") == "stale"
+    s = expand(small)[0]
+    with pytest.raises(StaleCacheError, match="gamma") as loaded:
+        load_meanfield(setting_dir(tmp_path, s), setting_config(small, s), "cpu")
+    assert not isinstance(loaded.value, mf.UnhealthyCacheError)
+    with pytest.raises(StaleCacheError) as run:
+        run_setting(small, 0, tmp_path, log=QUIET, stage="solve")
+    assert not isinstance(run.value, mf.UnhealthyCacheError)
+
+
+def test_a_netless_solve_with_a_wrong_record_is_refused_not_redone_once_the_net_exists(
+    small, tmp_path
+):
+    """Only a solve of the current config and action is redone with the net; one with another
+    record is stale, as its status says, and is left in place."""
+    save_exp(small, tmp_path)
+    history = {"outer_step": [0], "exact_resid": [np.zeros(1)]}
+    _write_solved_with_history(tmp_path, small, 0, history, gamma=0.999, net_Phi=None)
+    train_final = _dirs(tmp_path, small, 0).train / "final.pt"
+    train_final.parent.mkdir(parents=True)
+    train_final.touch()  # a trained net exists
+    assert _status(tmp_path, small, 0, "solve") == "stale"
+    lines = []
+    with pytest.raises(StaleCacheError):
+        run_setting(small, 0, tmp_path, log=lines.append, stage="solve")
+    assert not [line for line in lines if "solved without the net" in line]
+    assert (_dirs(tmp_path, small, 0).meanfield / "final.pt").exists()
 
 
 def _sampled_history(h2):

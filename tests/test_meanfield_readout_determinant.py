@@ -481,7 +481,7 @@ def test_unset_n_points_means_every_point_for_the_exact_solve_and_100_for_the_sa
     assert unset.points(4096, "id") == 4096
     assert unset.points(4096, "relu") == fct.config.SAMPLED_DEFAULT_POINTS == 100
     assert MeanFieldConfig(linear_single_site="sampled").points(4096, "id") == 100
-    with pytest.raises(ValueError, match="n_points"):
+    with pytest.raises(ValueError, match="default 100 points"):
         unset.points(50, "tanh")
     assert MeanFieldConfig(n_points=7).points(50, "relu") == 7
 

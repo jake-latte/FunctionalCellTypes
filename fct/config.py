@@ -552,7 +552,8 @@ class MeanFieldConfig(StrictModel):
 
     # Solve on the first n_points training points. None (the default): the exact linear solve
     # takes all of them, so the ridge alpha is the network's (it grows with the number of points
-    # solved on); the sampled solve takes SAMPLED_DEFAULT_POINTS, its default before (`points`).
+    # solved on); the sampled solve takes SAMPLED_DEFAULT_POINTS (`points`). Unset and an
+    # explicit value equal to it hash differently (the hash holds the field as given).
     n_points: PosInt | None = None
     beta: PosFloat | None = None  # None: train.beta for SGLD, 1 for Adam
     prior_scale: PosFloat | None = None
@@ -593,15 +594,22 @@ class MeanFieldConfig(StrictModel):
         """How many of the P training points a network of activation `phi` is solved on:
         n_points if set; else all P for the exact linear solve (`is_exact_linear`) and
         SAMPLED_DEFAULT_POINTS for the sampled one, which an expensive sampler run per point
-        keeps small (unreachable today, but its default must not change silently). ValueError
-        when the number exceeds P."""
+        keeps small. ValueError when the number exceeds P, naming n_points or, when it is
+        unset, the default."""
         if self.n_points is not None:
-            n = self.n_points
-        else:
-            n = P if self.is_exact_linear(phi) else SAMPLED_DEFAULT_POINTS
-        if n > P:
-            raise ValueError(f"meanfield.n_points={n} exceeds the dataset size P={P}")
-        return n
+            if self.n_points > P:
+                raise ValueError(
+                    f"meanfield.n_points={self.n_points} exceeds the dataset size P={P}"
+                )
+            return self.n_points
+        if self.is_exact_linear(phi):
+            return P
+        if SAMPLED_DEFAULT_POINTS > P:
+            raise ValueError(
+                f"meanfield.n_points is unset, and the sampled solve's default "
+                f"{SAMPLED_DEFAULT_POINTS} points exceed the dataset size P={P}; set n_points"
+            )
+        return SAMPLED_DEFAULT_POINTS
 
     def is_exact_linear(self, phi: str) -> bool:
         """Whether a network of activation `phi` (the net section's name) is solved by the

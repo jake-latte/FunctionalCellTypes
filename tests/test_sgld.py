@@ -31,7 +31,8 @@ CPU, F64 = torch.device("cpu"), torch.float64
 # without `meanfield.readout` and with the latent interval as `latent_min` / `latent_max`, the
 # meanfield one with the solver's step control (`config.STEP_CONTROL_FIELDS`); at MODEL_VERSION 1
 # the train hash is the one written before the optimiser fields existed (test_spatial_prior
-# pins it). The meanfield one is that of MEANFIELD_ACTION_VERSION 2 (the readout determinant term, n_points None).
+# pins it). The meanfield one is that of MEANFIELD_ACTION_VERSION 2 (the readout determinant
+# term, n_points None).
 DEFAULT_TRAIN_HASH = "629c7b68d953"
 DEFAULT_TRAIN_MEANFIELD_HASH = "a53b8eae5d01"
 

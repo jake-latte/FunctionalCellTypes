@@ -197,8 +197,8 @@ RATE_FREE = {
 # penalty was scaled by 1 / (2 beta): a config without a rate penalty must keep them. They predate
 # the SGLD step rule in the hash too, so they are compared at sgld_step_version 1 (which leaves
 # an Adam hash as it is): the loss version is what these pins guard. The RESULT pins were
-# recomputed when MEANFIELD_ACTION_VERSION 2 (the readout determinant term, n_points None) moved every
-# hash holding the meanfield section; the TRAIN pins are the original ones.
+# recomputed when MEANFIELD_ACTION_VERSION 2 (the readout determinant term, n_points None)
+# moved every hash holding the meanfield section; the TRAIN pins are the original ones.
 RATE_FREE_PINS = {
     "adam": {TRAIN: "bfb7ec92fda0", RESULT: "e73a1ecc33fd"},
     "sgld": {TRAIN: "91f4d1cbc870", RESULT: "4cd9e0f595a6"},

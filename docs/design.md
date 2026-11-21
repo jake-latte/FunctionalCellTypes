@@ -248,7 +248,9 @@ class TrainConfig(BaseModel):
 class MeanFieldConfig(BaseModel):      # the problem: the equations being solved
     n_points: int | None = None         # solve on the first n_points training points (X=x[:n_points]); None: all of them
                                         # for the exact linear solve, SAMPLED_DEFAULT_POINTS = 100 (its earlier default) for
-                                        # the sampled one (MeanFieldConfig.points(P, phi); ValueError above P)
+                                        # the sampled one (MeanFieldConfig.points(P, phi); ValueError above P).
+                                        # Unset and an explicit value equal to P hash differently: the hash
+                                        # holds the field as given, not the points it resolves to
     beta: float | None = None   # None: train.beta for SGLD, 1 for Adam (meanfield.resolve_beta)
     prior_scale: float | None = None; alpha: float | None = None   # None: follow the network (meanfield.network_constants)
     learning_prefactor: float | None = None; rate_tilt: float | None = None
