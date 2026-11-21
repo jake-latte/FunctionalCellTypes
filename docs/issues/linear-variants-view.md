@@ -100,9 +100,13 @@ report and this record.
 
 Tests: `tests/test_linear_variants_view.py` (39), `tests/test_linear_variants_plots.py` (3),
 `tests/test_build_linear_variants.py` (3, one slow: it executes the notebook on the tiny finite
-run). Full suite and ruff: see below.
+run). Full suite at 236fb5a (CPU, OMP_NUM_THREADS=4, slow tests included): 3615 passed in 12 min.
+The later commits add only the executed notebooks, CSVs and docs. ruff check fct tests notebooks:
+the three pre-existing errors only (fct/exp.py TRY004, two I001); ruff format --check fct tests:
+clean.
 
 Analysis caches written into the ROOTs, one file per setting and nothing else:
 `linear_teacher/s00NN_*/analysis/linear_variants.pt` (12 in ROOT_F, 15 in ROOT_E). A
-listing of every file with its size and mtime before the first run is in the worktree's
-`tmp/root_before_*.txt`; the after-listing differs only by those files (checked below).
+listing of every file with its size and mtime before the first run and after the last
+(`tmp/root_before_*.txt`, `tmp/root_after_*.txt` of the worktree, not committed) differs by
+exactly those 27 added files; nothing in the ROOTs was modified. They total 122 MB.
