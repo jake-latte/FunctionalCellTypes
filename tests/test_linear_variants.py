@@ -22,9 +22,7 @@ FINITE, EXTENSIVE = "linear_variants_finite", "linear_variants_extensive"
 FINITE_TINY, EXTENSIVE_TINY = "linear_variants_finite_tiny", "linear_variants_extensive_tiny"
 FULL = [FINITE, EXTENSIVE]
 TINY = [FINITE_TINY, EXTENSIVE_TINY]
-TASK_AXIS = (
-    "data.teacher+data.orthonormal_scale+data.center+data.latent_min+data.latent_max"
-)
+TASK_AXIS = "data.teacher+data.orthonormal_scale+data.center+data.latent_min+data.latent_max"
 N_VALUES = {FINITE: [128, 256, 512, 1024], EXTENSIVE: [64, 128, 256, 512, 1024]}
 STEP = 0.0128  # h = N * lr, the same at every N
 BETA = 15.0
@@ -166,7 +164,9 @@ def test_centred_data_has_the_stated_moments():
 
 @pytest.mark.parametrize("name", FULL)
 def test_the_exp_hash_is_stable_for_the_preset(name):
-    assert exp_hash(preset(name)) == exp_hash(ExpConfig.model_validate_json(preset(name).model_dump_json()))
+    assert exp_hash(preset(name)) == exp_hash(
+        ExpConfig.model_validate_json(preset(name).model_dump_json())
+    )
 
 
 @pytest.mark.parametrize("twin", TINY)
@@ -192,7 +192,9 @@ SCRIPT_N_SETTINGS = {FINITE: 12, EXTENSIVE: 15}
 
 
 @pytest.mark.parametrize("name", FULL)
-def test_a_slurm_wrapper_sizes_one_gpu_task_per_setting_and_a_dry_run_submits_nothing(name, tmp_path):
+def test_a_slurm_wrapper_sizes_one_gpu_task_per_setting_and_a_dry_run_submits_nothing(
+    name, tmp_path
+):
     root = tmp_path / "exp"
     assert main(["exp", "init", str(root), "--preset", name]) == 0
     script = JOBS / f"{name}.sh"
