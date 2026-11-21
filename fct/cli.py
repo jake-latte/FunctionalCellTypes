@@ -56,6 +56,7 @@ from fct.exp import (
     init_root,
     load_exp,
     mark_sgld_step_rule,
+    overridden_axis_fields,
     preset,
     preset_names,
     refuse_legacy,
@@ -396,6 +397,16 @@ def _reject_axes_overrides(overrides: Sequence[str]) -> None:
             )
 
 
+def _reject_shadowed_overrides(base: ExpConfig, exp: ExpConfig) -> None:
+    """Refuse a `--set` of a value an axis sets in every setting (plain or linked): the axis
+    wins, so the override would be silently ignored."""
+    for field, axis in overridden_axis_fields(base, exp).items():
+        raise CliError(
+            f"--set changes {field}, which the axis {axis!r} sets in every setting, so the "
+            f"override would be ignored; change that axis with --axis {axis}=[values]"
+        )
+
+
 def cmd_exp_init(args: argparse.Namespace) -> int:
     path = exp_path(args.root)
     try:
@@ -420,6 +431,7 @@ def cmd_exp_init(args: argparse.Namespace) -> int:
         exp = ExpConfig.model_validate(mark_sgld_step_rule(tree))
     except ValidationError as err:
         raise CliError(str(err)) from err
+    _reject_shadowed_overrides(base, exp)
     try:
         init_root(exp, args.root, force=args.force)  # legacy file and stray settings are refused
     except ExpError as err:

@@ -54,6 +54,10 @@ NOT_PYTHON_ERA_TEXT = {
     "linear_ring",
     "linear_ring_equivalence",
     "linear_ring_tiny",
+    "linear_variants_extensive",
+    "linear_variants_extensive_tiny",
+    "linear_variants_finite",
+    "linear_variants_finite_tiny",
     "phase_transition",
 }
 NEW_EXP_JSON = {

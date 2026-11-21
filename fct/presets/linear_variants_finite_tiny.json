@@ -1,0 +1,110 @@
+{
+  "description": "Tiny twin of `linear_variants_finite` (P = 32, D = 8). Pipeline check, run on a CPU in seconds by tests/test_linear_variants.py; not for results. The tasks and network are the full preset's; the step is h = N lr = 0.05 at every N (lr = 0.05 / N; relaxation time beta / h = 300 epochs), 300 epochs with samples at epochs 100, 200 and 300, float64, B = 4, N in {8, 16}. THREE TASKS on the first axis (a linked axis: `+` joins the fields it sets together, so the three entries are the tasks and no other combination of these fields is run), all linear_teacher with K = 3 latents, centred exactly (data.center: the training sample mean of Z is subtracted before x and y are formed): (i) orthonormal W_X, W_Y scaled by sqrt(D/K) (orthonormal_scale variance_matched, so the feature variance equals the Gaussian teacher's), isotropic latents uniform on [-1, 1]; (ii) Gaussian W_X, W_Y ~ N(0, 1/K), the same latents; (iii) as (i) with anisotropic latents, half-widths 1, 0.7, 0.4. One hidden layer, phi id, no spatial prior, readout sqrt_D_over_N, weight_lambda 1, no rate penalty, SGLD, beta 15. The data seed (seeds.data) is fixed: the data are shared across network seeds, while network initialisation and the Langevin noise differ. monitor_kind is the default mir: the spectrum monitor refuses centred latents (its frame needs the mean direction).",
+  "N": 16,
+  "n_epochs": 300,
+  "lr": 0.003125,
+  "log_int": 100,
+  "save_int": 300,
+  "monitor_int": 100,
+  "sample_start": 100,
+  "sample_int": 100,
+  "monitor_bins": 2,
+  "monitor_shuffles": 1,
+  "member_noise": true,
+  "linear_teacher": {
+    "n_features": 8,
+    "n_latents": 3,
+    "latent_min": [
+      -1.0,
+      -1.0,
+      -1.0
+    ],
+    "latent_max": [
+      1.0,
+      1.0,
+      1.0
+    ],
+    "teacher": "orthonormal",
+    "orthonormal_scale": "variance_matched",
+    "center": true
+  },
+  "object_action": {
+    "grid_size": 3,
+    "max_objects": 2
+  },
+  "what_where": {
+    "n_motifs": 4
+  },
+  "dtype": "float64",
+  "device": "cpu",
+  "task": "linear_teacher",
+  "L": 1,
+  "B": 4,
+  "readout": "sqrt_D_over_N",
+  "phi": "id",
+  "weight_lambda": 1.0,
+  "rate_lambda": 0.0,
+  "optimizer": "sgld",
+  "beta": 15.0,
+  "sgld_step_version": 2,
+  "P": 32,
+  "axes": {
+    "data.teacher+data.orthonormal_scale+data.center+data.latent_min+data.latent_max": [
+      [
+        "orthonormal",
+        "variance_matched",
+        true,
+        [
+          -1.0,
+          -1.0,
+          -1.0
+        ],
+        [
+          1.0,
+          1.0,
+          1.0
+        ]
+      ],
+      [
+        "gaussian",
+        "unit",
+        true,
+        [
+          -1.0,
+          -1.0,
+          -1.0
+        ],
+        [
+          1.0,
+          1.0,
+          1.0
+        ]
+      ],
+      [
+        "orthonormal",
+        "variance_matched",
+        true,
+        [
+          -1.0,
+          -0.7,
+          -0.4
+        ],
+        [
+          1.0,
+          0.7,
+          0.4
+        ]
+      ]
+    ],
+    "net.N+train.lr": [
+      [
+        8,
+        0.00625
+      ],
+      [
+        16,
+        0.003125
+      ]
+    ]
+  }
+}
