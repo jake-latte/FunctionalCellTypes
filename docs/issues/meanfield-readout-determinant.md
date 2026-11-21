@@ -1,7 +1,7 @@
 ---
 type: infrastructure
 complexity: complex
-status: in progress
+status: in review
 ---
 
 <!-- status: todo | in progress | in review | done | blocked |
@@ -75,4 +75,75 @@ and nothing warns.
    are normal floats, not just c_r².
 6. Add one test of provenance on the sampled checkpoint payload path.
 
+## Result (tests in `tests/test_meanfield_readout_determinant.py`)
+- **The term.** `fct/linear_meanfield.py:last_tilt` is (c) with + γA; `lift_tilts` gives the null
+  block -2c a_n a_nᵀ + (γ/α) I; `fct/meanfield.py:_last_stein_target` carries + γA on the sampled
+  path. `LinearProblem.gamma`, `_Problem.gamma`; `solve(..., gamma=0.0)` (0 = N → ∞ at fixed
+  D_out; a direct solve knows no width), `run_meanfield` passes D_out / net.N. History key
+  `s_det` = (γ/2) ln det(I + Φ_L/α) (exact: from the r × r range block; sampled: next to
+  trace_term / learning_term). There is no total action value to add it to.
+- **Per-mode oracle** (brentq on the note's per-latent equation with + γR), γ ∈ {1, 1/2, 1/8,
+  1/64} × c² ∈ {1, D}: worst relative error in Φ 8.7e-11.
+- **Autograd oracle**: ∂S/∂Φ = ∂S/∂Φ̂ = 0 of the Gaussian action with (γ/2) ln det(αI + Φ_L), L = 1,
+  2, 3, singular Φ0, γ = 1/4 and 1, below 1e-8.
+- **Null block**: P_n Φ̂_L P_n = P_n[(γ/α)I - 2c YYᵀ/α²]P_n to 1e-12, and (c) holds densely to 1e-10;
+  at Y = 0, Φ̂_L = γA.
+- **Large data** (P = 2N, D = N, β 10, λ 1, γ = 1): the solve equals the finite-γ saddle of
+  `scripts/large_data_theory.py` to 9.7e-9, 9.6e-9, 1.7e-8, 1.2e-8 at N = 16, 32, 64, 128;
+  tr Φ / prior's is 0.83, 0.74, 0.82, 0.88 (1.29–1.36 without the term). The old O(1) gap tests
+  are gone.
+- **γ → 0** (D = 16 fixed): distance to the γ = 0 solve 0.386, 0.212, 0.0566, 0.0286, 0.0144 at
+  γ = 1, 1/2, 1/8, 1/16, 1/32 (halving).
+- **Points**: `meanfield.n_points` defaults to None = all training points
+  (`MeanFieldConfig.points(P)`); an explicit smaller n logs one "subset problem" line;
+  final.pt records `n_points` and the α of the points used. `run_meanfield` refuses a dataset
+  whose P or D_out is not the config's (`fct.data.task_dims`).
+- **Cost at P = 2048** (large_data N = D = 1024, rank-3 inputs, γ = 1): 10 sweeps, 3.1–3.4 s on
+  16 CPU threads (the old action took 29 sweeps, 6.2 s). The iteration is r × r; the P × P lift
+  and history are formed densely per sweep and cost seconds, so nothing was optimised.
+- **Hashes**: `fct.config.MEANFIELD_ACTION_VERSION = 2` is folded into every hash holding the
+  meanfield section (key `meanfield_action_version`). Moved and re-pinned: every "solve" entry of
+  `tests/fixtures/preset_hashes.json` (all 17 presets), `meanfield_hashes.json` (default
+  a3e5ccd2d603 → dabdc87d34c8 / 1d7593e6a04d → a53b8eae5d01; legacy faf9422d60cc → 6c435a65d018 /
+  ce1a12f2a0e5 → 708d099a39ca), the default id result hash b5eaf795243a → e14dcc2627e5, the RESULT
+  pins of test_prior_convention, test_readout and test_sgld. No data, net or train hash moved (the
+  regeneration script checks it for the presets). A v1 cache is `stale` in `exp status` and
+  refused by `run_meanfield` / `load_meanfield`; a final.pt without the record is refused under
+  any hash.
+- **Fixture**: `meanfield_exact_linear_readout_n.pt` now pins the new action (γ = 1/2), written by
+  `scripts/regenerate_meanfield_fixtures.py` (which also rewrites the preset solve pins).
+- **Fold-ins**: (1) the record compares action version, n_points, gamma and all four effective
+  constants, and the readout gain only while the cfg leaves alpha or learning_prefactor to it;
+  (2) `load_meanfield` checks the record built from the config (`_config_provenance`);
+  (3) `solve`'s docstring states the real gaps; (4) the regeneration script; (5) the gain is
+  converted to float (bool refused, 10**200 and 10**400 give the ValueError), and prior_scale,
+  alpha and learning_prefactor must be normal positive floats; (6) a unit test of the record on
+  the sampled checkpoint path (`_solve_sampled` resume with another gamma is refused).
+
+## Open for the PI
+- **Convergence at γ ≳ 1 with small α.** In the damped Picard iteration γA feeds Φ_L back into
+  the last tilt with gain ≈ γ(Φ_L/(α + Φ_L))² per sweep. Harmless on large_data (α comparable with
+  Φ: 10 sweeps at γ = 1), but on the tiny preset (N = D_out = 8, γ = 1, α = 1.6e-5) it contracts by
+  0.998 per sweep and hits the 10⁴-sweep cap (residual 6e-8), and for γ > 1 in that regime it does
+  not contract at all. The exp-solve pipeline tests now use the tiny preset at N = 32 (γ = 1/4).
+  I tried solving the last layer's γ term implicitly (Φ_L as the positive root of
+  φ² + (α + (γ−1)k)φ − αk = 0 per eigenvalue k of the kernel at the data tilt): L = 1 then
+  converged (150 sweeps), but L = 2 got slower (the feedback moves into (b)), γ = 2 failed at the
+  start, and P = 2048 took 52 sweeps instead of 10, so I reverted it. A better iteration (Newton
+  / Anderson on the last layer, or a different branch rule for γ > 1, where the per-mode root is
+  not unique) is a design decision.
+- **Presets with an explicit `meanfield.n_points = 100`** keep solving a 100-point subset (now
+  logged): phase_transition (id, P = 128), linear_ring and linear_ring_equivalence (id, P = 256),
+  spatial_exp's id axis (P = 128), and linear_ring_tiny (P = 32 < 100, so its solve stage still
+  refuses). Removing the key would make them solve on all points; not done, since it changes
+  what those presets state.
+
 ## Record
+
+### Implementation (worker, 2026-11-21)
+Tests first (`tests/test_meanfield_readout_determinant.py`, 44 of 46 failing before the code),
+then the code. The first full suite: 44 failures, all expected hash pins except two kinds: the
+exp-solve pipeline tests on the tiny preset at γ = 1 hit the sweep cap (see "Open for the PI"),
+and `test_meanfield`'s sampled-run helper had to pass γ as `run_meanfield` does. Both fixed;
+the pins re-pinned in one commit.
+Second full suite: 3458 passed, 2 skipped (19 min); ruff: the pre-existing errors only.
