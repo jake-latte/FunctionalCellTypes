@@ -4,7 +4,7 @@ outer loop.
 
 The solver finds  min_Φ max_Φ̂ S(Φ, Φ̂)  for the action
 
-    S = -½ Σ_l Tr Φ_l Φ̂_l + c Tr[Yᵀ(αI + Φ_L)⁻¹Y] - Σ_l ln Z_l,
+    S = -½ Σ_l Tr Φ_l Φ̂_l + c Tr[Yᵀ(αI + Φ_L)⁻¹Y] + (γ/2) ln det(αI + Φ_L) - Σ_l ln Z_l,
 
 where Z_l normalises the single-site density of layer l (see `fct.hmc`): prior
 N(0, Σ_l), Σ_l = prior_scale · g² Φ_{l-1} (Σ_0 = prior_scale · Φ0, Φ0 = XXᵀ/D_in), tilted by
@@ -14,14 +14,21 @@ expectation under that density, which a per-layer sampler provides: `SingleSiteH
 
     ∂S/∂Φ̂_l = ½(⟨ψψᵀ⟩_l - Φ_l)
     ∂S/∂Φ_l = -½ Φ̂_l + ½ sym(⟨u hᵀ⟩_{l+1} Φ_l⁻¹)        (Stein form of Eq. 31b)
-    ∂S/∂Φ_L = -½ Φ̂_L - c A Y Yᵀ A,  A = (αI + Φ_L)⁻¹      (Eq. 31c)
+    ∂S/∂Φ_L = -½ Φ̂_L - c A Y Yᵀ A + (γ/2) A,  A = (αI + Φ_L)⁻¹      (Eq. 31c)
+
+The determinant term is what integrating out the D_out readout columns leaves besides the data
+term (latex/notes/large_data_saddle_point.tex, eq. 4.2): per N it is
+(D_out / 2N) ln det(I + Φ_L/α) = (γ/2) ln det(αI + Φ_L) + const, γ = D_out / net.N, an O(1)
+correction wherever D_out is comparable with N. `run_meanfield` reads γ from the config; a direct
+`solve` takes it as an argument, and γ = 0 there is the action's N → ∞ limit at fixed D_out.
+`fct.config.MEANFIELD_ACTION_VERSION` (2: with the term) is in every solve hash.
 
 Mapping of the network's (β, λ_w, λ_r) onto the action (`network_constants`; each constant can be
 overridden in MeanFieldConfig): prior_scale = 1/λ_w, α = λ_w P D_out / β, rate tilt λ_r,
 c = learning_prefactor = λ_w/2, each of α and c divided by c_r² for a readout of gain c_r
-(`net.readout`: c_r = 1 for "N", √D_out for "sqrt_D_over_N"; the action has no determinant term,
-so it describes the saddle point of the note's action with that term dropped), with
-β = train.beta for SGLD and 1 for Adam (`resolve_beta`).  The loss carries the weight prior as
+(`net.readout`: c_r = 1 for "N", √D_out for "sqrt_D_over_N"; γ does not depend on it), with
+α computed from the P points solved on (`run_meanfield`: all training points unless
+meanfield.n_points picks the first n), β = train.beta for SGLD and 1 for Adam (`resolve_beta`).  The loss carries the weight prior as
 λ_w/(2β)‖θ‖² (`fct.train.prior_coefficient`), so the stationary law exp(-βL) of SGLD has weights
 N(0, 1/λ_w) for every β; the readout is a Gaussian likelihood of precision βN/(P D_out); the rate
 penalty λ_r/(2β) Σφ² (`fct.train.rate_coefficient`) enters the law as exp(-½λ_r Σφ²), a tilt of
@@ -39,6 +46,7 @@ The problem constants come from `MeanFieldConfig`, everything about how it is so
 """
 
 import math
+import sys
 import time
 from collections.abc import Callable
 from dataclasses import dataclass, field
@@ -58,8 +66,15 @@ from fct.cache import (
     save_artefact,
     write_checkpoint,
 )
-from fct.config import Config, MeanFieldConfig, SolverConfig, law_beta, resolve_dtype
-from fct.data import Dataset
+from fct.config import (
+    MEANFIELD_ACTION_VERSION,
+    Config,
+    MeanFieldConfig,
+    SolverConfig,
+    law_beta,
+    resolve_dtype,
+)
+from fct.data import Dataset, task_dims
 from fct.hmc import (
     SingleSiteHMC,
     kernel_alignment,
@@ -89,7 +104,7 @@ HISTORY_KEYS = (
     "n_rejected_inner", "n_backtrack_outer", "n_retry_outer_run", "outer_run_dropped",
     "outer_grad_rel", "phihat_fp_resid_stein", "phihat_fp_resid_direct", "stein_vs_direct",
     "picard_resid",
-    "trace_term", "learning_term", "train_mse_theory", "train_mse_net",
+    "trace_term", "learning_term", "s_det", "train_mse_theory", "train_mse_net",
     "phi_lambda_min", "n_pd_clamped", "norm_margin",
     "hmc_accept", "hmc_eps", "hmc_div", "hmc_reset", "hmc_max_abs_dH", "hmc_rho1", "hmc_ess_frac",
     "hmc_mc_err", "hmc_stein_mismatch", "hmc_h2_ratio", "is_max_weight",
@@ -103,18 +118,19 @@ NET_KEYS = ("align_net", "dist_net")
 # learned part
 # ||Phi - Phi_prior|| / ||Phi|| per layer against the saddle point without data, whether it is
 # above its round-off (`fct.linear_meanfield.learned_floor`) per layer, and whether that Y = 0 solve
-# converged (if not, the learned part is NaN); the train MSE of the theory (and of the net).
-# See `fct.linear_meanfield`.
+# converged (if not, the learned part is NaN); the readout determinant term
+# s_det = (γ/2) ln det(I + Φ_L/α) of the action (0 at γ = 0); the train MSE of the theory (and of
+# the net). See `fct.linear_meanfield`.
 EXACT_HISTORY_KEYS = (
     "outer_step", "time", "exact_resid", "exact_step", "exact_eta", "exact_n_halved",
     "exact_error_estimate", "exact_learned", "exact_learned_resolved", "exact_prior_converged",
-    "train_mse_theory",
+    "s_det", "train_mse_theory",
     "train_mse_net", "align_net", "dist_net",
 )  # fmt: skip
 # Keys whose per-step entry is a per-layer numpy array (saved as a list, restored on load).
 _ARRAY_KEYS = frozenset(HISTORY_KEYS) - {
     "outer_step", "time", "inner_steps", "inner_converged", "eta_phi", "n_backtrack_outer",
-    "trace_term", "learning_term", "train_mse_theory", "train_mse_net", "picard_resid",
+    "trace_term", "learning_term", "s_det", "train_mse_theory", "train_mse_net", "picard_resid",
 } | {"exact_resid", "exact_step", "exact_learned", "exact_learned_resolved"}  # fmt: skip
 
 History = dict[str, list]
@@ -226,10 +242,9 @@ def empirical_kernels(net: MLP, X: torch.Tensor) -> tuple[torch.Tensor, torch.Te
 
 
 def _solver_inputs(dataset: Dataset, cfg: Config) -> tuple[torch.Tensor, torch.Tensor]:
-    """(X, Y) = the first cfg.meanfield.n_points training points, the solver's inputs."""
-    n, P = cfg.meanfield.n_points, dataset.x.shape[0]
-    if n > P:
-        raise ValueError(f"meanfield.n_points={n} exceeds the dataset size P={P}")
+    """(X, Y) = the solver's inputs: the first cfg.meanfield.n_points training points, or all of
+    them when it is None (`MeanFieldConfig.points`)."""
+    n = cfg.meanfield.points(dataset.x.shape[0])
     return dataset.x[:n], dataset.y[:n]
 
 
@@ -268,6 +283,7 @@ class _Problem:
     lp: float  # learning_prefactor c
     sample_dtype: torch.dtype
     readout_gain: float  # c_r of the network's output; alpha and lp above already carry it
+    gamma: float  # D_out / N, the weight of the readout determinant term (γ/2) ln det(αI + Φ_L)
 
     @property
     def P(self) -> int:
@@ -292,6 +308,7 @@ def _make_problem(
     g: float,
     cfg: MeanFieldConfig,
     readout_gain: float = 1.0,
+    gamma: float = 0.0,
 ) -> _Problem:
     if X.ndim != 2 or Y.ndim != 2 or X.shape[0] != Y.shape[0]:
         raise ValueError(f"X (P, D_in) and Y (P, D_out) must share P; got {X.shape}, {Y.shape}")
@@ -301,16 +318,7 @@ def _make_problem(
         tilt_rule(phi, True)  # fail now, not at the first step, if phi has no projection rule
     X, Y = X.to(F64), Y.to(F64)
     P, D_in = X.shape
-    D_out = Y.shape[1]
-    # `run_meanfield` resolves an unset beta from the network; a direct `solve` has no network,
-    # so it takes beta = 1, the Adam convention of the loss.
-    derived = network_constants(
-        1.0 if cfg.beta is None else cfg.beta, lambda_w, lambda_r, P, D_out, readout_gain
-    )
-
-    def pick(explicit: float | None, name: str) -> float:
-        return derived[name] if explicit is None else explicit
-
+    k = _effective_constants(cfg, lambda_w, lambda_r, P, Y.shape[1], readout_gain)
     return _Problem(
         X=X,
         Y=Y,
@@ -320,13 +328,44 @@ def _make_problem(
         cfg=cfg,
         Phi0=X @ X.T / D_in,
         eye=torch.eye(P, device=X.device, dtype=F64),
-        alpha=pick(cfg.alpha, "alpha"),
-        prior_scale=pick(cfg.prior_scale, "prior_scale"),
-        rate_tilt=pick(cfg.rate_tilt, "rate_tilt"),
-        lp=pick(cfg.learning_prefactor, "learning_prefactor"),
+        alpha=k["alpha"],
+        prior_scale=k["prior_scale"],
+        rate_tilt=k["rate_tilt"],
+        lp=k["learning_prefactor"],
         sample_dtype=resolve_dtype(cfg.solver.sample_dtype),
         readout_gain=float(readout_gain),
+        gamma=_checked_gamma(gamma),
     )
+
+
+def _effective_constants(
+    cfg: MeanFieldConfig,
+    lambda_w: float,
+    lambda_r: float,
+    n_points: int,
+    d_out: int,
+    readout_gain: float,
+) -> dict[str, float]:
+    """The action's constants: each one cfg sets, else the network's (`network_constants`, on
+    the n_points points solved on). `run_meanfield` resolves an unset beta from the network; a
+    direct `solve` has no network, so it takes beta = 1, the Adam convention of the loss."""
+    beta = 1.0 if cfg.beta is None else cfg.beta
+    derived = network_constants(beta, lambda_w, lambda_r, n_points, d_out, readout_gain)
+    explicit = {
+        "prior_scale": cfg.prior_scale,
+        "alpha": cfg.alpha,
+        "rate_tilt": cfg.rate_tilt,
+        "learning_prefactor": cfg.learning_prefactor,
+    }
+    return {name: derived[name] if value is None else value for name, value in explicit.items()}
+
+
+def _checked_gamma(gamma: float) -> float:
+    """γ = D_out / N as a float; ValueError unless it is finite and non-negative (0 drops the
+    determinant term)."""
+    if isinstance(gamma, bool) or not 0 <= float(gamma) < math.inf:
+        raise ValueError(f"gamma = D_out / N must be finite and >= 0, got {gamma!r}")
+    return float(gamma)
 
 
 def network_constants(
@@ -346,24 +385,51 @@ def network_constants(
     V replaces Φ by c_r²Φ in the data term only, which is the unscaled term with the ridge alpha
     and the prefactor both divided by c_r²: the gain enters nowhere else. ValueError unless it is
     a finite positive real whose square is also finite and positive (the rule of `fct.model.MLP`,
-    plus the square: a gain of 1e200 would otherwise make alpha 0, and 1e-200 divide by zero)."""
+    plus the square: a gain of 1e200 would otherwise make alpha 0, and 1e-200 divide by zero;
+    a bool is refused, and an int is taken as the float it converts to). ValueError too unless
+    prior_scale, alpha and learning_prefactor come out normal floats (finite, positive, not
+    subnormal), naming the first that does not."""
     c_r2 = _checked_gain_squared(readout_gain)
-    return {
+    constants = {
         "prior_scale": 1.0 / weight_lambda,
         "alpha": weight_lambda * n_points * d_out / beta / c_r2,
         "rate_tilt": rate_lambda,
         "learning_prefactor": 0.5 * weight_lambda / c_r2,
     }
+    for name in ("prior_scale", "alpha", "learning_prefactor"):
+        if not _is_normal_positive(constants[name]):
+            raise ValueError(
+                f"the action's {name} = {constants[name]!r} is not a normal positive float "
+                f"(beta={beta!r}, weight_lambda={weight_lambda!r}, n_points={n_points}, "
+                f"d_out={d_out}, readout gain {readout_gain!r})"
+            )
+    return constants
+
+
+def _is_normal_positive(x: float) -> bool:
+    """Finite, positive and not subnormal: a constant every other one can be divided by."""
+    return sys.float_info.min <= x < math.inf
 
 
 def _checked_gain_squared(readout_gain: float) -> float:
-    """c_r² of a gain that is a finite positive real with c_r² itself finite and positive."""
-    c_r2 = readout_gain * readout_gain  # overflows to inf, where `**` would raise
-    if not (0 < readout_gain < math.inf and 0 < c_r2 < math.inf):
-        raise ValueError(
-            "the readout gain must be positive and finite with a representable square, "
-            f"got {readout_gain!r}"
-        )
+    """c_r² of a gain that is a finite positive real with c_r² itself finite and positive. The
+    gain is converted to float first, so an int beyond the float range is refused here rather
+    than overflowing later in the float constants."""
+    message = (
+        "the readout gain must be a positive finite real with a representable square, "
+        f"got {readout_gain!r}"
+    )
+    # A bool converts to 0.0 or 1.0, so it is refused before the conversion, with the same
+    # ValueError as every other bad gain (the documented contract), not a TypeError.
+    if isinstance(readout_gain, bool):
+        raise ValueError(message)  # noqa: TRY004
+    try:
+        gain = float(readout_gain)
+    except (OverflowError, TypeError) as err:
+        raise ValueError(message) from err
+    c_r2 = gain * gain  # overflows to inf, where `**` would raise
+    if not (0 < gain < math.inf and 0 < c_r2 < math.inf):
+        raise ValueError(message)
     return c_r2
 
 
@@ -483,7 +549,7 @@ def _init_lazy(prob: _Problem, Phi, Phi_hat, gen, log: Log) -> None:
 
 def _init_from_net(prob: _Problem, Phi, Phi_hat, net_Phi, net_H) -> None:
     """Φ = the net's empirical kernels; Φ̂ from the stationarity conditions using the net's
-    own neurons as samples: Φ̂_L = -2c A Y Yᵀ A (Eq. 31c),
+    own neurons as samples: Φ̂_L = -2c A Y Yᵀ A + γ A (Eq. 31c),
     Φ̂_l = sym(Φ_l⁻¹ ⟨h uᵀ⟩_{l+1}) (Eq. 31b, Stein form)."""
     Phi[:] = net_Phi
     A = torch.linalg.solve(prob.alpha * prob.eye + Phi[-1], prob.eye)
@@ -788,8 +854,9 @@ def _tilt_step(
 
 
 def _last_stein_target(prob: _Problem, A: torch.Tensor) -> torch.Tensor:
-    """-2c A Y Yᵀ A, the last layer's Stein target, for A = (αI + Φ_L)⁻¹ (Eq. 31c)."""
-    return -2.0 * prob.lp * A @ prob.Y @ prob.Y.T @ A
+    """-2c A Y Yᵀ A + γ A, the last layer's Stein target, for A = (αI + Φ_L)⁻¹ (Eq. 31c with
+    the readout determinant term)."""
+    return -2.0 * prob.lp * A @ prob.Y @ prob.Y.T @ A + prob.gamma * A
 
 
 def _learning_pieces(prob: _Problem, Phi_last: torch.Tensor):
@@ -1055,7 +1122,7 @@ def _outer_gradients(prob: _Problem, st: _SolverState, inner: _InnerResult) -> _
     inner ascent's trailing step):
     l < L: -½Φ̂_l + ½ sym(⟨u hᵀ⟩_{l+1} Φ_l⁻¹)  (Eq. 31b, Stein form);
            the direct form s(Σ⁻¹ - Σ⁻¹⟨hhᵀ⟩_{l+1}Σ⁻¹), s = prior_scale g², is a diagnostic;
-    l = L: -½Φ̂_L - c A Y Yᵀ A                 (Eq. 31c)."""
+    l = L: -½Φ̂_L - c A Y Yᵀ A + (γ/2) A       (Eq. 31c)."""
     cfg, L = prob.solver, prob.L
     runs = [_outer_run(prob, st, l, inner) for l in range(L)]
     moments, hmc_diag = [r.moments for r in runs], [r.diag for r in runs]
@@ -1218,6 +1285,8 @@ def _record(
         ),
         "trace_term": -0.5 * sum((Phi[l] * Phi_hat[l]).sum().item() for l in range(L)),
         "learning_term": og.learning,
+        # at the Φ_L the outer gradients were measured at, as the learning term is
+        "s_det": lin.determinant_term(prob.gamma, prob.alpha, Phi_prev[-1]),
         "train_mse_theory": og.mse_theory,
         "train_mse_net": st.mse_net,
         "phi_lambda_min": np.array(step.lam_min),
@@ -1297,7 +1366,7 @@ def _format_step(
 
 
 def _start_last_tilt_at_target(prob: _Problem, st: _SolverState) -> float:
-    """Φ̂_L ← Π(T), T = -2c A Y Yᵀ A the last layer's Stein target at the current Φ_L (exact,
+    """Φ̂_L ← Π(T), T = -2c A Y Yᵀ A + γ A the last layer's Stein target at the current Φ_L (exact,
     a function of Φ_L only; Π the tilt projection), as the start of the inner ascent; returns
     ||Π(T) - T|| / ||T||.
 
@@ -1384,8 +1453,8 @@ def _history_from_lists(history: History) -> History:
 
 def _to_payload(st: _SolverState, prob: _Problem) -> dict:
     """The checkpoint of `st`.  `meanfield_config` records the full section (every solver
-    field, also those the cache hash leaves out) for provenance; nothing reads it back. The gain
-    and effective constants (`_provenance`) are checked when the checkpoint is restored."""
+    field, also those the cache hash leaves out) for provenance; nothing reads it back. The
+    record (`_provenance`) is checked when the checkpoint is restored."""
     return {
         "meanfield_config": prob.cfg.model_dump(),
         **_provenance(prob),
@@ -1480,6 +1549,7 @@ def solve(
     config_hash: str = "",
     on_outer: OnOuter | None = None,
     readout_gain: float = 1.0,
+    gamma: float = 0.0,
 ) -> SolveResult:
     """Solve the saddle point of S(Φ, Φ̂) for a linear network, exactly.
 
@@ -1502,18 +1572,24 @@ def solve(
     only to compare: its kernels and train MSE enter the history.
 
     `readout_gain` is the c_r of the network's output c_r Vᵀφ/N (`network_constants`); it changes
-    the constants the cfg leaves to follow the network, and so the result. final.pt records it and
-    the effective alpha and learning_prefactor; a final.pt whose record differs from this call's
-    raises StaleCacheError instead of being returned (the config hash covers `net.readout` but
-    not D_out, which sets the gain of "sqrt_D_over_N"). A final.pt written before the record
-    existed has no gain and counts as 1.0, the only gain of the "N" readout; its constants are
-    not compared.
+    the constants the cfg leaves to follow the network, and so the result. `gamma` = D_out / N
+    weighs the readout determinant term (γ/2) ln det(αI + Φ_L); the default 0 drops it, which is
+    the N → ∞ limit at fixed D_out (`run_meanfield` passes the network's). ValueError unless it is
+    finite and >= 0. All P rows of X and Y are solved on, and alpha is computed from that P.
+
+    final.pt records the action version, the number of points, gamma and the effective constants
+    (and the gain while the cfg leaves alpha or learning_prefactor to it, `_provenance`); a final.pt
+    whose record differs from this call's, or that has no record (an earlier action), raises
+    StaleCacheError instead of being returned. The record covers what config_hash may not: here
+    it is whatever the caller passes, so it need not cover the inputs, the readout or gamma at
+    all (`run_meanfield` passes `meanfield_hash`, which covers the config, but not the dataset's
+    values; it checks the dataset's sizes against the config).
     """
     require_exact_linear(phi, cfg)
     _check_single_net(net)
     if checkpoint_dir is not None and not config_hash:
         raise ValueError("checkpoint_dir needs a non-empty config_hash to guard against reuse")
-    prob = _make_problem(X, Y, L, lambda_w, lambda_r, phi, g, cfg, readout_gain)
+    prob = _make_problem(X, Y, L, lambda_w, lambda_r, phi, g, cfg, readout_gain, gamma)
     final = None if checkpoint_dir is None else Path(checkpoint_dir) / FINAL_NAME
     if final is not None and final.exists():
         payload = load_artefact(final, config_hash, prob.dev)
@@ -1556,6 +1632,7 @@ def _linear_problem(prob: _Problem) -> lin.LinearProblem:
         alpha=prob.alpha,
         rate_tilt=prob.rate_tilt,
         learning_prefactor=prob.lp,
+        gamma=prob.gamma,
     )
 
 
@@ -1586,6 +1663,7 @@ def _exact_record(
         "exact_prior_converged": sweep.prior_converged,
         "exact_eta": sweep.eta,
         "exact_n_halved": sweep.n_halved,
+        "s_det": sweep.s_det,
         "train_mse_theory": _learning_pieces(prob, Phi[-1])[3],
         "train_mse_net": mse_net,
     }
@@ -1630,27 +1708,68 @@ def _solve_exact(
     return SolveResult(last.Phi, last.Phi_hat_new, history, []), net_Phi
 
 
-def _provenance(prob: _Problem) -> dict[str, float]:
-    """What a saved solve is matched on besides its config hash: the readout gain (the hash sees
-    `net.readout` but not D_out, which sets the gain) and the effective constants it produced."""
-    return {
-        "readout_gain": prob.readout_gain,
+def _solve_record(
+    constants: dict[str, float],
+    cfg: MeanFieldConfig,
+    readout_gain: float,
+    gamma: float,
+    n_points: int,
+) -> dict[str, float | int]:
+    """What a saved solve is matched on besides its config hash: the action version, the number
+    of points solved on, gamma and the effective constants (`_effective_constants`), which with
+    the inputs define the problem; and the readout gain while cfg leaves alpha or
+    learning_prefactor to it (with both set the gain changes nothing)."""
+    record: dict[str, float | int] = {
+        "action_version": MEANFIELD_ACTION_VERSION,
+        "n_points": n_points,
+        "gamma": gamma,
+    }
+    if cfg.alpha is None or cfg.learning_prefactor is None:
+        record["readout_gain"] = float(readout_gain)  # before the constants it sets: the cause
+    return record | constants
+
+
+def _provenance(prob: _Problem) -> dict[str, float | int]:
+    """`_solve_record` of the problem `prob` solves."""
+    constants = {
+        "prior_scale": prob.prior_scale,
         "alpha": prob.alpha,
+        "rate_tilt": prob.rate_tilt,
         "learning_prefactor": prob.lp,
     }
+    return _solve_record(constants, prob.cfg, prob.readout_gain, prob.gamma, prob.P)
+
+
+def _config_provenance(cfg: Config) -> dict[str, float | int]:
+    """`_solve_record` of the solve `run_meanfield` makes of `cfg`, from the config alone (the
+    sizes of its dataset are those of cfg.data, which `run_meanfield` checks)."""
+    _, d_out = task_dims(cfg.data)
+    n = cfg.meanfield.points(cfg.data.P)
+    gain = action_readout_gain(cfg.net.readout, d_out)
+    meanfield = cfg.meanfield.model_copy(update={"beta": resolve_beta(cfg)})
+    lambdas = (cfg.train.weight_lambda, cfg.train.rate_lambda)
+    constants = _effective_constants(meanfield, *lambdas, n, d_out, gain)
+    return _solve_record(constants, meanfield, gain, d_out / cfg.net.N, n)
 
 
 def _check_provenance(payload: dict, prob: _Problem, path: Path) -> None:
-    """StaleCacheError if the saved solve at `path` was made with another readout gain or other
-    effective constants than `prob`. A payload without a recorded gain predates the record: it
-    counts as gain 1.0 and its constants are not compared."""
-    wanted = _provenance(prob)
-    saved = {k: payload[k] for k in wanted if k in payload}
-    saved.setdefault("readout_gain", 1.0)
-    for key, value in saved.items():
-        if value != wanted[key]:
+    """`_check_record` against the record of `prob`."""
+    _check_record(payload, _provenance(prob), path)
+
+
+def _check_record(payload: dict, wanted: dict[str, float | int], path: Path) -> None:
+    """StaleCacheError if the saved solve at `path` lacks an entry of the record `wanted` (it was
+    written by an earlier action, which recorded less) or holds another value for one."""
+    for key, value in wanted.items():
+        if key not in payload:
             raise StaleCacheError(
-                f"{path} was solved with {key}={value!r} but this call has {key}={wanted[key]!r}; "
+                f"{path} has no {key} recorded: it was solved under an earlier mean-field action "
+                f"(this one is version {MEANFIELD_ACTION_VERSION}); use a fresh cache directory "
+                "or delete this file."
+            )
+        if payload[key] != value:
+            raise StaleCacheError(
+                f"{path} was solved with {key}={payload[key]!r} but this call has {key}={value!r}; "
                 "use a fresh cache directory or delete this file."
             )
 
@@ -1658,7 +1777,8 @@ def _check_provenance(payload: dict, prob: _Problem, path: Path) -> None:
 def _exact_payload(result: SolveResult, net_Phi: torch.Tensor | None, prob: _Problem) -> dict:
     """final.pt of an exact solve. `net_Phi` is what `fct.exp` reads to tell a solve made
     without the net; `meanfield_config` records the full section for provenance and
-    `_provenance` the gain and effective constants, which `solve` checks on loading."""
+    `_provenance` the record (action version, points, gamma, constants), which `solve` and
+    `load_meanfield` check on loading."""
     return {
         "single_site": "exact",
         "meanfield_config": prob.cfg.model_dump(),
@@ -1684,6 +1804,7 @@ def _solve_sampled(
     checkpoint_dir: Path | None = None,
     config_hash: str = "",
     on_outer: OnOuter | None = None,
+    gamma: float = 0.0,
 ) -> SolveResult:
     """The sampled solve: not reachable from the public API (`solve` raises for every case it
     would serve: a nonlinear phi, or a linear one with linear_single_site="sampled"), and kept
@@ -1711,7 +1832,7 @@ def _solve_sampled(
     dropped, back to the validated point before it. UnhealthySolveError when backtracking
     cannot cure a run (inner or outer). This keeps the iteration on the normalisable side of
     the tilt.  With inner_start="target" every inner ascent of the last layer starts from its
-    Stein target -2c A Y Yᵀ A at the current Φ_L, which makes the last layer's outer step a
+    Stein target -2c A Y Yᵀ A + γ A at the current Φ_L, which makes the last layer's outer step a
     damped stochastic Picard step; its convergence measure is then history["picard_resid"]
     (`_start_last_tilt_at_target`).
     The settings are cfg.solver's.
@@ -1743,13 +1864,14 @@ def _solve_sampled(
     the following steps.  An exception it raises stops the solve.
 
     `net` is a single network: TypeError for an ensemble (`fct.model.EnsembleMLP`); pass
-    one of its members (`net.member(b)`).
+    one of its members (`net.member(b)`). `gamma` weighs the readout determinant term, as in
+    `solve`; checkpoints and final.pt carry and check the record of `solve` (`_provenance`).
     """
     _check_single_net(net)
     if checkpoint_dir is not None and not config_hash:
         raise ValueError("checkpoint_dir needs a non-empty config_hash to guard against reuse")
     t_call = time.time()
-    prob = _make_problem(X, Y, L, lambda_w, lambda_r, phi, g, cfg)
+    prob = _make_problem(X, Y, L, lambda_w, lambda_r, phi, g, cfg, gamma=gamma)
     gen = torch.Generator(device=prob.dev).manual_seed(cfg.solver.seed)
 
     saved = _saved_state_path(checkpoint_dir)
@@ -1825,23 +1947,32 @@ def run_meanfield(
     log: Log = print,
     on_outer: OnOuter | None = None,
 ) -> SolveResult:
-    """Solve on the first cfg.meanfield.n_points training points, caching under
+    """Solve on every training point (or the first cfg.meanfield.n_points of them, a subset
+    problem whose alpha is that of those points, which is logged), caching under
     CACHE_DIR/meanfield (returns final.pt if present).
     The constants of the action follow the network (`network_constants`, beta from
-    `resolve_beta`) unless `meanfield` sets them.
-    `on_outer` is passed to `solve`.
+    `resolve_beta`) unless `meanfield` sets them; the readout determinant term has
+    gamma = D_out / net.N. `on_outer` is passed to `solve`.
     Raises, before any file access: NonlinearMeanFieldDeferred unless cfg.net.phi is "id",
     SampledLinearSingleSiteDisabled for a linear one solved "sampled"
     (`require_exact_linear`), ReadoutUnsupportedError if cfg.net.readout is neither "N" nor
-    "sqrt_D_over_N" (the gain enters the constants, `network_constants`), and
-    SpatialPriorUnsupportedError if cfg.spatial is set."""
+    "sqrt_D_over_N" (the gain enters the constants, `network_constants`),
+    SpatialPriorUnsupportedError if cfg.spatial is set, and ValueError if the dataset's P or
+    D_out is not the config's (the cache hash describes the config) or n_points exceeds P."""
     require_exact_linear(cfg.net.phi, cfg.meanfield)
-    gain = action_readout_gain(cfg.net.readout, dataset.y.shape[1])
+    D_out = _check_dataset_sizes(cfg, dataset)
+    gain = action_readout_gain(cfg.net.readout, D_out)
     if cfg.spatial is not None:
         raise SpatialPriorUnsupportedError(
             "the mean-field solver has no spatial prior; unset `spatial` in the config"
         )
     X, Y = _solver_inputs(dataset, cfg)
+    P, n = dataset.x.shape[0], X.shape[0]
+    if n < P:
+        log(
+            f"meanfield.n_points={n} of the P={P} training points: a subset problem, its alpha "
+            f"from those {n} points, not the network's"
+        )
     meanfield = cfg.meanfield.model_copy(update={"beta": resolve_beta(cfg)})
     return solve(
         X,
@@ -1858,16 +1989,31 @@ def run_meanfield(
         config_hash=meanfield_hash(cfg),
         on_outer=on_outer,
         readout_gain=gain,
+        gamma=D_out / cfg.net.N,
     )
+
+
+def _check_dataset_sizes(cfg: Config, dataset: Dataset) -> int:
+    """D_out of `dataset`; ValueError unless its P and D_out are those cfg.data describes."""
+    _, d_out = task_dims(cfg.data)
+    P, D = dataset.x.shape[0], dataset.y.shape[1]
+    if (P, D) != (cfg.data.P, d_out):
+        raise ValueError(
+            f"the dataset has P={P} points with D_out={D} outputs, but the config describes "
+            f"data.P={cfg.data.P} and D_out={d_out}: solve the config's own dataset"
+        )
+    return D
 
 
 def load_meanfield(
     cache_dir: Path, cfg: Config, device: torch.device | str
 ) -> tuple[torch.Tensor, torch.Tensor, History]:
     """(Φ, Φ̂, history) of a finished solve; history entries are numpy arrays again.
-    Raises FileNotFoundError if there is no result, StaleCacheError if the config changed."""
+    Raises FileNotFoundError if there is no result, StaleCacheError if the config changed or the
+    solve's record is not the one `run_meanfield` writes for cfg (`_config_provenance`)."""
     path = cache_paths(cache_dir).meanfield / FINAL_NAME
     if not path.exists():
         raise FileNotFoundError(f"{path} does not exist; run `python -m fct solve` first")
     payload = load_artefact(path, meanfield_hash(cfg), device)
+    _check_record(payload, _config_provenance(cfg), path)
     return payload["Phi"], payload["Phi_hat"], _history_from_lists(payload["history"])

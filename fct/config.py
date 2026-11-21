@@ -57,6 +57,13 @@ MODEL_VERSION = 2
 SGLD_STEP_VERSION = 2
 SGLD_STEP_VERSIONS = (1, 2)
 
+# Version of the mean-field action (`fct.meanfield`), folded into every hash that holds the
+# meanfield section: a solve of another action is another saddle point, so its cache is refused
+# as stale instead of read as this one's. History: 1 had no readout determinant term; 2 adds
+# (gamma / 2) log det(alpha I + Phi_L), gamma = D_out / net.N, and solves on every training
+# point unless meanfield.n_points says otherwise.
+MEANFIELD_ACTION_VERSION = 2
+
 
 def reject_latent_range(data: Any) -> None:
     """ValueError naming the replacement fields if `data` (a raw mapping) carries the removed
@@ -539,7 +546,9 @@ class MeanFieldConfig(StrictModel):
     `solver` is an error.
     """
 
-    n_points: PosInt = 100  # solve on the first n_points training points
+    # Solve on the first n_points training points; None (the default) solves on all of them,
+    # so the ridge alpha is the network's (it grows with the number of points solved on).
+    n_points: PosInt | None = None
     beta: PosFloat | None = None  # None: train.beta for SGLD, 1 for Adam
     prior_scale: PosFloat | None = None
     alpha: PosFloat | None = None
@@ -574,6 +583,15 @@ class MeanFieldConfig(StrictModel):
             )
         rest = {k: v for k, v in data.items() if k not in flat}
         return {**rest, "solver": {**group, **flat}}
+
+    def points(self, P: int) -> int:
+        """How many of the P training points are solved on: n_points, or all P when it is None.
+        ValueError when n_points exceeds P."""
+        if self.n_points is None:
+            return P
+        if self.n_points > P:
+            raise ValueError(f"meanfield.n_points={self.n_points} exceeds the dataset size P={P}")
+        return self.n_points
 
     def is_exact_linear(self, phi: str) -> bool:
         """Whether a network of activation `phi` (the net section's name) is solved by the
@@ -691,7 +709,8 @@ class Config(StrictModel):
         """Hash of the named sections, so an artefact can tell which config it came from.
 
         The top-level `dtype` is always folded in: it changes every artefact's numbers but
-        belongs to no section. So is `MODEL_VERSION` when "net" is among the sections, and the
+        belongs to no section. So is `MODEL_VERSION` when "net" is among the sections,
+        `MEANFIELD_ACTION_VERSION` when "meanfield" is, and the
         loss version when "train" is (`hashed_loss_version`: `RATE_FREE_LOSS_VERSION` without a
         rate penalty), and for SGLD `sgld_step_version` (`SGLD_STEP_VERSION`; pass 1 for the hash
         a run of the old rule was stamped with, which lacks the key). `train.optimizer` /
@@ -720,6 +739,7 @@ class Config(StrictModel):
         hashed = self.model_dump(include={*sections, "dtype"}, exclude=omitted)
         if "meanfield" in sections:
             hashed["meanfield"] = self.meanfield.hash_payload(self.net.phi)
+            hashed["meanfield_action_version"] = MEANFIELD_ACTION_VERSION
         if "net" in sections:  # the forward pass belongs to the net section
             hashed["model_version"] = MODEL_VERSION
         if "train" in sections:  # the loss definition lives in the train section

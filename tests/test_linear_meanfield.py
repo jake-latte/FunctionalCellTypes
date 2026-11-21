@@ -214,12 +214,14 @@ def test_l1_matches_the_per_eigenmode_scalar_oracle_including_sigma_zero_modes()
 
 
 # ----------------------------------------------------------------------------- autograd oracle
-def gaussian_action(Phi, Phi_hat, Phi0, Y, s0, g, alpha, c, lam):
-    """S = -½ Σ_l Tr Φ_l Φ̂_l + c Tr[Yᵀ(αI + Φ_L)⁻¹Y] + ½ Σ_l ln det(I + T_l Σ_l), with
-    Σ_1 = s0 Φ0, Σ_l = s0 g² Φ_{l-1}, T_l = Φ̂_l + λ_r I: -ln Z_l of a Gaussian single site."""
+def gaussian_action(Phi, Phi_hat, Phi0, Y, s0, g, alpha, c, lam, gamma=0.0):
+    """S = -½ Σ_l Tr Φ_l Φ̂_l + c Tr[Yᵀ(αI + Φ_L)⁻¹Y] + (γ/2) ln det(αI + Φ_L)
+    + ½ Σ_l ln det(I + T_l Σ_l), with Σ_1 = s0 Φ0, Σ_l = s0 g² Φ_{l-1}, T_l = Φ̂_l + λ_r I:
+    -ln Z_l of a Gaussian single site; γ = D_out / N weighs the readout determinant."""
     P = Phi0.shape[0]
     eye = torch.eye(P, **F64)
     S = c * torch.trace(Y.T @ torch.linalg.solve(alpha * eye + Phi[-1], Y))
+    S = S + 0.5 * gamma * torch.linalg.slogdet(alpha * eye + Phi[-1])[1]
     for l in range(len(Phi)):
         Sigma = s0 * Phi0 if l == 0 else s0 * g**2 * Phi[l - 1]
         sign, logdet = torch.linalg.slogdet(eye + (Phi_hat[l] + lam * eye) @ Sigma)
@@ -228,7 +230,7 @@ def gaussian_action(Phi, Phi_hat, Phi0, Y, s0, g, alpha, c, lam):
     return S
 
 
-def action_gradients(result, X, Y, s0, g, alpha, c, lam):
+def action_gradients(result, X, Y, s0, g, alpha, c, lam, gamma=0.0):
     """dS/dPhi_l and dS/dPhi_hat_l at the returned point, in an eigenbasis V of Phi0 that this
     test computes: the action is invariant under the rotation and the gradients' norms with it.
     In that basis Phi0 and every Phi_l have exactly zero null blocks (Phi_l's are asserted to be
@@ -248,7 +250,7 @@ def action_gradients(result, X, Y, s0, g, alpha, c, lam):
 
     Phi = [rotated_kernel(result.Phi[l]).requires_grad_(True) for l in range(L)]
     Phi_hat = [(V.T @ result.Phi_hat[l] @ V).requires_grad_(True) for l in range(L)]
-    S = gaussian_action(Phi, Phi_hat, torch.diag(w), V.T @ Y, s0, g, alpha, c, lam)
+    S = gaussian_action(Phi, Phi_hat, torch.diag(w), V.T @ Y, s0, g, alpha, c, lam, gamma)
     grads = torch.autograd.grad(S, [*Phi, *Phi_hat])
     return grads[:L], grads[L:]
 
@@ -387,9 +389,10 @@ def test_run_meanfield_caches_and_load_meanfield_round_trips(cached_linear_run, 
     monkeypatch.setattr(mf, "_solve_exact", forbidden)
     lines = []
     second = run_meanfield(cfg, dataset, net, cache_dir, log=lines.append)
-    assert lines == [
+    assert len(lines) == 2 and "subset" in lines[0]  # n_points = 10 of P = 12
+    assert lines[1] == (
         f"loaded finished solve from {final} ({len(first.history['outer_step'])} sweeps)"
-    ]
+    )
     torch.testing.assert_close(second.Phi, first.Phi, rtol=0, atol=0)
     torch.testing.assert_close(second.Phi_hat, first.Phi_hat, rtol=0, atol=0)
 

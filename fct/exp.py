@@ -1514,11 +1514,11 @@ def run_setting(
             remove_staging(paths.train, log)
         log(f"setting {index} ({directory}) already done ({stage})")
         return
-    if stage == "solve" and cfg.meanfield.n_points > cfg.data.P:
-        raise ExpError(
-            f"setting {index}: meanfield.n_points={cfg.meanfield.n_points} exceeds the dataset "
-            f"size P={cfg.data.P}; lower it in exp.json"
-        )
+    if stage == "solve":
+        try:
+            cfg.meanfield.points(cfg.data.P)
+        except ValueError as err:  # n_points above P
+            raise ExpError(f"setting {index}: {err}; lower it in exp.json") from err
     log(f"setting {index}: {directory} ({stage})")
     dataset = get_dataset(directory, cfg)
     if stage == "train":

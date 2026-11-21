@@ -225,9 +225,10 @@ def cmd_solve(args: argparse.Namespace) -> int:
         require_exact_linear(cfg.net.phi, cfg.meanfield)
     except USER_FIXABLE_ERRORS as err:
         raise CliError(str(err)) from err
-    n_points, P = cfg.meanfield.n_points, dataset.x.shape[0]
-    if n_points > P:
-        raise CliError(f"meanfield.n_points={n_points} exceeds the dataset size data.P={P}")
+    try:
+        cfg.meanfield.points(dataset.x.shape[0])
+    except ValueError as err:  # n_points above P
+        raise CliError(str(err)) from err
     net, _ = _load_net(args.cache_dir, cfg)
     try:
         run_meanfield(cfg, dataset, net, args.cache_dir, log=print)
