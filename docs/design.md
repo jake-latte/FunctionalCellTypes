@@ -984,7 +984,7 @@ def run_meanfield(cfg: Config, dataset: Dataset, net: MLP, cache_dir: Path, log=
     # hash = section_hash("data","net","train","meanfield") (meanfield as hash_payload); returns final.pt if present, after
     # solve's hash, record and health audit (UnhealthyCacheError unless allow_unhealthy=True logs the findings)
 def linear_problem(X, Y, L, lambda_w, lambda_r, g, cfg: MeanFieldConfig, readout_gain=1.0, *, gamma) -> linear_meanfield.LinearProblem
-    # the problem solve iterates for these arguments (phi = id), built by the same code (_make_problem): for other
+    # require_exact_linear(identity, cfg) first; the problem solve iterates for these arguments (phi = id), built by the same code (_make_problem): for other
     # solvers of the same action (ansatz_meanfield), whose constants must be the exact solve's
 def config_linear_problem(cfg: Config, dataset: Dataset) -> tuple[LinearProblem, IterationSettings]
     # the problem run_meanfield solves for cfg and its dataset (first n_points points) and cfg.meanfield.solver's
@@ -1150,13 +1150,16 @@ def eigenbasis(A, tiebreak) -> Tensor   # eigenvectors of A by descending eigenv
     # (DEGENERATE_RTOL = 1e-10 of the largest) rotated to diagonalise `tiebreak` in it, so that commuting
     # matrices get a shared basis (eigh's basis of a degenerate span, e.g. a null space, is arbitrary)
 def ansatz_basis(prob, name) -> Tensor  # "xx": eigenbasis(Phi0, YY^T); "yy": eigenbasis(YY^T, Phi0); ValueError otherwise
+    # "yy" is a modelling choice beyond YY^T: its null span (rank YY^T <= D_out) is completed by Phi0's eigenvectors;
+    # another rotation of it is another ansatz (Phi_L moved 27-29% on a random problem), immaterial when
+    # range Y is inside range X (a linear teacher: both range Z)
 def decouples(prob, U) -> bool          # U diagonalises Phi0 to DECOUPLED_RTOL = 1e-12 (relative Frobenius)
 def mode_problem(prob, U) -> ModeProblem   # scalars, y, and layer 1's prior: per-mode sigma_1 (exact zeros off Phi0's
     # range, linear_meanfield.RANK_RTOL) when U decouples, else W = U^T V_r and Sigma_r = s0 diag(w) of the range basis
 def mode_kernel(sigma, t); mode_inner_tilt(s, phi_l, t_next); mode_last_tilt(c, gamma, alpha, y, phi_L)   # (a_k), (b_k), (c_k)
 def first_layer_kernel(mp, t1) -> Tensor   # (a_k), or diag(W S(I + S T_rr S)^-1 S W^T) via linear_meanfield.site_kernel
 def kernels(mp, h); tilts(mp, phi); residual(mp, phi, h) -> (resid (L,), margin)   # the sweep's pieces, on (L, P)
-class NotNormalisable(ArithmeticError)      # 1 + t sigma <= 0 in some mode (layer, margin)
+    # non-normalisable points raise linear_meanfield.NotNormalisable (layer, margin: the smallest 1 + t sigma)
 @dataclass(frozen=True)
 class AnsatzResult: problem; U; phi (L, P); h (L, P) = G(phi); decoupled: bool; history: dict[str, list]
     # .Phi = U diag(phi_l) U^T, .Phi_hat, .n_sweeps; history per accepted sweep: resid (L,), eta, n_halved, error_estimate
@@ -1167,11 +1170,14 @@ def solve_ansatz(prob, U, settings: IterationSettings) -> AnsatzResult
     # ValueError for a basis that is not P x P orthonormal (ORTHONORMAL_ATOL = 1e-10); LinearIterationError as solve_linear
 def predictor(prob, Phi_last) -> Tensor     # f = Phi_L (alpha I + Phi_L)^-1 Y; train_mse(prob, Phi_last) its mean square error
 @dataclass(frozen=True)
-class AnsatzDistance: kernel (L,); predictor; mse_general; mse_ansatz; of_learned (L,) | None
+class AnsatzDistance: kernel (L,); predictor; mse_general; mse_ansatz; of_learned (L,) | None; learned_resolved (L,) | None
 def ansatz_distance(general (L, P, P), ansatz, prior=None) -> AnsatzDistance
     # ||Phi_a - Phi_g|| / ||Phi_g|| per layer (Frobenius), the same of f, both train MSEs, and with the saddle point
     # without data (linear_meanfield.reference_saddle) ||Phi_a - Phi_g|| / ||Phi_g - Phi_prior||
-def compare_bases(prob, settings, bases=BASES) -> Comparison   # general solve (+ its Y = 0 reference) and each basis
+    # (NaN, flagged by learned_resolved and a PriorToWorkingPrecisionWarning, where ||Phi_g - Phi_prior|| / ||Phi_g||
+    # is at or below linear_meanfield.learned_floor)
+def compare_bases(prob, settings, bases=BASES) -> Comparison   # general solve (+ its Y = 0 reference; prior None and
+    # reference_failure set if that failed) and each basis
 ```
 
 `scripts/ansatz_meanfield_table.py [--preset P] [--dtype D]` prints the distances on every setting of a preset as a

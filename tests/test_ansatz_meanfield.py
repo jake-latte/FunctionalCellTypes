@@ -10,6 +10,8 @@ The oracles never call the code under test to build their reference:
   (slogdet of I + T Σ), whose gradient in the diagonal coordinates must vanish at the solution.
 """
 
+import dataclasses
+
 import numpy as np
 import pytest
 import scipy.optimize
@@ -110,7 +112,8 @@ def test_the_bases_are_orthonormal_and_ordered_by_their_eigenvalues():
 def shoot(phi_L, x, y, L, s0, s, alpha, c, gamma, lam):
     """σ_1 - s0 x of the per-mode chain run backwards from the last kernel φ_L: (c) gives h_L,
     (a) solved for the prior gives σ_l = φ_l / (1 - t_l φ_l), σ_l = s φ_{l-1} gives the kernel
-    below, (b) its tilt. Zero exactly at a solution of the 2L per-mode equations."""
+    below, (b) its tilt. Zero exactly at a solution of the 2L per-mode equations. A sign change in a
+    narrow bracket around the solver's φ_L proves a root there, not that it is the only one."""
     phi = phi_L
     t = -2 * c * y / (alpha + phi) ** 2 + gamma / (alpha + phi) + lam
     for layer in range(L, 0, -1):
@@ -284,24 +287,105 @@ def test_the_sweep_cap_raises():
 
 
 # ----------------------------------------------------------------------------- the problem
-def small_config():
+def small_config(**meanfield):
     return Config(
         data=DataConfig(P=12, D_in=8),
         net=NetConfig(N=16, L=2, phi="id", readout="sqrt_D_over_N"),
         train=TrainConfig(weight_lambda=0.5, rate_lambda=1e-2),
-        meanfield=MeanFieldConfig(beta=10.0),
+        meanfield=MeanFieldConfig(beta=10.0, **meanfield),
         device="cpu",
     )
 
 
-def test_the_config_problem_is_the_one_run_meanfield_solves(tmp_path):
-    cfg = small_config()
+def small_dataset(cfg, dtype):
     x = torch.randn(cfg.data.P, cfg.data.D_in, generator=seeded(60), **F64)
     y = torch.randn(cfg.data.P, cfg.data.d, generator=seeded(61), **F64)
-    dataset = Dataset(x=x, y=y, Q=None, period=None)
-    net = make_net(cfg.net, cfg.data.D_in, cfg.data.d, "cpu", torch.float64)
+    return Dataset(x=x.to(dtype), y=y.to(dtype), Q=None, period=None)
+
+
+@pytest.mark.parametrize("dtype", [torch.float64, torch.float32])
+@pytest.mark.parametrize("n_points", [None, 9])
+def test_the_config_problem_is_the_one_run_meanfield_solves(tmp_path, n_points, dtype):
+    """All points or a subset (alpha from the subset), and float32 data as the presets train on."""
+    cfg = small_config(n_points=n_points)
+    dataset = small_dataset(cfg, dtype)
+    net = make_net(cfg.net, cfg.data.D_in, cfg.data.d, "cpu", dtype)
     expected = mf.run_meanfield(cfg, dataset, net, tmp_path, log=silent)
     prob, settings = mf.config_linear_problem(cfg, dataset)
     assert settings.tol == cfg.meanfield.solver.linear_tol
     assert prob.gamma == cfg.data.d / cfg.net.N
+    assert prob.Phi0.shape[0] == (n_points or cfg.data.P) and prob.Phi0.dtype == torch.float64
     torch.testing.assert_close(lin.solve_linear(prob, settings).Phi, expected.Phi, rtol=0, atol=0)
+
+
+def test_the_config_problem_makes_run_meanfields_refusals():
+    dataset = small_dataset(small_config(), torch.float64)
+    tanh = small_config().model_copy(
+        update={"net": NetConfig(N=16, L=2, phi="tanh", readout="sqrt_D_over_N")}
+    )
+    with pytest.raises(mf.NonlinearMeanFieldDeferred):
+        mf.config_linear_problem(tanh, dataset)
+    with pytest.raises(mf.SampledLinearSingleSiteDisabled):
+        mf.config_linear_problem(small_config(linear_single_site="sampled"), dataset)
+    with pytest.raises(ValueError, match="n_points"):
+        mf.config_linear_problem(small_config(n_points=13), dataset)
+    with pytest.raises(ValueError, match="dataset has P=12"):
+        mf.config_linear_problem(
+            small_config().model_copy(update={"data": DataConfig(P=13, D_in=8)}), dataset
+        )
+
+
+def test_linear_problem_refuses_a_sampled_single_site():
+    X, Y = gaussian_teacher(12, 4, 3, 3, seed=11)
+    with pytest.raises(mf.SampledLinearSingleSiteDisabled):
+        mf.linear_problem(X, Y, 1, 1.0, 0.0, 1.0, MeanFieldConfig(linear_single_site="sampled"),
+                          gamma=0.0)  # fmt: skip
+
+
+# ----------------------------------------------------------------------------- shared rules
+def test_the_coupled_first_layer_equals_the_per_mode_one_on_a_decoupling_basis():
+    X, Y = gaussian_teacher(12, 4, 3, 3, seed=11)
+    prob = problem(X, Y, 2, "N", 1 / 8)
+    U = am.ansatz_basis(prob, "xx")
+    mp = am.mode_problem(prob, U)
+    assert mp.sigma1 is not None
+    w, basis = lin.range_basis(prob.Phi0, prob.Y)
+    coupled = dataclasses.replace(
+        mp, sigma1=None, W=U.T @ basis.V_r, Sigma_r=torch.diag(prob.prior_scale * w)
+    )
+    t1 = 0.3 * torch.rand(12, generator=seeded(4), **F64) - 0.1
+    per_mode = am.first_layer_kernel(mp, t1)
+    torch.testing.assert_close(am.first_layer_kernel(coupled, t1), per_mode, rtol=0, atol=1e-13)
+
+
+@pytest.mark.parametrize("L", [1, 2, 3])
+def test_on_commuting_data_the_ansatz_takes_the_general_iterations_sweeps(L):
+    """The iteration rules are duplicated from fct.linear_meanfield: the same damping, halvings
+    and residuals, sweep for sweep, where the general iteration stays diagonal. γ = 1 with a small
+    alpha makes the iteration halve η and take hundreds of sweeps."""
+    X, Y = commuting_data(10, 6, X_EIG, Y_EIG, seed=3)
+    cfg = MeanFieldConfig(prior_scale=1.0, alpha=0.05, learning_prefactor=0.5, rate_tilt=0.0)
+    prob = mf.linear_problem(X, Y, L, 1.0, 0.0, 1.0, cfg, gamma=1.0)
+    settings = lin.IterationSettings(tol=1e-11, eta=1.0, eta_min=1e-6, max_sweeps=5000)
+    general = []
+    lin.solve_linear(prob, settings, lambda _k, sw: general.append(sw), lin.Reference(None, 0))
+    h = am.solve_ansatz(prob, am.ansatz_basis(prob, "xx"), settings).history
+    assert len(h["resid"]) == len(general) > 20
+    assert h["eta"] == [sw.eta for sw in general]
+    assert h["n_halved"] == [sw.n_halved for sw in general]
+    assert sum(h["n_halved"]) > 0
+    resid_general = np.array([sw.point.resid for sw in general])
+    np.testing.assert_allclose(np.array(h["resid"]), resid_general, rtol=1e-6, atol=1e-14)
+
+
+# ----------------------------------------------------------------------------- learned floor
+def test_the_distance_relative_to_an_unresolved_learned_part_is_flagged_not_divided():
+    X, Y = gaussian_teacher(12, 4, 3, 3, seed=11)
+    prob = problem(X, Y, 1, "N", 1 / 8, beta=10.0)
+    result = am.solve_ansatz(prob, am.ansatz_basis(prob, "xx"), TIGHT)
+    general = general_kernels(prob)
+    with pytest.warns(lin.PriorToWorkingPrecisionWarning, match="round-off floor"):
+        d = am.ansatz_distance(general, result, prior=general.clone())
+    assert not d.learned_resolved.any() and np.isnan(d.of_learned).all()
+    resolved = am.ansatz_distance(general, result, prior=lin.reference_saddle(prob, TIGHT).Phi)
+    assert resolved.learned_resolved.all() and np.isfinite(resolved.of_learned).all()

@@ -115,7 +115,7 @@ def check_single_site() -> list[Row]:
     try:
         lin.site_kernel(Sigma, Tbad)
         rows.append(("non-normalisable T raises", 1.0, 0.0))
-    except lin._NotNormalisable as err:
+    except lin.NotNormalisable as err:
         margin = torch.linalg.eigvalsh(eye + S @ Tbad @ S)[0].item()
         rows.append(
             (

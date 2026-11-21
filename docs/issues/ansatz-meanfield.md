@@ -1,7 +1,7 @@
 ---
 type: data-science
 complexity: complex
-status: in review
+status: done
 ---
 
 <!-- status: todo | in progress | in review | done | blocked |
@@ -42,6 +42,12 @@ x = diag(UᵀΦ0U), y = diag(UᵀYYᵀU). These are the note's per-mode equation
   evaluated on Φ0's range. Layers 2..L and (b), (c) stay per mode. So "one equation per mode" holds
   exactly only in the XXᵀ basis. In the YYᵀ basis this is still the stationary point of the
   restricted action, not an approximation to it.
+- **The YYᵀ basis is a modelling choice beyond YYᵀ**: YYᵀ has rank at most D_out, and its null
+  span is completed by Φ0's eigenvectors there (the tie-break below). Another rotation of that span
+  is another ansatz. On a random problem with range Y not inside range X, rotating it moved Φ_L by
+  27–29% (review probe p3). When range Y ⊆ range X the span carries no kernel and the choice is
+  immaterial. That is the case for every linear teacher, where both ranges are range Z: on
+  linear_variants_finite (rank 3) the effect is about 7e-16.
 - **Degenerate spectra**: eigh's basis of a degenerate span is arbitrary. The null space of an
   orthonormal teacher's XXᵀ (P − K zeros) is one, and so is any repeated eigenvalue. Inside such a
   span, U is rotated to diagonalise the other matrix (`eigenbasis`, DEGENERATE_RTOL = 1e-10), so
@@ -97,6 +103,8 @@ settings (linear_tol 1e-10). Columns:
 - "commutator": ‖[XXᵀ, YYᵀ]‖ / (‖XXᵀ‖‖YYᵀ‖).
 
 The data do not depend on N, so only γ = 16/N changes along N. Each setting takes 0.1 to 0.2 s.
+The table is abridged from the script's output: task labels shortened, numbers to two
+significant figures (the MSEs as printed).
 
 | task | N | γ | commutator | sweeps g / xx / yy | dist xx | dist yy | of learned xx | of learned yy | predictor xx | predictor yy | mse g | mse xx | mse yy |
 |---|---|---|---|---|---|---|---|---|---|---|---|---|---|
@@ -114,6 +122,9 @@ The data do not depend on N, so only γ = 16/N changes along N. Each setting tak
 | (iii) | 1024 | 0.01562 | 4.6e-08 | 34 / 34 / 34 | 1.2e-08 | 6.9e-08 | 4.5e-08 | 2.7e-07 | 5.0e-09 | 3.8e-08 | 0.035200 | 0.035200 | 0.035200 |
 
 Reading:
+- **Every task is rank 3**: X = Z W_Xᵀ and Y = Z W_Yᵀ with K = 3, so XXᵀ, YYᵀ and every kernel
+  live in range Z, a 3-dimensional subspace. The two bases share it, and they differ only by a
+  rotation inside it; the other P − 3 modes carry no kernel in either.
 - **(i) and (iii)**: XXᵀ and YYᵀ commute mathematically. Their float32 data leave a commutator of
   3e-8 to 5e-8, and the ansatz sits 1e-8 to 2e-7 from the general solve, at the level of that
   rounding. With `--dtype float64` (another draw of the same tasks: the generator's draws depend on
@@ -128,8 +139,13 @@ Reading:
   depend on the teacher draw, and one draw is all the preset has.
 
 ### Slow regime (γ = 1, α ≪ Φ, L ≥ 2)
-Measured on the synthetic problems of the tests (s0 = 1, c = 0.5, λ_r = 0, γ = 1, linear_tol 1e-10,
-cap 20000 sweeps; general solve without its Y = 0 reference):
+Measured on the synthetic problems of the tests, with s0 = 1, c = 0.5, λ_r = 0, γ = 1,
+linear_tol 1e-10, a cap of 20000 sweeps, and the general solve without its Y = 0 reference:
+- "commuting": `commuting_data(P = 10, D_in = 6, X_EIG, Y_EIG, seed 3)`, Y of width 10;
+- "Gaussian teacher": `gaussian_teacher(P = 12, D_in = 4, D_out = 3, K = 3, seed 11)`.
+Probe: tmp/slow_regime.py in the worktree, not committed.
+
+At g = 1:
 
 | data | α | L | general | ansatz (xx) |
 |---|---|---|---|---|
@@ -139,6 +155,20 @@ cap 20000 sweeps; general solve without its Y = 0 reference):
 | Gaussian teacher | 0.1 | 2 / 3 | infinite-residual guard | infinite-residual guard |
 | Gaussian teacher | 0.01 | 2 / 3 | infinite-residual guard | 446 / 457 sweeps |
 | Gaussian teacher | 0.001 | 2 / 3 | infinite-residual guard | 393 sweeps / infinite-residual guard |
+
+At g = 1.1 (the tests' g; s = 1.21):
+
+| data | α | L | general | ansatz (xx) |
+|---|---|---|---|---|
+| commuting | 0.1 | 2 / 3 | 146 / 192 sweeps | the same |
+| commuting | 0.01 | 2 / 3 | 410 / 418 sweeps | the same |
+| commuting | 0.001 | 2 / 3 | 843 / 771 sweeps | the same |
+| Gaussian teacher | 0.1 | 2 / 3 | guard / guard | 205 sweeps / guard |
+| Gaussian teacher | 0.01 | 2 / 3 | 424 sweeps / guard | guard / guard |
+| Gaussian teacher | 0.001 | 2 / 3 | 475 sweeps / guard | 1010 sweeps / damping floor |
+
+How slow it gets depends strongly on g: at g = 1.1 the commuting α = 0.01 case takes about 410
+sweeps, against about 6200 at g = 1.
 
 - **Same rules, same slowness**: on commuting data the per-mode iteration *is* the general
   iteration, so it is as slow, sweep for sweep. Each sweep is about 7 times cheaper at P = 10, and
@@ -153,11 +183,15 @@ cap 20000 sweeps; general solve without its Y = 0 reference):
   equations do converge more easily, by a scalar root solve per mode, though not by the shared
   Picard iteration. This is not built into `solve_ansatz` (choosing the root needs a bracket rule
   and a branch argument for L ≥ 2). It is a candidate for `linear-meanfield-convergence`.
-- **The Gaussian teacher at γ = 1**: the general solve stops at the infinite-residual guard in
-  every case. The ansatz iteration converges in three of the six, so the restricted iteration is
-  sometimes more robust. Its answer is only the restricted saddle point, though.
+- **The Gaussian teacher at γ = 1: neither iteration dominates.** At g = 1 the general solve stops
+  at the infinite-residual guard in all six cases, and the ansatz converges in three. At g = 1.1
+  the general solve converges where the ansatz stops (α = 0.01, L = 2), and the reverse happens
+  too (α = 0.1, L = 2). Either way the ansatz's answer is only the restricted saddle point.
 
 ## Unresolved / for the PI
+- **Choice: the completion of the YYᵀ basis.** Its null span is completed by Φ0's eigenvectors
+  (above). This is immaterial for linear teachers, where range Y ⊆ range X, but it is a modelling
+  choice on other data.
 - The YYᵀ basis has coupled first-layer equations (above). If "the ansatz in YYᵀ's basis" was
   meant to also replace Φ0 by its diagonal in that basis (a different action, fully per mode),
   that is a one-line change to `mode_problem`. It was not done, because it changes the problem
@@ -175,3 +209,26 @@ Full suite at 60ca62c (OMP_NUM_THREADS=4, CPU): 3558 passed, 2 skipped, 12.5 min
 commit (1e6a6df) narrows an except clause in the module and parametrises one test over both
 bases; tests/test_ansatz_meanfield.py passes after it (37 tests). ruff: the three pre-existing
 errors only.
+
+### Review round 1 (final, 2026-11-21): found / fixed
+The reviewer confirmed the maths, the non-triviality of the commuting test, the refactor (bitwise
+unchanged) and the table. Fixed:
+- MEDIUM: the yy basis's null-span completion is a modelling choice. Now stated in the module
+  docstring, design.md, "The restricted problem" and "Unresolved", with the rank-3 note in the
+  Reading.
+- MEDIUM: the slow-regime table now states g, the seeds and the sizes, and adds g = 1.1. "Sometimes
+  more robust" became "neither iteration dominates", with the g = 1.1 counter-case.
+- LOW: `ansatz_distance` returns `learned_resolved`. Where the learned part is at or below
+  `lin.learned_floor()` its `of_learned` is NaN, and a PriorToWorkingPrecisionWarning is raised.
+  `Comparison.reference_failure` is new, and the table script raises a RuntimeError naming the
+  setting and the reason when the Y = 0 solve fails.
+- LOW, tests: the coupled first-layer branch equals the per-mode branch on the xx basis;
+  config_linear_problem is checked against run_meanfield at n_points 9 < P and with float32 data;
+  its refusals (tanh, sampled, n_points > P, wrong P) and `linear_problem`'s sampled refusal are
+  tested; the shooting oracle's docstring says it proves a root, not uniqueness.
+- LOW: a test pins the duplicated iteration rules. On commuting data at γ = 1, α = 0.05, the
+  ansatz and lin take the same sweeps with identical η and halvings, and residuals to 1e-6 (L 1, 2,
+  3). `linear_problem` calls `require_exact_linear`. `linear_meanfield.NotNormalisable` is now
+  public (renamed in the module, the note and its check script), and the ansatz module raises it
+  rather than a copy. `phi_below` is annotated, the setitem lambda is replaced by a counter closure,
+  and the issue table is marked as abridged.

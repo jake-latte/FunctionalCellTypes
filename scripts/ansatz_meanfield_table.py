@@ -53,6 +53,11 @@ def setting_row(cfg: Config, dtype: torch.dtype) -> dict:
     dataset = make_dataset(cfg.data, torch.device("cpu"), dtype)
     prob, settings = config_linear_problem(cfg, dataset)
     c = am.compare_bases(prob, settings)
+    if c.prior is None:
+        raise RuntimeError(
+            f"{task_label(cfg)}, N = {cfg.net.N}: the Y = 0 reference solve failed, so the "
+            f"distance relative to the learned part is undefined ({c.reference_failure})"
+        )
     xx, yy = c.distance["xx"], c.distance["yy"]
     sweeps = f"{c.general_sweeps} / {c.ansatz['xx'].n_sweeps} / {c.ansatz['yy'].n_sweeps}"
     return {

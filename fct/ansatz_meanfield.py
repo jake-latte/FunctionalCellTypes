@@ -28,6 +28,12 @@ diagonal in U, so the general saddle point is the ansatz's: that is the test of 
 shared eigenbasis must resolve degenerate eigenvalues of one matrix by the other (`eigenbasis`):
 eigh's basis of a degenerate span is arbitrary.
 
+The "yy" basis is therefore a modelling choice beyond YYᵀ itself: YYᵀ has rank at most D_out, and
+its null span is completed by Φ0's eigenvectors there. Another rotation of that span is another
+ansatz, and it can move the kernels by tens of percent when range Y is not inside range X (Φ_L by
+27-29% on a random problem). When range Y ⊆ range X, as for a linear teacher (both are range Z),
+the span carries no kernel and the choice is immaterial.
+
 The iteration (`solve_ansatz`) is that of `fct.linear_meanfield._iterate` on the (L, P) vectors
 (φ, h): from h = 0, kernels by (a) first to last, tilts G(φ) by (c) then (b) last to first, the
 residual max_l ||φ^a_l - φ_l|| / ||φ_l|| (φ^a the kernels (a) gives at G(φ)), sweeps
@@ -39,6 +45,7 @@ for L ≥ 2 need not have one root). A sweep costs O(L P) (plus an r × r Choles
 coupled basis) instead of O(L r³).
 """
 
+import warnings
 from collections import deque
 from dataclasses import dataclass
 from itertools import pairwise
@@ -61,15 +68,6 @@ DEGENERATE_RTOL = 1e-10
 DECOUPLED_RTOL = 1e-12
 # UᵀU = I to this (absolute, elementwise) for U to be accepted as orthonormal.
 ORTHONORMAL_ATOL = 1e-10
-
-
-class NotNormalisable(ArithmeticError):
-    """1 + t σ ≤ 0 for some mode of `layer` (in a coupled layer 1: I + S T S not positive
-    definite): the tilted density does not exist. `margin` is how far from normalisable."""
-
-    def __init__(self, layer: int, margin: float):
-        super().__init__(layer, margin)
-        self.layer, self.margin = layer, margin
 
 
 # ----------------------------------------------------------------------------- the basis
@@ -198,7 +196,7 @@ def _checked_mode_kernel(sigma: torch.Tensor, t: torch.Tensor, layer: int) -> to
     """(a_k), NotNormalisable unless 1 + t σ > 0 in every mode."""
     margin = (1.0 + t * sigma).min().item()
     if not margin > 0:
-        raise NotNormalisable(layer, margin)
+        raise lin.NotNormalisable(layer, margin)
     return mode_kernel(sigma, t)
 
 
@@ -210,14 +208,13 @@ def first_layer_kernel(mp: ModeProblem, t1: torch.Tensor) -> torch.Tensor:
     if mp.sigma1 is not None:
         return _checked_mode_kernel(mp.sigma1, t1, 0)
     T_rr = mp.W.mT @ (t1[:, None] * mp.W)
-    try:
-        K_r = lin.site_kernel(mp.Sigma_r, T_rr, 0)
-    except lin._NotNormalisable as err:  # the same condition, re-raised as this module's
-        raise NotNormalisable(0, err.margin) from None
+    K_r = lin.site_kernel(mp.Sigma_r, T_rr, 0)
     return torch.einsum("kr,rs,ks->k", mp.W, K_r, mp.W)
 
 
-def layer_kernel(mp: ModeProblem, layer: int, t: torch.Tensor, phi_below) -> torch.Tensor:
+def layer_kernel(
+    mp: ModeProblem, layer: int, t: torch.Tensor, phi_below: torch.Tensor | None
+) -> torch.Tensor:
     """(a) of `layer` (0 the first) at tilts t, its prior from the kernel below (unused at 0)."""
     if layer == 0:
         return first_layer_kernel(mp, t)
@@ -255,7 +252,7 @@ def residual(mp: ModeProblem, phi: torch.Tensor, h: torch.Tensor) -> tuple[np.nd
     for l in range(mp.L):
         try:
             phi_a = layer_kernel(mp, l, h[l] + mp.lam, phi[l - 1] if l else None)
-        except NotNormalisable as err:
+        except lin.NotNormalisable as err:
             resid.append(float("inf"))
             margin = min(margin, err.margin)
         else:
@@ -299,7 +296,7 @@ def _damped_sweep(
     while eta >= settings.eta_min:
         try:
             there = _evaluate(mp, here.h + eta * (here.h_new - here.h))
-        except NotNormalisable as err:
+        except lin.NotNormalisable as err:
             why = f"the tilts were not normalisable in layer {err.layer}"
         else:
             if _acceptable(float(there.resid.max()), bound, settings.tol):
@@ -316,7 +313,7 @@ def _start(mp: ModeProblem, P: int) -> _Point:
     """The point at h = 0; LinearIterationError if it is not normalisable."""
     try:
         return _evaluate(mp, torch.zeros(mp.L, P, dtype=F64, device=mp.y.device))
-    except NotNormalisable as err:
+    except lin.NotNormalisable as err:
         raise lin.LinearIterationError(
             f"ansatz solve: the prior (h = 0) is not normalisable in layer {err.layer} "
             f"(rate_tilt={mp.lam:g}, margin {err.margin:.3g})"
@@ -419,13 +416,38 @@ class AnsatzDistance:
     """How far the ansatz is from the general saddle point: ||Φ_a,l - Φ_g,l|| / ||Φ_g,l|| per
     layer (Frobenius); the same of the predictor f; the train MSE of each; and, given the
     saddle point without data Φ_prior, ||Φ_a,l - Φ_g,l|| / ||Φ_g,l - Φ_prior,l|| per layer, the
-    distance on the scale of what the data moved (None without it)."""
+    distance on the scale of what the data moved (None without it), with `learned_resolved`
+    per layer: whether the learned part ||Φ_g,l - Φ_prior,l|| / ||Φ_g,l|| is above its round-off
+    (`fct.linear_meanfield.learned_floor`). Where it is not, the ratio would divide by round-off
+    and is NaN instead, and `ansatz_distance` warns."""
 
     kernel: np.ndarray  # (L,)
     predictor: float
     mse_general: float
     mse_ansatz: float
     of_learned: np.ndarray | None = None  # (L,)
+    learned_resolved: np.ndarray | None = None  # (L,) bool
+
+
+def _of_learned(
+    diff: torch.Tensor, general: torch.Tensor, prior: torch.Tensor
+) -> tuple[np.ndarray, np.ndarray]:
+    """||Φ_a - Φ_g|| / ||Φ_g - Φ_prior|| per layer (diff the numerator), NaN where the learned
+    part is at or below `learned_floor`, and where it is above (PriorToWorkingPrecisionWarning
+    if it is not in some layer)."""
+    moved = torch.linalg.matrix_norm(general - prior)
+    learned = (moved / torch.linalg.matrix_norm(general)).cpu().numpy()
+    resolved = learned > lin.learned_floor()
+    ratio = (diff / moved.clamp(min=torch.finfo(F64).tiny)).cpu().numpy()
+    if not resolved.all():
+        warnings.warn(
+            f"the data moved the general kernels by {np.array2string(learned, precision=2)} "
+            f"(per layer, relative), at or below the round-off floor {lin.learned_floor():.2g}: "
+            "the distance relative to the learned part is undefined (NaN) there",
+            lin.PriorToWorkingPrecisionWarning,
+            stacklevel=3,
+        )
+    return np.where(resolved, ratio, np.nan), resolved
 
 
 def ansatz_distance(
@@ -439,26 +461,29 @@ def ansatz_distance(
         raise ValueError(f"general kernels {tuple(general.shape)} vs ansatz {tuple(Phi.shape)}")
     diff = torch.linalg.matrix_norm(Phi - general)
     f_g, f_a = predictor(prob, general[-1]), predictor(prob, Phi[-1])
-    learned = None
+    learned = resolved = None
     if prior is not None:
-        learned = (diff / torch.linalg.matrix_norm(general - prior)).cpu().numpy()
+        learned, resolved = _of_learned(diff, general, prior)
     return AnsatzDistance(
         kernel=(diff / torch.linalg.matrix_norm(general)).cpu().numpy(),
         predictor=((f_a - f_g).norm() / f_g.norm()).item(),
         mse_general=train_mse(prob, general[-1]),
         mse_ansatz=train_mse(prob, Phi[-1]),
         of_learned=learned,
+        learned_resolved=resolved,
     )
 
 
 @dataclass(frozen=True)
 class Comparison:
-    """The general solve's kernels and sweeps, the saddle point without data, and per basis name
-    the ansatz result and its distance from the general solve."""
+    """The general solve's kernels and sweeps, the saddle point without data (None, with the
+    reason in `reference_failure`, if that solve did not converge; the distances then have no
+    of_learned), and per basis name the ansatz result and its distance from the general solve."""
 
     general: torch.Tensor
     general_sweeps: int
     prior: torch.Tensor | None
+    reference_failure: str
     ansatz: dict[str, AnsatzResult]
     distance: dict[str, AnsatzDistance]
 
@@ -467,14 +492,18 @@ def compare_bases(
     prob: lin.LinearProblem, settings: lin.IterationSettings, bases: tuple[str, ...] = BASES
 ) -> Comparison:
     """The general exact solve of `prob` and the ansatz solve in each named basis, with their
-    distances (relative to the learned part too, against the Y = 0 saddle point)."""
-    sweeps = [0]
+    distances (relative to the learned part too, against the Y = 0 saddle point, which
+    `fct.linear_meanfield.reference_saddle` warns about if it fails)."""
+    n_sweeps = 0
+
+    def count(k: int, _sweep: lin.Sweep) -> None:
+        nonlocal n_sweeps
+        n_sweeps = k + 1
+
     reference = lin.reference_saddle(prob, settings)
-    general = lin.solve_linear(
-        prob, settings, lambda k, _sweep: sweeps.__setitem__(0, k + 1), reference
-    ).Phi
+    general = lin.solve_linear(prob, settings, count, reference).Phi
     ansatz = {name: solve_ansatz(prob, ansatz_basis(prob, name), settings) for name in bases}
     distance = {
         name: ansatz_distance(general, result, reference.Phi) for name, result in ansatz.items()
     }
-    return Comparison(general, sweeps[0], reference.Phi, ansatz, distance)
+    return Comparison(general, n_sweeps, reference.Phi, reference.failure, ansatz, distance)

@@ -129,7 +129,7 @@ The tilt $T_l=\hat\Phi_l+\lambda_rI$ is not positive semi-definite in general ($
   \label{eq:normalisable}
 \end{equation}
 The code decides it with a Cholesky factorisation of $I+STS$ (\code{linear_meanfield.py:site_kernel}); if it fails it raises the internal
-\code{_NotNormalisable}, carrying the layer and the margin $\lmin(I+STS)\le0$. At the prior, $\hat\Phi=0$, the condition is $I+\lambda_r\Sigma_l\succ0$, which holds for every $\lambda_r\ge0$.
+\code{NotNormalisable}, carrying the layer and the margin $\lmin(I+STS)\le0$. At the prior, $\hat\Phi=0$, the condition is $I+\lambda_r\Sigma_l\succ0$, which holds for every $\lambda_r\ge0$.
 
 \section{The saddle-point equations (a)--(c)}
 \label{sec:abc}
@@ -227,7 +227,7 @@ All statements are about the reduced problem; \code{solve_linear} reduces, itera
 
 \subsection{The map and its residual}
 \paragraph{Kernels at given tilts} (\code{kernels}). For tilts $\hat\Phi=(\hat\Phi_1,\dots,\hat\Phi_L)$, the forward pass computes, for $l=1,\dots,L$ in this order,
-$\Phi_l(\hat\Phi)=$ (a) at $\Sigma_l=$ \code{prior_cov}$(l;\Phi_{1..l-1})$ (so the kernel just computed for layer $l-1$) and $T_l=\hat\Phi_l+\lambda_rI$. It raises \code{_NotNormalisable} in the first layer where \eqref{eq:normalisable} fails.
+$\Phi_l(\hat\Phi)=$ (a) at $\Sigma_l=$ \code{prior_cov}$(l;\Phi_{1..l-1})$ (so the kernel just computed for layer $l-1$) and $T_l=\hat\Phi_l+\lambda_rI$. It raises \code{NotNormalisable} in the first layer where \eqref{eq:normalisable} fails.
 
 \paragraph{Tilts implied by kernels} (\code{tilts}). $G(\Phi)$ goes backward: $G_L=$ (c) at $\Phi_L$; then for $l=L-1,\dots,1$, $G_l=$ (b) from $\Phi_l$ and \emph{the $G_{l+1}$ just computed}.
 Hence (b) and (c) hold at $(\Phi,G(\Phi))$ exactly, and $\partial\Sact/\partial\Phi=0$ there.
@@ -253,7 +253,7 @@ Since $\partial\Sact/\partial\hat\Phi_l=\frac12(\Phi_l^a-\Phi_l)$ at $(\Phi,G(\P
 evaluated with \code{evaluate}. The ordering inside is: forward through (a) at $\hat\Phi^+$, then back through (c), (b) to obtain $G(\Phi(\hat\Phi^+))$, then $\varrho(\hat\Phi^+)$.
 
 \paragraph{Acceptance} (\code{_acceptable}). Let $b$ be the largest $\varrho$ among the last $\texttt{RESID\_WINDOW}=10$ \emph{accepted} sweeps ($b=\infty$ if there are none, \code{max(recent, default=inf)}).
-The candidate is taken iff \eqref{eq:normalisable} holds for the kernels of $\hat\Phi^+$ (no \code{_NotNormalisable} from \code{kernels}) and
+The candidate is taken iff \eqref{eq:normalisable} holds for the kernels of $\hat\Phi^+$ (no \code{NotNormalisable} from \code{kernels}) and
 \begin{equation}
   \varrho(\hat\Phi^+)\ \text{finite and}\ \le\max(b,\texttt{tol}),\qquad\text{or}\qquad \varrho(\hat\Phi^+)=\infty\ \text{and}\ b=\infty .
   \label{eq:accept}
@@ -294,7 +294,7 @@ the $Y=0$ solve failed & warning \code{ReferenceSolveFailedWarning}; the data so
 \bottomrule
 \end{tabular}
 \end{center}
-\code{fct/meanfield.py} converts every \code{LinearIterationError} into \code{UnconvergedSolveError}. \code{_NotNormalisable} never leaves the module.
+\code{fct/meanfield.py} converts every \code{LinearIterationError} into \code{UnconvergedSolveError}. \code{NotNormalisable} never leaves the module.
 
 \subsection{What \texttt{linear\_tol} bounds: the residual, not the error}
 \label{sec:error}
@@ -413,7 +413,7 @@ $V_r,V_n$, $Y_n$ & range/null basis of $\Phi_0$; $V_n^\T Y$ & \code{Basis.V_r}, 
 $\texttt{RANK\_RTOL}$ & rank threshold, $10^{-12}\lambda_{\max}$ & \code{RANK_RTOL}\\
 $B$ & $(I+T_{rr}\Sigma_r)^{-1}$ & \code{BT_rn} $=BT_{rn}$ in \code{lift_tilts}\\
 $\varrho_l$, $\varrho$ & residual per layer; its maximum & \code{Point.resid}; \code{resid.max()}\\
-margin & $\lmin(I+STS)$, smallest over failing layers & \code{Point.margin}; \code{_NotNormalisable.margin}\\
+margin & $\lmin(I+STS)$, smallest over failing layers & \code{Point.margin}; \code{NotNormalisable.margin}\\
 $\eta$, $\eta_0$, $\eta_{\min}$ & damping; start; floor & \code{eta}; \code{IterationSettings.eta}, \code{eta_min} (\code{linear_eta}, \code{linear_eta_min})\\
 \texttt{tol} & stopping residual & \code{IterationSettings.tol} (\code{linear_tol})\\
 \texttt{max\_sweeps} & sweep cap & \code{IterationSettings.max_sweeps} (\code{linear_max_sweeps})\\

@@ -2291,7 +2291,9 @@ def linear_problem(
 ) -> lin.LinearProblem:
     """The `fct.linear_meanfield.LinearProblem` that `solve` iterates for these arguments (phi =
     id): the same constants, built by the same code, for solvers of the same action that are not
-    `solve` (`fct.ansatz_meanfield`). Its arguments are `solve`'s."""
+    `solve` (`fct.ansatz_meanfield`). Its arguments are `solve`'s; `require_exact_linear` refuses
+    a cfg that is not solved exactly (linear_single_site "sampled") first."""
+    require_exact_linear(identity, cfg)
     return _linear_problem(
         _make_problem(X, Y, L, lambda_w, lambda_r, identity, g, cfg, readout_gain, gamma=gamma)
     )
