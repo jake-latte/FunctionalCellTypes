@@ -49,11 +49,12 @@ eigenvalues), and at round-off, where the ratios are noise.
 The learned part. `Sweep.learned` is ||Φ_l - Φ_prior,l|| / ||Φ_l||, the part of the kernels the
 data moved, against the saddle point without data Φ_prior: the same iteration at Y = 0
 (`reference_saddle`), which is not the starting point Φ(0), since a rate tilt reaches the inner
-layers through (b) (at Y = 0, Φ̂_{L-1} = s λ_r (I + λ_r Σ_L)⁻¹ ≠ 0). It is far more accurate
-than either solve's kernels: the data solve and the Y = 0 solve converge along the same slow
-direction and stop at about the same distance from their saddle points, so their errors cancel
-in the difference (tested against a per-mode oracle). What is left is round-off: it is resolved
-only above `learned_floor` = LEARNED_FLOOR_EPS · eps; below it the answer is the saddle point
+layers through (b) (at Y = 0, Φ̂_{L-1} = s λ_r (I + λ_r Σ_L)⁻¹ ≠ 0). Its error is
+absolute, not relative: the data solve and the Y = 0 solve converge along the same slow
+direction, so their errors cancel in the difference only if both stop at the same point of their
+convergence (the same sweep, at the same residual); then it is much smaller than the kernels'
+error (tested against a per-mode oracle), otherwise it keeps an error of order linear_tol. Its
+round-off is resolved only above `learned_floor` = LEARNED_FLOOR_EPS · eps; below it the answer is the saddle point
 without data to working precision, which `solve_linear` warns about
 (PriorToWorkingPrecisionWarning). If the Y = 0 solve does not converge, the learned part is
 undefined (NaN, `Sweep.prior_converged` False), `reference_saddle` warns

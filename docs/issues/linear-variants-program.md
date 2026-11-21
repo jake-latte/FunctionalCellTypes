@@ -49,7 +49,7 @@ commutation.
    Phi is diagonal in a fixed basis (Q4), which gives one scalar equation per mode. Report it
    and its distance from the general solve. When XXᵀ and YYᵀ commute the two must agree exactly
    (this is the test). Synthetic-first.
-4. **linear-variants-presets** (infrastructure, simple). Two presets, `linear_variants_finite`
+4. **linear-variants-presets** (infrastructure, simple). DONE (merged 2026-11-21). Two presets, `linear_variants_finite`
    and `linear_variants_extensive`, each with the 3 tasks on an axis (crossed with N where
    relevant). The SGLD settings follow `large_data`: beta, B, the sample schedule, float32 and
    the readout. Pinned hashes, and SLURM job wrappers sized from a timing.
@@ -63,6 +63,11 @@ commutation.
    K = 3), so the view compares pooled spans, not labelled modes, across seeds; and
    `fct.linear_ring.latent_angles` (modes u_2, u_3 of a K = 3 frame) assumes a mean direction as
    mode 1, which centred data lack.
+   View note: the presets use linked axes (`"net.N+train.lr"`, and a five-field task axis), so
+   `setting.axes["net.N"]` does not exist. Read N, the task's teacher, scale, centring and
+   widths from `setting_config(exp, setting)` (or `fct.exp.axis_items(setting.axes)` for
+   per-field values; `axis_values(exp.axes, "net.N")` for the axis's values), never from the
+   axis key.
 6. **The SLURM commands** go to the PI after 4 merges. Training does not wait for item 5.
 
 ## Questions for the PI (proposed answers in brackets)

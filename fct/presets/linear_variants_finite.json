@@ -1,0 +1,118 @@
+{
+  "description": "FINITE regime: P = 256 examples, D_in = D_out = 16 (n_features), K = 3, so the data are the same at every N of a task; N in {128, 256, 512, 1024}, so that agreement with the mean field can be watched as N grows. 3 tasks x 4 N = 12 settings. Full runs: float32, B = 8 networks per setting. THREE TASKS on the first axis (a linked axis: `+` joins the fields it sets together, so the three entries are the tasks and no other combination of these fields is run), all linear_teacher with K = 3 latents, centred exactly (data.center: the training sample mean of Z is subtracted before x and y are formed): (i) orthonormal W_X, W_Y scaled by sqrt(D/K) (orthonormal_scale variance_matched, so the feature variance equals the Gaussian teacher's), isotropic latents uniform on [-1, 1]; (ii) Gaussian W_X, W_Y ~ N(0, 1/K), the same latents; (iii) as (i) with anisotropic latents, half-widths 1, 0.7, 0.4. One hidden layer, phi id, no spatial prior, readout sqrt_D_over_N, weight_lambda 1, no rate penalty, SGLD, beta 15. The data seed (seeds.data) is fixed: the data are shared across network seeds, while network initialisation and the Langevin noise differ. monitor_kind is the default mir: the spectrum monitor refuses centred latents (its frame needs the mean direction). N AXIS AND STEP: the second axis links net.N to its lr, so that the SGLD step h = N lr = 0.0128 is the same at every N (lr = 0.0128 / N, 1.25e-5 at N = 1024); the prior's softest mode then relaxes in 1/r = beta / (h weight_lambda) = 1171.875 epochs at every N. SCHEDULE: burn-in sample_start 17600 (15.02 relaxation times), then 101 posterior samples one relaxation time apart (sample_int 1172), the last at n_epochs 134800: a window of 100 relaxation times, 115 in all. Records every 1000 epochs, checkpoints every 10000.",
+  "N": 1024,
+  "n_epochs": 134800,
+  "lr": 1.25e-05,
+  "log_int": 1000,
+  "save_int": 10000,
+  "monitor_int": 1000,
+  "sample_start": 17600,
+  "sample_int": 1172,
+  "monitor_bins": 2,
+  "monitor_shuffles": 1,
+  "member_noise": true,
+  "linear_teacher": {
+    "n_features": 16,
+    "n_latents": 3,
+    "latent_min": [
+      -1.0,
+      -1.0,
+      -1.0
+    ],
+    "latent_max": [
+      1.0,
+      1.0,
+      1.0
+    ],
+    "teacher": "orthonormal",
+    "orthonormal_scale": "variance_matched",
+    "center": true
+  },
+  "object_action": {
+    "grid_size": 3,
+    "max_objects": 2
+  },
+  "what_where": {
+    "n_motifs": 4
+  },
+  "dtype": "float32",
+  "device": "auto",
+  "task": "linear_teacher",
+  "L": 1,
+  "B": 8,
+  "readout": "sqrt_D_over_N",
+  "phi": "id",
+  "weight_lambda": 1.0,
+  "rate_lambda": 0.0,
+  "optimizer": "sgld",
+  "beta": 15.0,
+  "sgld_step_version": 2,
+  "P": 256,
+  "axes": {
+    "data.teacher+data.orthonormal_scale+data.center+data.latent_min+data.latent_max": [
+      [
+        "orthonormal",
+        "variance_matched",
+        true,
+        [
+          -1.0,
+          -1.0,
+          -1.0
+        ],
+        [
+          1.0,
+          1.0,
+          1.0
+        ]
+      ],
+      [
+        "gaussian",
+        "unit",
+        true,
+        [
+          -1.0,
+          -1.0,
+          -1.0
+        ],
+        [
+          1.0,
+          1.0,
+          1.0
+        ]
+      ],
+      [
+        "orthonormal",
+        "variance_matched",
+        true,
+        [
+          -1.0,
+          -0.7,
+          -0.4
+        ],
+        [
+          1.0,
+          0.7,
+          0.4
+        ]
+      ]
+    ],
+    "net.N+train.lr": [
+      [
+        128,
+        0.0001
+      ],
+      [
+        256,
+        5e-05
+      ],
+      [
+        512,
+        2.5e-05
+      ],
+      [
+        1024,
+        1.25e-05
+      ]
+    ]
+  }
+}

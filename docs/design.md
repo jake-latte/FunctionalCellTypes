@@ -1265,7 +1265,7 @@ class ExpConfig(StrictModel)   # description: str | None = None (what the experi
 # Presets: base experiments stored as data. fct/presets/<name>.json, one complete ExpConfig per file (no inheritance, no comments), is the only
 # definition of a preset; its `description` carries the prose and caveats, so read the file rather than a copy here. The names are tiny, full,
 # modularity (the same as full, two files: both names are in use), lambda_exp (the two lambda axes are 7 log-spaced values, one per decade, np.logspace(-6, 0, 7)),
-# spatial_tiny, spatial_n_scan, spatial_exp, phase_transition, linear_ring, linear_ring_tiny (see "The linear-ring presets" below), large_data_tiny and large_data (the `large_data` block above; large_data_tiny runs in seconds on a CPU). To change a preset edit its file; to add one, add `<name>.json` with name matching
+# spatial_tiny, spatial_n_scan, spatial_exp, phase_transition, linear_ring, linear_ring_tiny (see "The linear-ring presets" below), large_data_tiny and large_data (the `large_data` block above; large_data_tiny runs in seconds on a CPU), and linear_variants_finite, linear_variants_extensive and their `_tiny` twins (see "The linear-variants presets" below). To change a preset edit its file; to add one, add `<name>.json` with name matching
 # [A-Za-z_][A-Za-z0-9_]*. Files are read at call time, so a new file is seen at once with an editable install; a wheel holds the files it was built with.
 def preset(name, directory=None) -> ExpConfig    # the base experiment <directory or fct/presets>/<name>.json, read through importlib.resources (so also from inside a wheel) and validated; PresetError (an ExpError, so a ValueError) naming the full path if the name is unknown (the message lists the presets and the ignored files) or the file is unreadable or invalid
 def preset_names(directory=None) -> list[str]     # sorted, found at call time: regular files `<stem>.json` with stem matching [A-Za-z_][A-Za-z0-9_]*; folders (even `x.json`), dotfiles, a bare `.json`, README and other files are ignored; `*.json` files whose stem breaks the rule are reported by the unknown-preset error
@@ -1346,6 +1346,26 @@ axes line width 1.2), `LINE_WIDTH`, `MARKER_SIZE`, `ANNOTATION_SIZE` (heatmap ce
 Heights stay in each `fig_*` and grow with the number of rows of panels. The legends of `plot_loss_curves` (right of the axis) and
 `plot_prediction_scatter` (below it) assume such a constrained-layout figure and may clip in a caller-supplied `ax`. The notebook
 sets `figure.dpi = 100` (about 1300 px wide; the executed notebook of the 36-setting experiment is ~14 MB and is not committed).
+
+### The linear-variants presets
+
+`linear_variants_finite` and `linear_variants_extensive` put three centred linear-teacher tasks on one axis: (i) an orthonormal teacher scaled by
+sqrt(D/K) (`orthonormal_scale = "variance_matched"`) with isotropic latents on [-1, 1]; (ii) a Gaussian teacher (entries N(0, 1/K)), same latents;
+(iii) as (i) with half-widths 1, 0.7, 0.4. All use `center = true`, `L = 1`, `phi = id`, no spatial prior, readout `sqrt_D_over_N`, float32, B = 8,
+beta 15. The finite regime has P = 256 and D_in = D_out = 16 with N in {128, 256, 512, 1024} (12 settings); the extensive one uses `large_data`
+(nu = alpha = 2) with N in {64, ..., 1024} (15 settings). The tiny twins are the same on a CPU in seconds (tests/test_linear_variants.py).
+
+Two axes, both *linked*: an axis key may name several Config fields joined by `+`, and each of its values is a list with one entry per field, applied
+together (`fct.exp.axis_fields`, `axis_values`). The first, `data.teacher+data.orthonormal_scale+data.center+data.latent_min+data.latent_max`, has
+the three tasks as its values, so no other combination of those fields is run (a product would include Gaussian maps with a variance-matched scale,
+which is refused). The second, `net.N+train.lr`, gives each N its own lr = 0.0128 / N, so the SGLD step h = N lr is the same at every N. A field
+may be on one axis only, an experiment-owned field or `data.task` cannot be linked, and the directory label of a linked axis is its last path parts
+joined by `+`, each entry rendered short (`N1024+lr1.25e-05`; a task reads `ortho+vm+center+latent_min-1_-1_-1+latent_max1_1_1`: strings abbreviated, a true flag as its name, number lists joined by `_`) and only nested or long entries hashed. `exp init --set` of a field any axis varies, linked or not, is refused (the axis would win silently). Readers of a setting's values use `axis_items` or `setting_config`, not `setting.axes["net.N"]`. exp.json hashes the built values of the linked axis as the list of its fields' values.
+
+The schedule is in prior relaxation times, 1/r = beta / (h weight_lambda) = 1171.875 epochs at every N: burn-in 17600 epochs (15.02), then 101 samples one
+relaxation time apart (`sample_int` 1172) to `n_epochs` 134800, a window of 100 relaxation times. `monitor_kind` is `mir`, since the spectrum monitor refuses
+centred latents. The seed of the data is the experiment's fixed `seeds.data`, so the data are shared across seeds, while network initialisation and the Langevin noise differ. The arrays are
+`jobs/linear_variants_finite.sh` and `jobs/linear_variants_extensive.sh`.
 
 ### The linear-ring presets
 

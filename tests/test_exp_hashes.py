@@ -32,7 +32,7 @@ from pathlib import Path
 
 import pytest
 
-from fct.config import Config, load_config
+from fct.config import Config, DataConfig, load_config
 from fct.exp import (
     ExpConfig,
     exp_hash,
@@ -125,9 +125,13 @@ def _with_teacher(cfg: Config, teacher: str) -> Config:
 
 def _data_hash_without_teacher(cfg: Config) -> str:
     """The data hash as computed before `teacher` existed: the canonical dump lacking the key
-    (and the later fields `orthonormal_scale` and `center`, which are at their defaults)."""
+    and the later fields `orthonormal_scale` and `center`, each dropped while it is at its
+    default (a centred Gaussian task still hashes its `center`)."""
     hashed = cfg.model_dump(include={"data", "dtype"})
-    del hashed["data"]["teacher"], hashed["data"]["orthonormal_scale"], hashed["data"]["center"]
+    del hashed["data"]["teacher"]
+    for field in ("orthonormal_scale", "center"):
+        if hashed["data"][field] == DataConfig.model_fields[field].default:
+            del hashed["data"][field]
     return hashlib.sha256(json.dumps(hashed, sort_keys=True).encode()).hexdigest()[:12]
 
 

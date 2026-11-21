@@ -1232,5 +1232,162 @@
    "linear_teacher/s0000_N8",
    "linear_teacher/s0001_N16"
   ]
+ },
+ "linear_variants_finite": {
+  "exp_hash": "fa2abaa8349d",
+  "n_settings": 12,
+  "train": [
+   "9e1cd4e8b9d4",
+   "5deede0cb57a",
+   "d52ed386dfa4",
+   "0817e6d86eda",
+   "0d825cb4373e",
+   "e3368bdac601",
+   "577131e411c4",
+   "a1305a9a6b5c",
+   "8e7f74039482",
+   "b42040685cde",
+   "331e272940c0",
+   "d4f7d1c87c8a"
+  ],
+  "solve": [
+   "db3aa5aa978c",
+   "94775ca3fc49",
+   "90112803466e",
+   "82d186f71a44",
+   "466658deab60",
+   "b2aba04a337e",
+   "d8de8841b21f",
+   "141397394ad5",
+   "4eceea626610",
+   "af1c131ba1f4",
+   "d7137cbeccaf",
+   "c97edbf00fe0"
+  ],
+  "relpaths": [
+   "linear_teacher/s0000_ortho+vm+center+latent_min-1_-1_-1+latent_max1_1_1_N128+lr0.0001",
+   "linear_teacher/s0001_ortho+vm+center+latent_min-1_-1_-1+latent_max1_1_1_N256+lr5e-05",
+   "linear_teacher/s0002_ortho+vm+center+latent_min-1_-1_-1+latent_max1_1_1_N512+lr2.5e-05",
+   "linear_teacher/s0003_ortho+vm+center+latent_min-1_-1_-1+latent_max1_1_1_N1024+lr1.25e-05",
+   "linear_teacher/s0004_gauss+unit+center+latent_min-1_-1_-1+latent_max1_1_1_N128+lr0.0001",
+   "linear_teacher/s0005_gauss+unit+center+latent_min-1_-1_-1+latent_max1_1_1_N256+lr5e-05",
+   "linear_teacher/s0006_gauss+unit+center+latent_min-1_-1_-1+latent_max1_1_1_N512+lr2.5e-05",
+   "linear_teacher/s0007_gauss+unit+center+latent_min-1_-1_-1+latent_max1_1_1_N1024+lr1.25e-05",
+   "linear_teacher/s0008_ortho+vm+center+latent_min-1_-0.7_-0.4+latent_max1_0.7_0.4_N128+lr0.0001",
+   "linear_teacher/s0009_ortho+vm+center+latent_min-1_-0.7_-0.4+latent_max1_0.7_0.4_N256+lr5e-05",
+   "linear_teacher/s0010_ortho+vm+center+latent_min-1_-0.7_-0.4+latent_max1_0.7_0.4_N512+lr2.5e-05",
+   "linear_teacher/s0011_ortho+vm+center+latent_min-1_-0.7_-0.4+latent_max1_0.7_0.4_N1024+lr1.25e-05"
+  ]
+ },
+ "linear_variants_finite_tiny": {
+  "exp_hash": "5447215de4fe",
+  "n_settings": 6,
+  "train": [
+   "3c9b040f8473",
+   "b77177b0c638",
+   "9b5ff41897d5",
+   "2074a1f12af5",
+   "82f087073368",
+   "0ac99bef5b22"
+  ],
+  "solve": [
+   "651f8fb4139b",
+   "ec9387879a5a",
+   "43dd5ad01544",
+   "da08002ecf40",
+   "cb1cb556c4fa",
+   "8879fe6bffb9"
+  ],
+  "relpaths": [
+   "linear_teacher/s0000_ortho+vm+center+latent_min-1_-1_-1+latent_max1_1_1_N8+lr0.00625",
+   "linear_teacher/s0001_ortho+vm+center+latent_min-1_-1_-1+latent_max1_1_1_N16+lr0.003125",
+   "linear_teacher/s0002_gauss+unit+center+latent_min-1_-1_-1+latent_max1_1_1_N8+lr0.00625",
+   "linear_teacher/s0003_gauss+unit+center+latent_min-1_-1_-1+latent_max1_1_1_N16+lr0.003125",
+   "linear_teacher/s0004_ortho+vm+center+latent_min-1_-0.7_-0.4+latent_max1_0.7_0.4_N8+lr0.00625",
+   "linear_teacher/s0005_ortho+vm+center+latent_min-1_-0.7_-0.4+latent_max1_0.7_0.4_N16+lr0.003125"
+  ]
+ },
+ "linear_variants_extensive": {
+  "exp_hash": "c278b7eb604e",
+  "n_settings": 15,
+  "train": [
+   "fe36f94cbb0e",
+   "d68654bbcc2c",
+   "fecf2db6233c",
+   "cc570c7a4385",
+   "dd6060ef703f",
+   "26446de7d0d5",
+   "b45adc9e70e3",
+   "b2769d7755e9",
+   "3fde66365cb7",
+   "4603a1621806",
+   "4643d9eea7ff",
+   "cb810470ac63",
+   "81ce9c570fe0",
+   "a77d525dfc59",
+   "8bc1d3c3b9b2"
+  ],
+  "solve": [
+   "a47be580dbc8",
+   "49518fa4f55e",
+   "a3614718b5f7",
+   "2e2bb198865e",
+   "406bbcc4f90e",
+   "cc7f5b028eb1",
+   "33e86c635c7a",
+   "d5a856796034",
+   "02e69fc9831d",
+   "2740fb1585c9",
+   "cd28f1ac4fd7",
+   "fad02caa88ba",
+   "42510a059f52",
+   "ec2691cbfe7f",
+   "ec4439cfdc50"
+  ],
+  "relpaths": [
+   "linear_teacher/s0000_ortho+vm+center+latent_min-1_-1_-1+latent_max1_1_1_N64+lr0.0002",
+   "linear_teacher/s0001_ortho+vm+center+latent_min-1_-1_-1+latent_max1_1_1_N128+lr0.0001",
+   "linear_teacher/s0002_ortho+vm+center+latent_min-1_-1_-1+latent_max1_1_1_N256+lr5e-05",
+   "linear_teacher/s0003_ortho+vm+center+latent_min-1_-1_-1+latent_max1_1_1_N512+lr2.5e-05",
+   "linear_teacher/s0004_ortho+vm+center+latent_min-1_-1_-1+latent_max1_1_1_N1024+lr1.25e-05",
+   "linear_teacher/s0005_gauss+unit+center+latent_min-1_-1_-1+latent_max1_1_1_N64+lr0.0002",
+   "linear_teacher/s0006_gauss+unit+center+latent_min-1_-1_-1+latent_max1_1_1_N128+lr0.0001",
+   "linear_teacher/s0007_gauss+unit+center+latent_min-1_-1_-1+latent_max1_1_1_N256+lr5e-05",
+   "linear_teacher/s0008_gauss+unit+center+latent_min-1_-1_-1+latent_max1_1_1_N512+lr2.5e-05",
+   "linear_teacher/s0009_gauss+unit+center+latent_min-1_-1_-1+latent_max1_1_1_N1024+lr1.25e-05",
+   "linear_teacher/s0010_ortho+vm+center+latent_min-1_-0.7_-0.4+latent_max1_0.7_0.4_N64+lr0.0002",
+   "linear_teacher/s0011_ortho+vm+center+latent_min-1_-0.7_-0.4+latent_max1_0.7_0.4_N128+lr0.0001",
+   "linear_teacher/s0012_ortho+vm+center+latent_min-1_-0.7_-0.4+latent_max1_0.7_0.4_N256+lr5e-05",
+   "linear_teacher/s0013_ortho+vm+center+latent_min-1_-0.7_-0.4+latent_max1_0.7_0.4_N512+lr2.5e-05",
+   "linear_teacher/s0014_ortho+vm+center+latent_min-1_-0.7_-0.4+latent_max1_0.7_0.4_N1024+lr1.25e-05"
+  ]
+ },
+ "linear_variants_extensive_tiny": {
+  "exp_hash": "5447215de4fe",
+  "n_settings": 6,
+  "train": [
+   "ec46e226dd98",
+   "1b32b5d4be1d",
+   "d4241d9b28e8",
+   "0cb84c262cca",
+   "647139052d4d",
+   "1a5d74f1d9c9"
+  ],
+  "solve": [
+   "b29476773850",
+   "aaeb68300638",
+   "d085acaf5e59",
+   "d650a43eb194",
+   "e1904cba9300",
+   "df4d6ac6d137"
+  ],
+  "relpaths": [
+   "linear_teacher/s0000_ortho+vm+center+latent_min-1_-1_-1+latent_max1_1_1_N8+lr0.00625",
+   "linear_teacher/s0001_ortho+vm+center+latent_min-1_-1_-1+latent_max1_1_1_N16+lr0.003125",
+   "linear_teacher/s0002_gauss+unit+center+latent_min-1_-1_-1+latent_max1_1_1_N8+lr0.00625",
+   "linear_teacher/s0003_gauss+unit+center+latent_min-1_-1_-1+latent_max1_1_1_N16+lr0.003125",
+   "linear_teacher/s0004_ortho+vm+center+latent_min-1_-0.7_-0.4+latent_max1_0.7_0.4_N8+lr0.00625",
+   "linear_teacher/s0005_ortho+vm+center+latent_min-1_-0.7_-0.4+latent_max1_0.7_0.4_N16+lr0.003125"
+  ]
  }
 }
