@@ -212,7 +212,7 @@ def first_layer_kernel(mp: ModeProblem, t1: torch.Tensor) -> torch.Tensor:
     T_rr = mp.W.mT @ (t1[:, None] * mp.W)
     try:
         K_r = lin.site_kernel(mp.Sigma_r, T_rr, 0)
-    except ArithmeticError as err:  # fct.linear_meanfield's own NotNormalisable
+    except lin._NotNormalisable as err:  # the same condition, re-raised as this module's
         raise NotNormalisable(0, err.margin) from None
     return torch.einsum("kr,rs,ks->k", mp.W, K_r, mp.W)
 

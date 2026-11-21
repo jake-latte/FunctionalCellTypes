@@ -266,11 +266,13 @@ def test_a_basis_that_is_not_orthonormal_is_refused():
         am.ansatz_basis(prob, "zz")
 
 
-def test_a_prior_that_is_not_normalisable_raises():
+@pytest.mark.parametrize("name", am.BASES)
+def test_a_prior_that_is_not_normalisable_raises(name):
+    """In the yy basis layer 1 is coupled, and its normalisability is decided on Φ0's range."""
     X, Y = gaussian_teacher(12, 4, 3, 3, seed=11)
     prob = problem(X, Y, 1, "N", 0.0, lambda_r=-50.0)
-    with pytest.raises(lin.LinearIterationError, match="not normalisable"):
-        am.solve_ansatz(prob, am.ansatz_basis(prob, "xx"), TIGHT)
+    with pytest.raises(lin.LinearIterationError, match="not normalisable in layer 0"):
+        am.solve_ansatz(prob, am.ansatz_basis(prob, name), TIGHT)
 
 
 def test_the_sweep_cap_raises():
