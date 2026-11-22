@@ -208,3 +208,46 @@ before and after the builds. Every reduction was a cache hit; nothing was writte
   `tests/test_linear_variants_summary.py`, 6 passed, including the slow notebook e2e test.
   Later commits change only notebooks, CSVs and docs.
 - ruff check and ruff format --check are clean on every changed Python file.
+
+### Review round 2 (worker, 2026-11-23) — complete
+The confirmation review of 8add76c. Same worktree and branch. No notebook was re-executed, and
+the CSVs are unchanged. Commits:
+- c5e3932 (tests first):
+  - The within-task Stouffer sum is removed. It assumed the settings at different N were
+    independent, but every setting has `seeds.net = 0`, `seeds.train = 0`, and in the finite
+    regime the same data at every N.
+  - `--chainwise ROOT CSV` (`chainwise_offset_test`, `chainwise_tests`) averages each chain's
+    relative tr Φ / P offset over N and t-tests the 8 chains.
+  - `--correlations` now prints the correlations between tasks and between widths
+    (`correlations_across_tasks`, `correlations_across_n`, from `chain_traces`), to 2 decimals.
+  - `--report` adds the Φ z > 2 count and its null multiplicity, and the trace SE and one-sided
+    t₇ p at extensive N = 64 and 128.
+  - `_span` raises on a NaN.
+  - Tests (`tests/test_linear_variants_summary.py`, 10): a known t = 1 (p 0.3506); the
+    across-N and across-task pairs; `report_numbers` on synthetic rows (a range key, a count
+    key, and no Stouffer key); `_span` on a NaN.
+- 4efdf7c: the negative-d² clamp of `test_a_relative_distance_is_tested_and_bounded_on_the_squared_scale`
+  now always runs. Noise centred over the chains gives d² < 0 by construction. Also a line wrap
+  in `fct/linear_variants_plots.py`.
+- 7be9bf7: the report. The changes:
+  - H1: the finite trace is 12 of 12 negative but strongly correlated across N (0.28 to 0.96)
+    and across tasks (0.73 to 0.99). The chain-wise t₇ is −0.93, −1.24 and −0.55, with
+    two-sided p 0.384, 0.255 and 0.599: no evidence of a bias. The reviewer's numbers are
+    reproduced.
+  - M1: the multiplicity at N = 64. A Φ z > 2 somewhere has null probability 6% to 17%; the
+    trace z have one-sided t₇ p 0.020 and 0.015.
+  - M2: the trace offset does not shrink from N = 64 to 128 ((i) +0.24% to +0.34%, (ii) +0.40%
+    to +0.34%). The trace z falls because the SE grows ((i) 0.0003 to 0.0008).
+  - New: the extensive chain-wise test gives +0.131% (t₇ +2.11, p 0.072) for (i), +0.195%
+    (t₇ +3.33, p 0.013) for (ii) and +0.050% (p 0.558) for (iii). It is reported as at the
+    edge of significance with six such tests, not a detection.
+  - LOW: correlations to 2 decimals with an SE of about 0.3; "at most about 1%"; extensive (i)
+    N = 64 and 128 added to the gaps-above-RTOL list; "both gaps"; 0.964 to 0.968.
+- This record.
+
+**Tests.** `tests/test_linear_variants_view.py`, `_plots.py`, `_summary.py`,
+`test_build_linear_variants.py` and `test_build_main.py`, slow tests included
+(`OMP_NUM_THREADS=4`): 65 passed; after the 3-decimal p format of `--chainwise`, the summary
+tests again: 10 passed. ruff check and format --check are clean on every changed Python file. No line
+of the changed files is over 100 characters. The full suite was not rerun: the only `fct/`
+change is a line wrap.
