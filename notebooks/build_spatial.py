@@ -36,7 +36,7 @@ from nbclient import NotebookClient
 from nbformat import NotebookNode
 from nbformat.v4 import new_code_cell, new_markdown_cell, new_notebook
 
-from notebooks.build_modularity import EXECUTE_TIMEOUT_S, write_notebook
+from notebooks.build_modularity import EXECUTE_TIMEOUT_S, format_code_cells, write_notebook
 
 SOURCE_OUT = Path(__file__).with_name("spatial.ipynb")
 EXECUTED_OUT = Path(__file__).parents[1] / "tmp" / "spatial.ipynb"
@@ -1051,7 +1051,7 @@ def build_notebook() -> NotebookNode:
     for i, cell in enumerate(cells, start=1):
         cell.id = f"cell-{i:03d}"
     nb.cells = cells
-    return nb
+    return format_code_cells(nb)
 
 
 def _assignment(name: str) -> re.Pattern[str]:

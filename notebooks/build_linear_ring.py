@@ -31,6 +31,7 @@ from nbformat.v4 import new_code_cell, new_markdown_cell, new_notebook
 from fct import linear_ring as lr
 from fct import spectrum
 from notebooks import build_spatial as sp
+from notebooks.build_modularity import format_code_cells
 from notebooks.build_spatial_exp import when_trained
 
 SOURCE_OUT = Path(__file__).with_name("linear_ring.ipynb")
@@ -346,7 +347,7 @@ def build_notebook() -> NotebookNode:
     for i, cell in enumerate(cells, start=1):
         cell.id = f"cell-{i:03d}"
     nb.cells = cells
-    return nb
+    return format_code_cells(nb)
 
 
 def main(argv: list[str] | None = None) -> int:

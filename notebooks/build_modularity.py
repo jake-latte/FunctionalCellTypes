@@ -14,6 +14,8 @@ goes to the git-ignored tmp/ unless --out says otherwise.
 import argparse
 import copy
 import os
+import subprocess
+import sys
 from pathlib import Path
 
 import nbformat
@@ -60,6 +62,34 @@ RESULTS = load_results(ROOT or exp_root_from_env())
 show([overview_text(RESULTS)])"""
 
 
+PYPROJECT = Path(__file__).parents[1] / "pyproject.toml"
+
+
+def format_source(source: str) -> str:
+    """`source` as `ruff format` lays it out under the project's settings, so a notebook built
+    from it passes `ruff format --check`. A cell holds no trailing newline (ruff's notebook
+    formatting removes it). Raises if ruff cannot parse the source."""
+    done = subprocess.run(
+        [sys.executable, "-m", "ruff", "format", "--config", str(PYPROJECT)]
+        + ["--stdin-filename", "cell.py", "-"],
+        input=source,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    if done.returncode != 0:
+        raise RuntimeError(f"ruff format failed on a notebook cell: {done.stderr.strip()}")
+    return done.stdout.removesuffix("\n")
+
+
+def format_code_cells(nb: NotebookNode) -> NotebookNode:
+    """`nb` with every code cell's source ruff-formatted (in place; returned for chaining)."""
+    for cell in nb.cells:
+        if cell.cell_type == "code":
+            cell.source = format_source(cell.source)
+    return nb
+
+
 class _Ids:
     """Deterministic cell ids, so rebuilding the notebook does not churn the diff."""
 
@@ -102,7 +132,7 @@ def build_notebook() -> NotebookNode:
             axes = dict(zip(MODULARITY_AXES, (L, phi, rate), strict=True))
             select = f'find_result(RESULTS, "{task}", {axes!r})'
             nb.cells.append(new_code_cell(f"show(setting_items({select}))", id=ids.next()))
-    return nb
+    return format_code_cells(nb)
 
 
 def with_root(nb: NotebookNode, root: Path) -> NotebookNode:

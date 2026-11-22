@@ -36,8 +36,3 @@ markers = ["slow: trains through the CLI for about a minute (deselect with -m 'n
 
 [tool.ruff]
 line-length = 100
-
-[tool.ruff.format]
-# Notebooks are built by notebooks/build_*.py and committed byte for byte (tests compare the
-# builder's output with the file), so the builder owns their layout, not the formatter.
-exclude = ["*.ipynb"]

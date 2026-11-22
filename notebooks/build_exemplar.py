@@ -23,6 +23,7 @@ from pathlib import Path
 from nbformat import NotebookNode
 from nbformat.v4 import new_code_cell, new_markdown_cell, new_notebook
 
+from notebooks.build_modularity import format_code_cells
 from notebooks.build_spatial import build_main
 
 SOURCE_OUT = Path(__file__).with_name("exemplar.ipynb")
@@ -248,7 +249,7 @@ def build_notebook() -> NotebookNode:
     for i, cell in enumerate(cells, start=1):
         cell.id = f"cell-{i:03d}"
     nb.cells = cells
-    return nb
+    return format_code_cells(nb)
 
 
 def main(argv: list[str] | None = None) -> int:
