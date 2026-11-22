@@ -36,7 +36,8 @@ from nbclient import NotebookClient
 from nbformat import NotebookNode
 from nbformat.v4 import new_code_cell, new_markdown_cell, new_notebook
 
-from notebooks.build_modularity import EXECUTE_TIMEOUT_S, format_code_cells, write_notebook
+from notebooks.build_modularity import EXECUTE_TIMEOUT_S, write_notebook
+from notebooks.formatting import format_code_cells
 
 SOURCE_OUT = Path(__file__).with_name("spatial.ipynb")
 EXECUTED_OUT = Path(__file__).parents[1] / "tmp" / "spatial.ipynb"

@@ -24,7 +24,8 @@ from nbformat.v4 import new_code_cell, new_markdown_cell, new_notebook
 
 from fct.explanations import MIR_EXPLANATION
 from fct.report import ROOT_ENV
-from notebooks.build_modularity import execute_notebook, format_code_cells, write_notebook
+from notebooks.build_modularity import execute_notebook, write_notebook
+from notebooks.formatting import format_code_cells
 
 SOURCE_OUT = Path(__file__).with_name("phase_transition.ipynb")
 EXECUTED_OUT = Path(__file__).parents[1] / "tmp" / "phase_transition.ipynb"

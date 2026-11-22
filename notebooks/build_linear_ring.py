@@ -31,8 +31,8 @@ from nbformat.v4 import new_code_cell, new_markdown_cell, new_notebook
 from fct import linear_ring as lr
 from fct import spectrum
 from notebooks import build_spatial as sp
-from notebooks.build_modularity import format_code_cells
 from notebooks.build_spatial_exp import when_trained
+from notebooks.formatting import format_code_cells
 
 SOURCE_OUT = Path(__file__).with_name("linear_ring.ipynb")
 EXECUTED_OUT = Path(__file__).parents[1] / "tmp" / "linear_ring.ipynb"

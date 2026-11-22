@@ -14,8 +14,6 @@ goes to the git-ignored tmp/ unless --out says otherwise.
 import argparse
 import copy
 import os
-import subprocess
-import sys
 from pathlib import Path
 
 import nbformat
@@ -26,6 +24,7 @@ from nbformat.v4 import new_code_cell, new_markdown_cell, new_notebook
 from fct.exp import EXP_TASKS, MODULARITY_AXES, expand, preset
 from fct.explanations import MIR_EXPLANATION
 from fct.report import ROOT_ENV
+from notebooks.formatting import format_code_cells
 
 SOURCE_OUT = Path(__file__).with_name("modularity.ipynb")
 EXECUTED_OUT = Path(__file__).parents[1] / "tmp" / "modularity.ipynb"
@@ -60,34 +59,6 @@ from fct.report import (
 mpl.rcParams["figure.dpi"] = 100  # about 1300 px for a 13 in figure
 RESULTS = load_results(ROOT or exp_root_from_env())
 show([overview_text(RESULTS)])"""
-
-
-PYPROJECT = Path(__file__).parents[1] / "pyproject.toml"
-
-
-def format_source(source: str) -> str:
-    """`source` as `ruff format` lays it out under the project's settings, so a notebook built
-    from it passes `ruff format --check`. A cell holds no trailing newline (ruff's notebook
-    formatting removes it). Raises if ruff cannot parse the source."""
-    done = subprocess.run(
-        [sys.executable, "-m", "ruff", "format", "--config", str(PYPROJECT)]
-        + ["--stdin-filename", "cell.py", "-"],
-        input=source,
-        capture_output=True,
-        text=True,
-        check=False,
-    )
-    if done.returncode != 0:
-        raise RuntimeError(f"ruff format failed on a notebook cell: {done.stderr.strip()}")
-    return done.stdout.removesuffix("\n")
-
-
-def format_code_cells(nb: NotebookNode) -> NotebookNode:
-    """`nb` with every code cell's source ruff-formatted (in place; returned for chaining)."""
-    for cell in nb.cells:
-        if cell.cell_type == "code":
-            cell.source = format_source(cell.source)
-    return nb
 
 
 class _Ids:

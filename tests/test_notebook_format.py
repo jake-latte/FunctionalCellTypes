@@ -5,7 +5,7 @@ import importlib
 
 import pytest
 
-from notebooks.build_modularity import format_source
+from notebooks.formatting import format_source
 
 BUILDERS = [
     "notebooks.build_exemplar",
