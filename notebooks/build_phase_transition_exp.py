@@ -121,6 +121,7 @@ from IPython.display import Markdown, display
 
 from fct import draw
 from fct.analyse import pick_examples, r_squared
+from fct.config import lr_text
 from fct.exp_view import tuning_view
 from fct.phase_view import (
     average_views,
@@ -132,7 +133,6 @@ from fct.phase_view import (
     random_test_set,
     unit_order,
 )
-from fct.config import lr_text
 from fct.report import exp_root_from_env
 from fct.spatial import latent_kernel
 from fct.spatial_exp import settings_table
