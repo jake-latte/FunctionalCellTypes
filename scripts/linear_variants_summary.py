@@ -15,6 +15,7 @@ from the cached sample reductions of a ROOT (read only).
 
 import argparse
 import csv
+import itertools
 import math
 from collections.abc import Callable, Sequence
 from pathlib import Path
@@ -74,6 +75,16 @@ def _select(rows: Sequence[Row], **match) -> list[Row]:
 def stouffer(z: Sequence[float]) -> float:
     """sum z / sqrt(n): the combined z of n independent z-scores."""
     return float(np.sum(z) / math.sqrt(len(z)))
+
+
+def ratios_per_doubling(rows: Sequence[Row], key: str) -> list[float]:
+    """row[key] at each N over its value at 2N, in order of N. ValueError unless consecutive
+    widths double, since the ratio is quoted per doubling."""
+    ordered = sorted(rows, key=lambda r: r["N"])
+    pairs = list(itertools.pairwise(ordered))
+    if any(b["N"] != 2 * a["N"] for a, b in pairs):
+        raise ValueError(f"the widths {[r['N'] for r in ordered]} do not double")
+    return [a[key] / b[key] for a, b in pairs]
 
 
 def report_numbers(finite: Sequence[Row], extensive: Sequence[Row]) -> dict[str, str]:
@@ -144,6 +155,10 @@ def report_numbers(finite: Sequence[Row], extensive: Sequence[Row]) -> dict[str,
         put(f"samples vs ansatz xx (ii) {name}", gauss,
             lambda r: r["samples_vs_ansatz_xx"], ".2%")  # fmt: skip
         put(f"samples vs general z (ii) {name}", gauss, lambda r: r["phi_z"], ".2f")
+    ratios = ratios_per_doubling(_select(extensive, task="(ii)"), "commutator")
+    out["commutator (ii) extensive, falls per doubling of N by"] = ", ".join(
+        f"{x:.1f}" for x in ratios
+    )
     for r in _select(extensive, task="(ii)"):
         out[f"(ii) extensive N={r['N']}"] = (
             f"commutator {r['commutator']:.2g}, ansatz xx {r['ansatz_xx']:.2%}, samples vs "
