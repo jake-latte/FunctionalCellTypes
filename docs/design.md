@@ -248,10 +248,11 @@ class TrainConfig(BaseModel):
     # samples_on (property): sample_int > 0. sample_start > 0 with sample_int = 0 is refused (it would be ignored)
 class MeanFieldConfig(BaseModel):      # the problem: the equations being solved
     n_points: int | None = None         # solve on the first n_points training points (X=x[:n_points]); None: all of them
-                                        # for the exact linear solve, SAMPLED_DEFAULT_POINTS = 100 (its earlier default) for
-                                        # the sampled one (MeanFieldConfig.points(P, phi); ValueError above P).
-                                        # Unset and an explicit value equal to P hash differently: the hash
-                                        # holds the field as given, not the points it resolves to
+                                        # for the exact linear solve only; the sampled solve takes SAMPLED_DEFAULT_POINTS = 100
+                                        # (MeanFieldConfig.points(P, phi); ValueError above P).
+                                        # Hash: the exact solve hashes the field as given (unset and an explicit value equal to P
+                                        # differ); a sampled solve hashes an unset field as SAMPLED_DEFAULT_POINTS (unclamped, so
+                                        # hashing never raises), equal to the explicit value, and moves with the constant
     beta: float | None = None   # None: train.beta for SGLD, 1 for Adam (meanfield.resolve_beta)
     prior_scale: float | None = None; alpha: float | None = None   # None: follow the network (meanfield.network_constants)
     learning_prefactor: float | None = None; rate_tilt: float | None = None

@@ -552,8 +552,11 @@ class MeanFieldConfig(StrictModel):
 
     # Solve on the first n_points training points. None (the default): the exact linear solve
     # takes all of them, so the ridge alpha is the network's (it grows with the number of points
-    # solved on); the sampled solve takes SAMPLED_DEFAULT_POINTS (`points`). Unset and an
-    # explicit value equal to it hash differently (the hash holds the field as given).
+    # solved on); the sampled solve takes SAMPLED_DEFAULT_POINTS (`points`). The hash holds the
+    # field as given for an exact linear solve (unset: all P, and P is hashed), and the points
+    # the sampled solve takes for a sampled one (unset hashes as SAMPLED_DEFAULT_POINTS, not
+    # clamped to P, so a config can be hashed before it is checked against P): changing the
+    # default moves the hashes of the sampled solves that rely on it.
     n_points: PosInt | None = None
     beta: PosFloat | None = None  # None: train.beta for SGLD, 1 for Adam
     prior_scale: PosFloat | None = None
@@ -625,6 +628,9 @@ class MeanFieldConfig(StrictModel):
         layout), plus each of STEP_CONTROL_FIELDS that differs from STEP_CONTROL_LEGACY and each
         of HEALTH_BOUND_FIELDS that differs from HEALTH_BOUND_DEFAULTS, plus IMPORTANCE_FIELDS
         when the sampler is "importance", plus RETIRED_SOLVER_FIELDS at their last values.
+        In the sampled case an unset n_points enters as SAMPLED_DEFAULT_POINTS, the number the
+        solve takes (`points`), so it equals the same value set explicitly and moves with the
+        default; it is not clamped to P, so hashing never raises.
         Either way `linear_single_site` enters only at "sampled"."""
         solver = self.solver.model_dump()
         payload = self.model_dump(exclude={"solver", "linear_single_site"})
@@ -632,6 +638,8 @@ class MeanFieldConfig(StrictModel):
             payload["linear_single_site"] = self.linear_single_site
         if self.is_exact_linear(phi):
             return payload | {k: solver[k] for k in EXACT_LINEAR_FIELDS}
+        if self.n_points is None:
+            payload["n_points"] = SAMPLED_DEFAULT_POINTS
         payload.update({k: solver[k] for k in LEGACY_SOLVER_FIELDS} | RETIRED_SOLVER_FIELDS)
         payload.update(
             {k: solver[k] for k in STEP_CONTROL_FIELDS if solver[k] != STEP_CONTROL_LEGACY[k]}

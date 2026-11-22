@@ -38,7 +38,7 @@ from pathlib import Path
 
 import pytest
 
-from fct.config import Config, DataConfig, load_config
+from fct.config import SAMPLED_DEFAULT_POINTS, Config, DataConfig, load_config
 from fct.exp import (
     ExpConfig,
     exp_hash,
@@ -52,6 +52,7 @@ from fct.exp import (
     with_axes,
 )
 from fct.meanfield import meanfield_hash
+from fct.train import train_hash
 from tests.pinned_runs import LEGACY_CONFIG_FILE
 
 PINS_FILE = Path(__file__).parent / "fixtures" / "preset_hashes.json"
@@ -75,7 +76,7 @@ def test_a_preset_keeps_its_hashes(name, pins):
     assert exp_hash(exp) == pinned["exp_hash"]
     assert len(settings) == pinned["n_settings"]
     assert [str(s.relpath) for s in settings] == pinned["relpaths"]
-    assert [c.section_hash("data", "net", "train") for c in configs] == pinned["train"]
+    assert [train_hash(c) for c in configs] == pinned["train"]
     assert [meanfield_hash(c) for c in configs] == pinned["solve"]
 
 
@@ -86,17 +87,57 @@ def test_the_solve_subset_moves_the_solve_hash_and_no_train_hash():
     cfg = setting_config(exp, expand(exp)[0])
     subset = cfg.model_copy(update={"meanfield": cfg.meanfield.model_copy(update={"n_points": 16})})
     assert cfg.meanfield.n_points is None
-    assert subset.section_hash("data", "net", "train") == cfg.section_hash("data", "net", "train")
+    assert train_hash(subset) == train_hash(cfg)
     assert meanfield_hash(subset) != meanfield_hash(cfg)
+
+
+def _solve_config(preset_name: str, **net: str) -> Config:
+    exp = preset(preset_name)
+    cfg = setting_config(exp, expand(exp)[0])
+    return cfg.model_copy(update={"net": cfg.net.model_copy(update=net)})
+
+
+def test_a_sampled_solve_hashes_the_points_it_resolves_to(monkeypatch):
+    """Unset n_points hashes as SAMPLED_DEFAULT_POINTS for a sampled solve, so changing the
+    default moves its hash (a solve on other points is another solve), and an explicit value
+    equal to the default is the same solve; an exact linear solve (unset: all P, and P is
+    hashed) is unaffected."""
+    sampled = _solve_config("lambda_exp")
+    exact = _solve_config("phase_transition", phi="id")
+    assert sampled.net.phi != "id" and exact.meanfield.is_exact_linear(exact.net.phi)
+    sampled_hash, exact_hash = meanfield_hash(sampled), meanfield_hash(exact)
+    explicit = sampled.model_copy(
+        update={
+            "meanfield": sampled.meanfield.model_copy(update={"n_points": SAMPLED_DEFAULT_POINTS})
+        }
+    )
+    assert meanfield_hash(explicit) == sampled_hash
+
+    monkeypatch.setattr("fct.config.SAMPLED_DEFAULT_POINTS", SAMPLED_DEFAULT_POINTS + 1)
+    assert meanfield_hash(sampled) != sampled_hash
+    assert meanfield_hash(exact) == exact_hash
+
+
+def test_hashing_a_sampled_config_does_not_resolve_the_points_against_P():
+    """The default 100 exceeds the tiny preset's P = 32, which `points` refuses; a config that
+    is only hashed or listed must not raise."""
+    cfg = _solve_config("tiny")
+    assert cfg.data.P < SAMPLED_DEFAULT_POINTS
+    with pytest.raises(ValueError, match="exceed the dataset size"):
+        cfg.meanfield.points(cfg.data.P, cfg.net.phi)
+    assert len(meanfield_hash(cfg)) == 12
 
 
 @pytest.mark.parametrize("name", preset_names())
 def test_a_preset_pins_the_solve_subset_only_with_its_reason(name):
     """The solve takes every point by default; a preset that restricts it to n_points says why
-    in its description."""
+    in its description, naming the value it pins."""
     exp = preset(name)
-    if exp.meanfield.n_points is not None:
-        assert "n_points" in (exp.description or ""), f"{name} pins n_points without a reason"
+    n = exp.meanfield.n_points
+    if n is not None:
+        assert f"n_points is {n}" in (exp.description or ""), (
+            f"{name} pins n_points without a reason"
+        )
 
 
 def test_the_hash_is_the_same_for_the_same_axes_however_the_experiment_is_built():
