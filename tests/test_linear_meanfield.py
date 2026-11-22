@@ -419,7 +419,7 @@ def test_the_cached_linear_result_records_its_net_and_its_single_site(cached_lin
 
 # The hash of a default config on a linear network, pinned: a change here makes every cached
 # exact solve stale, which must be deliberate.
-PINNED_DEFAULT_ID_HASH = "e14dcc2627e5"  # MEANFIELD_ACTION_VERSION 2
+PINNED_DEFAULT_ID_HASH = "51824c645aef"  # MEANFIELD_ACTION_VERSION 2, linear_accel anderson
 
 
 def test_the_exact_result_hash_of_a_default_linear_config_is_pinned():

@@ -11,8 +11,8 @@
   script refuses to write if an experiment hash, a setting count, a directory or a train hash of
   a preset differs from its pin, since a change of the action must move the solve hashes alone.
 
-Rerun this only when the solve is meant to change (the action, `MEANFIELD_ACTION_VERSION`), and
-say why in the commit. The HMC fixtures and `meanfield_hashes.json` are written by
+Rerun this only when the solve is meant to change (the action, `MEANFIELD_ACTION_VERSION`, or the
+exact solve's iteration, `config.EXACT_LINEAR_FIELDS`), and say why in the commit. The HMC fixtures and `meanfield_hashes.json` are written by
 tests/pinned_runs.py, not here.
 """
 

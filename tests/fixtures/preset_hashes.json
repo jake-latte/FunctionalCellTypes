@@ -1022,14 +1022,14 @@
    "c0ad9bc29031"
   ],
   "solve": [
-   "7cb5c5ece68e",
-   "cd2c5adc664d",
-   "1f93fcee1035",
-   "a933c2657390",
-   "b3c68b0e316c",
-   "43a17253e2ea",
-   "1fe42a3dd9e3",
-   "a448f0738438",
+   "85a7a7b65e09",
+   "4cf4935e6f89",
+   "f24a7b7cfa18",
+   "3a99708b0bce",
+   "377128c3f214",
+   "8431a4b4a489",
+   "5ee9b64c9218",
+   "25c0d1dc1041",
    "278e87024433",
    "fff64916bc7e",
    "2a727affeb7d",
@@ -1100,26 +1100,26 @@
    "a1941fc664e2"
   ],
   "solve": [
-   "2b6be9fdca2c",
-   "3774b96b3a4d",
-   "13c2d4e462c1",
-   "afc8aba4bc5c",
-   "12f83d9c393b",
-   "6cbb63a7d7fb",
-   "a9622ae0c4b7",
-   "6ea022148b5c",
-   "c4634d7625cb",
-   "ad16609d5c21",
-   "8e5e028d3456",
-   "06b8f87c31bc",
-   "07733049770a",
-   "651c2dbeb7b0",
-   "d11bbbabcd2c",
-   "63db308d7d7f",
-   "74079c792bb6",
-   "289595bca897",
-   "e97d7513334f",
-   "a5b2049963c3"
+   "e5611122ce5e",
+   "113b7891e2f7",
+   "444df60b39dd",
+   "e8168714961c",
+   "735d3da4cd79",
+   "03879e420bc6",
+   "93932ea9f91a",
+   "fe8f6b4d3d41",
+   "3224a95b2365",
+   "89cc130f5ef2",
+   "1f1a67814263",
+   "e2dd9dcdcc4f",
+   "a06c6d462374",
+   "1631eabe836b",
+   "750dbcb0cd6d",
+   "0b6c01d20fad",
+   "76d6fafa9c50",
+   "82eaa9788910",
+   "41a914b42976",
+   "38d719d3433d"
   ],
   "relpaths": [
    "linear_teacher/s0000_d1_lambda_max0.1",
@@ -1151,7 +1151,7 @@
    "80c3e7460a44"
   ],
   "solve": [
-   "2404c54f18db"
+   "4ce50ba1de6a"
   ],
   "relpaths": [
    "linear_teacher/s0000_beta10"
@@ -1167,10 +1167,10 @@
    "14a451bc9ef2"
   ],
   "solve": [
-   "2491ab7b8a2c",
-   "0a48f2a54dbc",
-   "eede1f826e50",
-   "3349b69ae780"
+   "7f5cdf6a5e4c",
+   "773f73bd4e68",
+   "54f0fc3dafe1",
+   "c95fbcc371fc"
   ],
   "relpaths": [
    "linear_teacher/s0000_parametrisationpenalty_lr3.75e-05",
@@ -1186,7 +1186,7 @@
    "15d32e320376"
   ],
   "solve": [
-   "5de30211422b"
+   "f4523da6b008"
   ],
   "relpaths": [
    "linear_teacher/s0000_beta10"
@@ -1203,11 +1203,11 @@
    "074651e79686"
   ],
   "solve": [
-   "707da3f5f5bc",
-   "4446892edf8e",
-   "b76970424d88",
-   "2020fbf30e9d",
-   "177085cb2c51"
+   "29ed21f2b233",
+   "5d730bcfa553",
+   "b67c574a917c",
+   "52bb322269b7",
+   "1971db567590"
   ],
   "relpaths": [
    "linear_teacher/s0000_N64",
@@ -1225,8 +1225,8 @@
    "e5101a8b2246"
   ],
   "solve": [
-   "5fad17199c46",
-   "80ef1d1c2ef2"
+   "fa22376ec0f8",
+   "ec9f299562fc"
   ],
   "relpaths": [
    "linear_teacher/s0000_N8",
@@ -1251,18 +1251,18 @@
    "d4f7d1c87c8a"
   ],
   "solve": [
-   "ad47d0a6d700",
-   "d63d45ab00f4",
-   "288abd6bf3bc",
-   "502d70db4a62",
-   "a12fbb048d93",
-   "caac2cf31e3f",
-   "964de9411745",
-   "9ae81b18f35a",
-   "cf2b3e233bd6",
-   "8d8435fcf55e",
-   "572642620646",
-   "5e1ef4dd1c28"
+   "9926cca120ad",
+   "19d50ab0d144",
+   "b88816ee502b",
+   "876535844080",
+   "f35cff858a96",
+   "f4e50a1b5856",
+   "deea669f4f76",
+   "d8c27a4c43b5",
+   "f74949e9edb0",
+   "b1c303ba5275",
+   "a5632c1b0919",
+   "a7d9c3c2c090"
   ],
   "relpaths": [
    "linear_teacher/s0000_ortho+vm+center+latent_min-1_-1_-1+latent_max1_1_1_N128+lr0.0001",
@@ -1291,12 +1291,12 @@
    "0ac99bef5b22"
   ],
   "solve": [
-   "93fe68fcf217",
-   "305b6953cd8f",
-   "856df03e21f3",
-   "c1c06876abd9",
-   "2b216506d8a8",
-   "336aedce7dcb"
+   "c0d988e012ce",
+   "33e8e198da33",
+   "0c81befaaea1",
+   "f203d0461348",
+   "ac047c041a60",
+   "09a281d96946"
   ],
   "relpaths": [
    "linear_teacher/s0000_ortho+vm+center+latent_min-1_-1_-1+latent_max1_1_1_N8+lr0.00625",
@@ -1328,21 +1328,21 @@
    "8bc1d3c3b9b2"
   ],
   "solve": [
-   "3df01b78c6e6",
-   "c2fd2ad90f73",
-   "9dddd902a337",
-   "21d185079551",
-   "5aa2ee381f19",
-   "938c54146462",
-   "6d68dd07a016",
-   "ff49f169da74",
-   "150869bc5ca2",
-   "242497182a84",
-   "fbd11e15554a",
-   "1c385cd25e35",
-   "ea36a289407f",
-   "5ae8f0d15866",
-   "28776ee36eb3"
+   "cee5b617aee2",
+   "ae4c5c3c113b",
+   "96d7011712fe",
+   "bcfdd58258c3",
+   "4e2d06c7835c",
+   "42937e96a8ef",
+   "0e194088a704",
+   "beb327bf9c48",
+   "139d4b7a9731",
+   "90d411ede76a",
+   "364b822c7be7",
+   "9521bdc2a9d8",
+   "65ef43b355ae",
+   "50b044fa7b1e",
+   "4022d00c381c"
   ],
   "relpaths": [
    "linear_teacher/s0000_ortho+vm+center+latent_min-1_-1_-1+latent_max1_1_1_N64+lr0.0002",
@@ -1374,12 +1374,12 @@
    "1a5d74f1d9c9"
   ],
   "solve": [
-   "a3edc2bcea81",
-   "14bb8853c6ea",
-   "103808cb5e5d",
-   "96f0738b6f8a",
-   "0a0ff843e0fa",
-   "e42e8c5f24d6"
+   "6d43caf5e1cc",
+   "43500f7f1c98",
+   "e7a82e408621",
+   "abb159cf48c4",
+   "fadade25fdf1",
+   "de87dde4aa66"
   ],
   "relpaths": [
    "linear_teacher/s0000_ortho+vm+center+latent_min-1_-1_-1+latent_max1_1_1_N8+lr0.00625",
