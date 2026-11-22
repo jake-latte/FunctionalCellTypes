@@ -84,7 +84,8 @@ def plot_distances(
                     label=f"{label} (d² ± {vv.INTERVAL_SE:g} SE)")  # fmt: skip
     if bound.any():
         ax.errorbar(N[bound], hi[bound], yerr=0.25 * hi[bound], uplims=True, fmt="s", mfc="none",
-                    color=colour, capsize=2, label=f"{label}: consistent with 0 (upper bound)")  # fmt: skip
+                    color=colour, capsize=2,
+                    label=f"{label}: consistent with 0 (upper bound)")  # fmt: skip
     for n in N[~resolved & ~bound]:
         ax.annotate("≤ 0", (n, 0.02), xycoords=("data", "axes fraction"), color=colour,
                     ha="center", fontsize=7)  # fmt: skip

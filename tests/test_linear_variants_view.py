@@ -178,10 +178,12 @@ def test_a_relative_distance_is_tested_and_bounded_on_the_squared_scale():
     assert hi == pytest.approx(math.sqrt(sq + 2 * sq_se) / 10)
     assert lo < 0.06 < hi and d.resolved
     assert d.raw == pytest.approx(float(torch.linalg.norm(chains.mean(0) - target)) / 10)
-    # a negative d² (within noise of 0) has estimate 0 and an interval from 0, never NaN
-    null = vv.relative_distance(target + torch.randn((8, 40), generator=gen, dtype=F64), target)
-    if null.sq < 0:
-        assert null.estimate == 0.0 and null.interval[0] == 0.0
+    # A negative d² has estimate 0 and an interval from 0, never NaN. Noise centred over the
+    # chains puts their mean exactly on the target, so d² = -noise² < 0 by construction.
+    noise = torch.randn((8, 40), generator=gen, dtype=F64)
+    null = vv.relative_distance(target + (noise - noise.mean(0)), target)
+    assert null.sq < 0
+    assert null.estimate == 0.0 and null.interval[0] == 0.0 and math.isfinite(null.interval[1])
     assert math.isfinite(null.z) and not null.resolved
 
 
