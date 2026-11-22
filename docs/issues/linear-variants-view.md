@@ -1,7 +1,7 @@
 ---
 type: data-science
 complexity: complex
-status: in review
+status: in progress
 ---
 
 <!-- status: todo | in progress | in review | done | blocked |
@@ -81,14 +81,14 @@ ROOT_E = `/ceph/scratch/jlaherty/Projects/FunctionalCellTypes/linear_extensive-e
   26 to 106 sweeps. A solve that did not converge would stop the notebook with the solver's
   error.
 - **The shuffle chance level is the wrong reference for a linear network's MIR.** Random linear
-  mixtures of three latents score a corrected MIR near 0.6, because a unit's MI is dominated by
-  its largest component (`test_a_modular_population_scores_near_one_and_a_mixed_one_well_below_it`).
-  The chance level is about 0.07. The notebook compares with the prior's units instead.
-- **Bug found and fixed before the report:** the commutator recorded with the mean field was taken
-  of Φ0Φ0ᵀ, which squares XXᵀ. A regression test now pins it to `data_spectra`'s.
-- Executed notebook sizes: 3.5 MB (finite) and 4.2 MB (extensive), at `figure.dpi` 72. The
-  images are about 2.6 MB of each; nothing was stripped. The executed notebooks record the
-  ROOT path in their parameter cell.
+  mixtures of three latents score a corrected MIR of 0.60 ± 0.02 at the notebook's 2048
+  held-out points and 10 bins (`test_random_linear_mixtures_of_three_isotropic_latents_score_a_corrected_mir_near_0_6`;
+  about 0.77 at 256 points), because a unit's MI is dominated by its largest component. The
+  chance level is about 0.07. The notebook compares with the prior's units instead.
+- The commutator recorded with the mean field is that of XXᵀ and YYᵀ, pinned to
+  `data_spectra`'s by a test (an earlier draft took it of Φ0Φ0ᵀ, which squares XXᵀ).
+- Executed notebook sizes: see the review round below, at `figure.dpi` 72. Both executed
+  notebooks record the ROOT path in their parameter cell.
 
 ## Record
 
@@ -110,3 +110,68 @@ Analysis caches written into the ROOTs, one file per setting and nothing else:
 listing of every file with its size and mtime before the first run and after the last
 (`tmp/root_before_*.txt`, `tmp/root_after_*.txt` of the worktree, not committed) differs by
 exactly those 27 added files; nothing in the ROOTs was modified. They total 122 MB.
+
+### Review round 1 (worker, 2026-11-22) — INCOMPLETE, stopped at the PI's request
+Branch `linear-variants-view-2` from 2b2da5c (head of `linear-variants-view`). Code commit
+4985c76; this record in the following WIP commit. Status set back to `in progress`.
+
+**Done (code and tests, committed in 4985c76):**
+- HIGH 1, code side. `RelativeDistance` (`fct/linear_variants_view.py`): raw, noise, debiased
+  d²/‖T‖² with jackknife SE, `z = d²/SE(d²)`, and an interval sqrt of d² ± 2 SE(d²) clamped
+  at 0 (`INTERVAL_SE`). It replaces the delta-method `distance_se` in `kernel_agreement`,
+  `predictor_agreement`, `summary_row`, the tables and the plots. Null calibration measured
+  with `null_tail` (B = 8, Gaussian chains, 20000 replicates): P(z > 2) = 0.68% (3x3
+  symmetric kernel), 0.83% (64 entries), 0.64% (6), 0.78% (6144), all below the normal 2.3%
+  because the jackknife overestimates SE(d²) at the null. Pinned as `NULL_TAIL_Z2` by
+  `test_the_null_tail_of_z_at_eight_chains_is_the_documented_one` (independent seed, 4 MC
+  SE). `test_a_relative_distance_is_tested_and_bounded_on_the_squared_scale` added.
+- MEDIUM 4. `plot_distances` (plots): a distance whose interval excludes 0 is a filled marker
+  with its interval; one consistent with 0 is an open upper-bound marker with an arrow; one
+  with d² + 2 SE < 0 is annotated "≤ 0". No `nan_to_num`, no zero-width bars.
+- MEDIUM 5. `isotropic_alignment(K)` (MC) with
+  `test_the_alignment_of_isotropic_directions_in_three_dimensions_is_0_831` (0.8312 ± 1e-3);
+  the notebook now displays it in the tuning table (a committed cell once re-executed).
+  `test_random_linear_mixtures_of_three_isotropic_latents_score_a_corrected_mir_near_0_6`
+  (0.60 ± 0.02 at 2048 points, 1024 units; it is about 0.77 at 256 points, so the claim
+  holds only at the notebook's held-out size). Trained-tiny recovery test of section 5
+  (`test_a_trained_ensemble_recovers_the_general_mean_field_and_is_far_from_the_prior`, slow,
+  task (ii), N = 128, P = 32, B = 8, 20000 epochs at h = 0.0128; about 5 min on the loaded
+  host): measured φ z −0.18, trace z +1.5, outputs z +0.2 against the mean field; trace
+  about 60 SE from the prior saddle point.
+- MEDIUM 3 / LOW (CSV and cell-051 identical by construction): the summary cell displays its
+  rows as JSON (`summary_json`, `SUMMARY_MIME`); `scripts/linear_variants_summary.py NOTEBOOK
+  OUT.csv` writes the CSV from that output (`summary_rows_of_notebook`), `--report F.csv E.csv`
+  prints every range/count/z the report quotes, `--correlations ROOT` the per-chain tr Φ/P
+  correlations between tasks at one N. The notebook e2e slow test reads the CSV back.
+- MEDIUM 2, measurement only: `--correlations` on the real ROOTs gives finite 0.73 to 0.994,
+  extensive 0.01 to 0.999 (most above 0.7). Report not yet rewritten.
+- LOW: history removed from the test docstrings (commutator, n_points) and from
+  `setting_meanfield`'s docstring; `baseline_train_mean` renamed
+  `train_mean_predictor_test_mse` (and `baseline_zero` → `zero_predictor_test_mse`); builder
+  intro says the solve uses all P points and only the panels draw `N_KERNEL_POINTS`; intro
+  says the pooled span is 1 by construction when every gap is below RTOL; design.md updated.
+  Pre-existing ruff errors on main (fct/exp.py TRY004, two I001) left alone; new/changed files
+  ruff-clean and formatted.
+
+**Tests run:** `tests/test_linear_variants_view.py` + `tests/test_linear_variants_plots.py`
+not-slow: 46 passed; the new slow/statistical tests and the notebook e2e test: 7 passed.
+
+**Not done:**
+- Notebook re-execution: both builds were started (CPU, OMP_NUM_THREADS=8) and killed at the
+  PI's request after about 1 h 50 min. The first attempt failed on the builders' 30-minute
+  cell timeout (the analysis cell is slower than that on the loaded host); the second used
+  `tmp/build_long.py` (not committed), which sets `notebooks.build_spatial.EXECUTE_TIMEOUT_S`
+  to 6 h. The committed executed notebooks are still the OLD ones (they lack the JSON
+  summary output and the new columns). ROOT listings before/after the killed builds differ
+  by nothing (the reductions were cache hits).
+- CSV regeneration: needs the re-executed notebooks; then
+  `uv run python scripts/linear_variants_summary.py notebooks/linear_variants_<regime>.ipynb
+  docs/results/linear_variants_2026-11/summary_<regime>.csv` and `--report`.
+- Report rewrite (HIGH 1 significance statements, MEDIUM 2 wording: shared seeds, consistent
+  negative finite trace z with max |z| 1.54, N = 64 with finite width AND SGLD step bias
+  h = 0.0128 as untested alternatives, N = 128 "below detection"; MEDIUM 3 number fixes;
+  LOW: span evidence, commutator "×3.4 per doubling, single realisations", both notebooks
+  record ROOT, 0.831 from the test/cell). Not started: every number must come from the
+  regenerated CSVs/cells. Also fix the issue file's "26 to 106 sweeps" (actual 29 to 100)
+  and "each ansatz 11 to 19" (extensive only) from the regenerated cell-007.
+- Full serial suite: started, killed at about 5% when the session ended.
