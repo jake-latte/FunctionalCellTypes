@@ -155,7 +155,9 @@ def pair_row(coarse: Excess, fine: Excess, target_bias: float | None) -> str:
     if target_bias is None:
         return row
     coef = step_coefficient(fine)[0]
-    step = f"{step_for_bias(coef, target_bias):.4f}" if coef > 0 else "n/a, non-positive coefficient"
+    step = (
+        f"{step_for_bias(coef, target_bias):.4f}" if coef > 0 else "n/a, non-positive coefficient"
+    )
     return row + f" {step} |"
 
 

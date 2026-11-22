@@ -13,23 +13,30 @@ and with the roots of the equation as originally written in Section 2.
 
 Run from the git root:  uv run python latex/notes/scripts/check_rg_linear_soln.py
 """
+
 import numpy as np
 
 # --- parameters quoted in latex/notes/rg_*.tex ------------------------------
 SEED = 0
-N, P, M_IN, N_OUT, N_LATENT = 12, 4, 6, 5, 3   # sites, patterns, m, n, latents
-KERNEL_WIDTH = np.sqrt(2.0)                    # K_ij = exp(-Delta_ij^2 / (2 w^2)), ring distance Delta
-Z_MAX = 1.0                                    # Z_{mu,k} ~ U[0, Z_MAX]
-WY_SCALE = 0.6                                 # W_Y = 0.6 * (orthonormal columns)
-K0, K1, SIG2, R, DELTA = 0.7, 1.3, 0.2, 0.3, 0.5  # R: the rate-penalty coefficient r (the notes' G = r I)
+N, P, M_IN, N_OUT, N_LATENT = 12, 4, 6, 5, 3  # sites, patterns, m, n, latents
+KERNEL_WIDTH = np.sqrt(2.0)  # K_ij = exp(-Delta_ij^2 / (2 w^2)), ring distance Delta
+Z_MAX = 1.0  # Z_{mu,k} ~ U[0, Z_MAX]
+WY_SCALE = 0.6  # W_Y = 0.6 * (orthonormal columns)
+K0, K1, SIG2, R, DELTA = (
+    0.7,
+    1.3,
+    0.2,
+    0.3,
+    0.5,
+)  # R: the rate-penalty coefficient r (the notes' G = r I)
 DAMPING, N_ITER = 0.5, 4000
-C_START = 5.0                                  # iterate from C = C_START * I (large C, small B)
+C_START = 5.0  # iterate from C = C_START * I (large C, small B)
 
 
 def ring_kernel(n_sites, width):
     """Translation-invariant Gaussian kernel on a periodic ring."""
     dist = np.minimum(np.arange(n_sites), n_sites - np.arange(n_sites))
-    row = np.exp(-dist**2 / (2 * width**2))
+    row = np.exp(-(dist**2) / (2 * width**2))
     return np.array([np.roll(row, i) for i in range(n_sites)])
 
 
@@ -55,7 +62,7 @@ def precision(C, K, A, YY):
 
 def kernel_map(C, K, A, YY):
     Cov = np.linalg.inv(precision(C, K, A, YY)).reshape(P, N, P, N)
-    return np.einsum('ij,uivj->uv', K, Cov) / N
+    return np.einsum("ij,uivj->uv", K, Cov) / N
 
 
 def iterate_fixed_point(C0, K, A, YY):
@@ -114,22 +121,36 @@ def main():
     C = iterate_fixed_point(C_START * np.eye(P), K, A, YY)
     Ct = C + DELTA * np.eye(P)
     rot = U.T @ Ct @ U
-    print(f"commutator max|[XX^T, YY^T]|          : {np.abs(X @ X.T @ YY - YY @ X @ X.T).max():.2e}")
-    print(f"min eig of precision at fixed point    : {np.linalg.eigvalsh(precision(C, K, A, YY)).min():.4f}")
-    print(f"max off-diagonal |U^T Ct U|            : {np.abs(rot - np.diag(np.diag(rot))).max():.2e}")
+    print(
+        f"commutator max|[XX^T, YY^T]|          : {np.abs(X @ X.T @ YY - YY @ X @ X.T).max():.2e}"
+    )
+    print(
+        f"min eig of precision at fixed point    : {np.linalg.eigvalsh(precision(C, K, A, YY)).min():.4f}"
+    )
+    print(
+        f"max off-diagonal |U^T Ct U|            : {np.abs(rot - np.diag(np.diag(rot))).max():.2e}"
+    )
     print("full NP x NP fixed point, eig(C+dI)    :", np.round(np.sort(np.linalg.eigvalsh(Ct)), 10))
     corrected = [root_corrected(lam, sx, sy) for sx, sy in zip(sX2hat, sY2hat)]
     print("corrected eq:linear-soln roots         :", np.round(np.sort(corrected), 10))
     original = [root_original(lam, sx, sy) for sx, sy in zip(sX2hat, sY2hat)]
     print("original eq:linear-soln roots          :", np.round(np.sort(original), 4))
-    print("ratio original / corrected             :", np.round(np.sort(original) / np.sort(corrected), 2))
+    print(
+        "ratio original / corrected             :",
+        np.round(np.sort(original) / np.sort(corrected), 2),
+    )
 
     # Naive start from the prior: C computed with B = 0 (i.e. no target tilt).
     Cov0 = np.linalg.inv(np.linalg.inv(np.kron(A, K) + SIG2 * np.eye(N * P)) + R * np.eye(N * P))
-    C_prior = np.einsum('ij,uivj->uv', K, Cov0.reshape(P, N, P, N)) / N
+    C_prior = np.einsum("ij,uivj->uv", K, Cov0.reshape(P, N, P, N)) / N
     C_naive = iterate_fixed_point(C_prior, K, A, YY)
-    print("naive start (prior) -> eig(C+dI)       :", np.round(np.sort(np.linalg.eigvalsh(C_naive + DELTA * np.eye(P))), 4))
-    print(f"naive start -> min eig of precision    : {np.linalg.eigvalsh(precision(C_naive, K, A, YY)).min():.4f}")
+    print(
+        "naive start (prior) -> eig(C+dI)       :",
+        np.round(np.sort(np.linalg.eigvalsh(C_naive + DELTA * np.eye(P))), 4),
+    )
+    print(
+        f"naive start -> min eig of precision    : {np.linalg.eigvalsh(precision(C_naive, K, A, YY)).min():.4f}"
+    )
 
 
 if __name__ == "__main__":
