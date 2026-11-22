@@ -26,7 +26,9 @@ other pin moved: a sampled solve of a phi = id setting cached before then reads 
 `fct.config.MEANFIELD_ACTION_VERSION` 2 put the readout determinant term into the action (and
 made n_points default to every point) every solve pin was recomputed, by
 scripts/regenerate_meanfield_fixtures.py, which rewrites the solve lists only and refuses if
-anything else of a pin moved. A renamed or restructured experiment must not move any of them, or
+anything else of a pin moved. Dropping the `meanfield.n_points: 100` pins from the presets that
+had them (the solve takes every point) moved the solve hashes of those presets alone, by the same
+rewrite. A renamed or restructured experiment must not move any of them, or
 finished runs would be taken for stale.
 """
 
@@ -75,6 +77,26 @@ def test_a_preset_keeps_its_hashes(name, pins):
     assert [str(s.relpath) for s in settings] == pinned["relpaths"]
     assert [c.section_hash("data", "net", "train") for c in configs] == pinned["train"]
     assert [meanfield_hash(c) for c in configs] == pinned["solve"]
+
+
+def test_the_solve_subset_moves_the_solve_hash_and_no_train_hash():
+    """n_points is a field of the solve only: a run trained once is reused whatever points the
+    solve takes."""
+    exp = preset("tiny")
+    cfg = setting_config(exp, expand(exp)[0])
+    subset = cfg.model_copy(update={"meanfield": cfg.meanfield.model_copy(update={"n_points": 16})})
+    assert cfg.meanfield.n_points is None
+    assert subset.section_hash("data", "net", "train") == cfg.section_hash("data", "net", "train")
+    assert meanfield_hash(subset) != meanfield_hash(cfg)
+
+
+@pytest.mark.parametrize("name", preset_names())
+def test_a_preset_pins_the_solve_subset_only_with_its_reason(name):
+    """The solve takes every point by default; a preset that restricts it to n_points says why
+    in its description."""
+    exp = preset(name)
+    if exp.meanfield.n_points is not None:
+        assert "n_points" in (exp.description or ""), f"{name} pins n_points without a reason"
 
 
 def test_the_hash_is_the_same_for_the_same_axes_however_the_experiment_is_built():

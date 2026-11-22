@@ -40,7 +40,6 @@
   "beta": 1.0,
   "spatial": null,
   "meanfield": {
-    "n_points": 100,
     "beta": null,
     "prior_scale": null,
     "alpha": null,

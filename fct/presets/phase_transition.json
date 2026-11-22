@@ -79,7 +79,6 @@
     "lambda_max": null
   },
   "meanfield": {
-    "n_points": 100,
     "beta": null,
     "prior_scale": null,
     "alpha": null,
