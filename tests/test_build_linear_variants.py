@@ -3,11 +3,13 @@ path; the committed source the builder's output) and an end-to-end headless exec
 tiny finite run."""
 
 import shutil
+import sys
 from pathlib import Path
 
 import nbformat
 import pytest
 
+from fct import linear_variants_view as vv
 from fct.linear_variants_view import TASKS
 from notebooks.build_linear_variants import build_notebook
 from notebooks.build_spatial import execute_notebook
@@ -59,3 +61,15 @@ def test_the_notebook_executes_end_to_end_on_the_tiny_finite_run(
     assert len(figures) == 3 * 13
     summary = nb.cells[-1].outputs[0].data["text/markdown"]
     assert summary.count("| finite |") == 6
+    # The CSV is read from the summary cell's JSON output, the numbers the table shows.
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
+    import linear_variants_summary as lvs
+
+    rows = vv.summary_rows_of_notebook(nb)
+    assert [r["N"] for r in rows] == [8, 16] * 3
+    assert all(f"| {r['N']} | {r['P']} |" in summary for r in rows)
+    lvs.write_csv(rows, tmp_path / "summary.csv")
+    back = lvs.read_csv(tmp_path / "summary.csv")
+    assert [r["post_test_mse"] for r in back] == [r["post_test_mse"] for r in rows]
+    numbers = lvs.report_numbers(back, back)
+    assert numbers["solved"].endswith("of 12")

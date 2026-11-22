@@ -89,6 +89,14 @@ LINEAR_RTOL = 1e-9
 # Fewest chains: the debiased estimators subtract a between-chain variance and are jackknifed
 # over chains, which leaves B - 1 chains per replicate, and needs at least two.
 MIN_CHAINS = 3
+# The interval of a distance is sqrt of d² ± INTERVAL_SE SE(d²), clamped at 0: it excludes 0
+# exactly when z = d² / SE(d²) > INTERVAL_SE.
+INTERVAL_SE = 2.0
+# P(z > 2) under the null d = 0 with B = 8 chains of Gaussian noise, measured by `null_tail`
+# with 20000 replicates (MC SE 0.0006) and pinned by the tests: a 3 x 3 symmetric kernel (the
+# frame's Φ_r) and a 64-entry output. Both are well below the normal 2.3%, because the
+# jackknife overestimates SE(d²) where the noise dominates; 6 and 6144 entries give 0.6% and 0.8%.
+NULL_TAIL_Z2 = {"kernel 3x3": 0.0068, "outputs 64": 0.0083}
 
 
 # =========================================================================== settings
@@ -439,6 +447,83 @@ def _debiased(chains: Tensor, target: Tensor) -> Tensor:
     return ((mean - target) ** 2).sum() - spread
 
 
+@dataclass(frozen=True)
+class RelativeDistance:
+    """How far the posterior mean of B chains is from a target, relative to the target's norm:
+
+    - `raw` = ||m̄ - T|| / ||T|| of the mean of the chain means;
+    - `noise` = sqrt(tr Cov m̄) / ||T||, the part of the raw distance the finite chains explain;
+    - `sq`, `sq_se`: the debiased squared distance d² / ||T||² (`debiased_square_distance`,
+      negative when the true distance is within noise of 0) and its jackknife SE.
+
+    The test is made on the d² scale, `z` = sq / sq_se: d / SE(d) by the delta method would be
+    2 d² / SE(d²), twice the evidence, and undefined at d = 0. Under the null (d = 0) at B = 8
+    the tail P(z > 2) is below the normal 2.3% (`NULL_TAIL_Z2`, tested). The distance itself is
+    `estimate` = sqrt(max(sq, 0)) with the `interval` from sqrt of the clamped bounds
+    sq ± INTERVAL_SE sq_se, never a ± on d."""
+
+    raw: float
+    noise: float
+    sq: float
+    sq_se: float
+
+    @property
+    def estimate(self) -> float:
+        return math.sqrt(max(self.sq, 0.0))
+
+    @property
+    def z(self) -> float:
+        return self.sq / self.sq_se
+
+    @property
+    def interval(self) -> tuple[float, float]:
+        lo, hi = self.sq - INTERVAL_SE * self.sq_se, self.sq + INTERVAL_SE * self.sq_se
+        return math.sqrt(max(lo, 0.0)), math.sqrt(max(hi, 0.0))
+
+    @property
+    def resolved(self) -> bool:
+        """Whether the interval excludes 0, i.e. z > INTERVAL_SE."""
+        return self.interval[0] > 0
+
+
+def relative_distance(
+    chains: Tensor, target: Tensor, norm: float | None = None
+) -> RelativeDistance:
+    """`RelativeDistance` of chain values `chains` (B, ...) from `target`, relative to `norm`
+    (default ||target||)."""
+    norm = float(torch.linalg.norm(target.reshape(-1))) if norm is None else norm
+    sq, sq_se = debiased_square_distance(chains, target)
+    mean = chains.mean(0)
+    B = chains.shape[0]
+    spread = float(((chains - mean) ** 2).sum() / (B * (B - 1)))
+    return RelativeDistance(
+        raw=float(torch.linalg.norm((mean - target).reshape(-1))) / norm,
+        noise=math.sqrt(spread) / norm,
+        sq=sq / norm**2,
+        sq_se=sq_se / norm**2,
+    )
+
+
+def null_tail(
+    B: int,
+    shape: tuple[int, ...],
+    n_reps: int,
+    symmetric: bool = False,
+    threshold: float = INTERVAL_SE,
+    seed: int = 0,
+) -> float:
+    """P(z > threshold) of `RelativeDistance.z` under the null: B chains of standard normal
+    noise of `shape` about the target (symmetrised, (n + nᵀ) / 2, for a kernel), n_reps Monte
+    Carlo replicates. The calibration of the test (`NULL_TAIL_Z2`)."""
+    gen = torch.Generator().manual_seed(seed)
+    target = torch.zeros(shape, dtype=F64)
+    chains = torch.randn((n_reps, B, *shape), generator=gen, dtype=F64)
+    if symmetric:
+        chains = 0.5 * (chains + chains.mT)
+    zs = np.array([relative_distance(c, target, 1.0).z for c in chains])
+    return float((zs > threshold).mean())
+
+
 def sample_mse(frame: Frame, G: Tensor, x: Tensor, y: Tensor) -> Tensor:
     """mean((x V G - y)²) over points and outputs for every G (..., r, D_out), from the r x r
     Gram of x V: no (n, D_out) output is formed per sample."""
@@ -535,6 +620,15 @@ def axis_alignment(directions: Tensor) -> Tensor:
     """(N,) max_k |r_ik| / |r_i|: 1 for a unit tuned to one latent, 1/sqrt(K) for one tuned
     equally to all."""
     return directions.abs().amax(-1) / torch.linalg.vector_norm(directions, dim=-1)
+
+
+def isotropic_alignment(K: int, n: int = 1_000_000, seed: int = 0) -> tuple[float, float]:
+    """(mean, MC SE) of `axis_alignment` for directions isotropic in R^K, by Monte Carlo over
+    `n` Gaussian directions: the reference of a population whose tuning ignores the latent
+    axes (0.831 at K = 3)."""
+    gen = torch.Generator().manual_seed(seed)
+    a = axis_alignment(torch.randn((n, K), generator=gen, dtype=F64))
+    return float(a.mean()), float(a.std() / math.sqrt(n))
 
 
 def block_contrast(overlap: Tensor, labels: Tensor) -> float:
@@ -791,9 +885,8 @@ def solve_meanfield(cfg: Config, train: Dataset) -> MeanField:
 def setting_meanfield(setting: VariantSetting) -> MeanField:
     """`solve_meanfield` of a setting on every one of its P training points, generated in the
     run's dtype exactly as training saw it. `meanfield.n_points` is cleared whatever the
-    experiment's exp.json records: the comparison with the samples is on all P points (the
-    networks' α), and experiments initialised before the exact solve took all points by default
-    record n_points = 100 there, which would make a 100-point subset problem."""
+    experiment's exp.json records: the samples are compared on all P points (the networks' α),
+    and a recorded n_points would make a subset problem."""
     cfg = setting.cfg
     cfg = cfg.model_copy(update={"meanfield": cfg.meanfield.model_copy(update={"n_points": None})})
     return solve_meanfield(
@@ -806,23 +899,18 @@ class KernelAgreement:
     """The posterior-mean kernel of the samples against a target kernel T (the mean field),
     all on the training points:
 
-    - `distance_raw` = ||Φ̄ - T|| / ||T|| (Frobenius) of the mean of the chain means;
-    - `distance` = sqrt(max(d², 0)) / ||T||, d² the debiased squared distance
-      (`debiased_square_distance`), with `distance_se` its jackknife SE (on d / ||T||, by the
-      delta method; NaN where d² <= 0); `noise` = sqrt(tr Cov Φ̄) / ||T||, the part of the
-      raw distance the finite chains explain;
-    - `of_learned` = distance ||T|| / ||T - prior||: the distance on the scale of what the data
-      moved;
-    - `trace` (mean, SE over chains) of tr Φ / P and `trace_target`, `trace_prior`;
+    - `distance`: the `RelativeDistance` of the chain-mean Φ from T (Frobenius; raw, noise,
+      debiased d² / ||T||² with its SE, z and interval);
+    - `of_learned` = distance ||T|| / ||T - prior||: the debiased distance on the scale of what
+      the data moved;
+    - `trace` (mean, SE over chains) of tr Φ / P, `trace_target`, `trace_prior`, and
+      `trace_z` = (mean - target) / SE;
     - `groups` of near-degenerate eigenvalues of T and, per group g, the pooled trace
       tr(P_g Φ) / P (mean, SE) against tr(P_g T) / P: invariant to the basis inside the span;
     - `target_outside`: the relative part of T outside the data frame (0 for a linear
       teacher's mean field up to round-off; the comparison is made inside the frame)."""
 
-    distance_raw: float
-    distance: float
-    distance_se: float
-    noise: float
+    distance: RelativeDistance
     of_learned: float
     trace: tuple[float, float]
     trace_target: float
@@ -831,6 +919,10 @@ class KernelAgreement:
     group_trace: np.ndarray  # (n_groups, 2) mean, SE
     group_trace_target: np.ndarray  # (n_groups,)
     target_outside: float
+
+    @property
+    def trace_z(self) -> float:
+        return (self.trace[0] - self.trace_target) / self.trace[1]
 
 
 def kernel_agreement(red: Reduction, target: Tensor, prior: Tensor, rtol: float) -> KernelAgreement:
@@ -846,22 +938,15 @@ def kernel_agreement(red: Reduction, target: Tensor, prior: Tensor, rtol: float)
     T_prior, _ = to_frame(frame, prior)
     chains = red.phi.mean(1)  # (B, r, r): Frobenius norms are those of the P x P lifts
     norm = float(torch.linalg.matrix_norm(T))
-    sq, sq_se = debiased_square_distance(chains, T)
-    mean = chains.mean(0)
-    B = chains.shape[0]
-    spread = float(((chains - mean) ** 2).sum() / (B * (B - 1)))
-    d = math.sqrt(max(sq, 0.0))
+    distance = relative_distance(chains, T, norm)
     w, U_T = top_eigh(T, T.shape[0])
     groups = span_groups(w.tolist(), rtol)
     projectors = torch.stack([U_T[:, g] @ U_T[:, g].mT for g in groups])
     group_tr = torch.einsum("gij,bji->bg", projectors, chains) / P
     traces = torch.diagonal(chains, dim1=-2, dim2=-1).sum(-1) / P
     return KernelAgreement(
-        distance_raw=float(torch.linalg.matrix_norm(mean - T)) / norm,
-        distance=d / norm,
-        distance_se=sq_se / (2 * d * norm) if d > 0 else float("nan"),
-        noise=math.sqrt(spread) / norm,
-        of_learned=d / float(torch.linalg.matrix_norm(T - T_prior)),
+        distance=distance,
+        of_learned=distance.estimate * norm / float(torch.linalg.matrix_norm(T - T_prior)),
         trace=_mean_se(traces),
         trace_target=float(torch.trace(T)) / P,
         trace_prior=float(torch.trace(T_prior)) / P,
@@ -877,17 +962,12 @@ def _mean_se(values: Tensor) -> tuple[float, float]:
     return float(v.mean()), float(v.std() / math.sqrt(len(v)))
 
 
-def predictor_agreement(red: Reduction, target: Tensor) -> tuple[float, float, float]:
-    """(raw, debiased, SE) relative distance ||f̄ - f_T|| / ||f_T|| of the posterior-mean
-    outputs on the training points from the kernel predictor f_T (P, D_out) of the mean field;
-    debiased as `kernel_agreement`."""
+def predictor_agreement(red: Reduction, target: Tensor) -> RelativeDistance:
+    """`RelativeDistance` ||f̄ - f_T|| / ||f_T|| of the posterior-mean outputs on the training
+    points from the kernel predictor f_T (P, D_out) of the mean field."""
     U, S = red.frame.U, red.frame.S
     chains = (U * S) @ red.G.mean(1)  # (B, P, D_out)
-    norm = float(torch.linalg.norm(target))
-    sq, sq_se = debiased_square_distance(chains, target.to(F64))
-    d = math.sqrt(max(sq, 0.0))
-    raw = float(torch.linalg.norm(chains.mean(0) - target)) / norm
-    return raw, d / norm, sq_se / (2 * d * norm) if d > 0 else float("nan")
+    return relative_distance(chains, target.to(F64))
 
 
 # =========================================================================== composed
@@ -947,7 +1027,7 @@ class Analysis:
     spectra: ld.DataSpectra
     meanfield: FrameMeanField
     agreement: KernelAgreement
-    predictor: tuple[float, float, float]
+    predictor: RelativeDistance
     modes: ChainModes
     agreement_ansatz: dict[str, KernelAgreement]
 
@@ -984,12 +1064,13 @@ def analyse(
     )
 
 
-def summary_row(a: Analysis) -> dict[str, float | int | str | bool]:
-    """The headline numbers of one setting, flat (for the notebook's summary table and the
-    results CSV): sizes, section 1's errors and verdict, section 2's corrected MIR, axis
-    alignment and MI-overlap contrast (samples and prior), section 4's commutator, section 5's
-    agreement and section 6's ansatz distances."""
-    e, g, mf = a.errors, a.agreement, a.meanfield
+def summary_row(a: Analysis) -> dict[str, float | int | str | bool | None]:
+    """The headline numbers of one setting, flat (the notebook's summary table and, through the
+    executed notebook, the results CSV): sizes, section 1's errors and verdict, section 2's
+    corrected MIR, axis alignment and MI-overlap contrast (samples and prior), section 4's
+    commutator, section 5's agreement (each distance as raw, noise, debiased d² ± SE, z and its
+    interval) and section 6's ansatz distances and sweeps."""
+    e, mf = a.errors, a.meanfield
     post, prior = tuning_summary(a.tuning), tuning_summary(a.tuning_prior)
     s = a.setting
     xx, yy = mf.distance["xx"], mf.distance["yy"]
@@ -1001,11 +1082,12 @@ def summary_row(a: Analysis) -> dict[str, float | int | str | bool]:
         "P": s.P,
         "D": s.D_in,
         "gamma": mf.gamma,
+        "alpha": mf.alpha,
         "single_test_mse": float(e.single_test.mean()),
         "post_test_mse": e.post_test,
         "post_test_mse_se": e.post_test_se,
-        "baseline_train_mean": e.baseline.mean_test,
-        "baseline_zero": e.baseline.zero_test,
+        "train_mean_predictor_test_mse": e.baseline.mean_test,
+        "zero_predictor_test_mse": e.baseline.zero_test,
         "margin_se": e.margin_se,
         "solved": e.solved,
         "mir_corrected": post.mean["mir_corrected"],
@@ -1018,22 +1100,62 @@ def summary_row(a: Analysis) -> dict[str, float | int | str | bool]:
         "mi_contrast_prior": prior.mean["mi_contrast"],
         "commutator": mf.commutator,
         "mf_sweeps": mf.general_sweeps,
-        "phi_distance_raw": g.distance_raw,
-        "phi_distance": g.distance,
-        "phi_distance_se": g.distance_se,
-        "phi_noise": g.noise,
-        "phi_of_learned": g.of_learned,
-        "trace": g.trace[0],
-        "trace_se": g.trace[1],
-        "trace_mf": g.trace_target,
-        "trace_prior": g.trace_prior,
-        "outputs_distance_raw": a.predictor[0],
-        "outputs_distance": a.predictor[1],
+        "ansatz_xx_sweeps": mf.ansatz_sweeps["xx"],
+        "ansatz_yy_sweeps": mf.ansatz_sweeps["yy"],
+        **_distance_columns("phi", a.agreement.distance),
+        "phi_of_learned": a.agreement.of_learned,
+        "trace": a.agreement.trace[0],
+        "trace_se": a.agreement.trace[1],
+        "trace_mf": a.agreement.trace_target,
+        "trace_prior": a.agreement.trace_prior,
+        "trace_z": a.agreement.trace_z,
+        **_distance_columns("outputs", a.predictor),
         "ansatz_xx": float(xx.kernel.max()),
         "ansatz_yy": float(yy.kernel.max()),
         "ansatz_xx_of_learned": float(np.nanmax(xx.of_learned)),
         "ansatz_xx_predictor": xx.predictor,
-        "samples_vs_ansatz_xx": a.agreement_ansatz["xx"].distance,
-        "samples_vs_ansatz_xx_se": a.agreement_ansatz["xx"].distance_se,
-        "samples_vs_ansatz_xx_raw": a.agreement_ansatz["xx"].distance_raw,
+        **_distance_columns("samples_vs_ansatz_xx", a.agreement_ansatz["xx"].distance),
     }
+
+
+def _distance_columns(name: str, d: RelativeDistance) -> dict[str, float]:
+    lo, hi = d.interval
+    return {
+        f"{name}_raw": d.raw,
+        f"{name}_noise": d.noise,
+        f"{name}_sq": d.sq,
+        f"{name}_sq_se": d.sq_se,
+        f"{name}_z": d.z,
+        f"{name}": d.estimate,
+        f"{name}_lo": lo,
+        f"{name}_hi": hi,
+    }
+
+
+# The MIME type of the summary rows in the executed notebook's summary cell.
+SUMMARY_MIME = "application/json"
+
+
+def summary_json(rows: Sequence[dict]) -> dict:
+    """The summary rows as JSON, {"rows": [...]}, a non-finite float as None (JSON has no NaN).
+    The notebook displays it, so the results CSV is read from the very numbers it shows."""
+
+    def clean(v):
+        return None if isinstance(v, float) and not math.isfinite(v) else v
+
+    return {"rows": [{k: clean(v) for k, v in r.items()} for r in rows]}
+
+
+def summary_rows_of_notebook(nb) -> list[dict]:
+    """The summary rows of an executed linear-variants notebook (an nbformat node): the
+    SUMMARY_MIME output of its one cell that has one. ValueError unless exactly one does."""
+    found = [
+        out["data"][SUMMARY_MIME]["rows"]
+        for cell in nb.cells
+        if cell.cell_type == "code"
+        for out in cell.get("outputs", [])
+        if SUMMARY_MIME in out.get("data", {})
+    ]
+    if len(found) != 1:
+        raise ValueError(f"expected one summary output ({SUMMARY_MIME}), found {len(found)}")
+    return [dict(r) for r in found[0]]

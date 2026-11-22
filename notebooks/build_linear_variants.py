@@ -65,13 +65,16 @@ latents already score a corrected MIR of about 0.6, because a unit's MI is domin
 largest component (`tests/test_linear_variants_view.py`). The shuffle chance level is near 0.
 
 **3. The kernels.** $XX^T$, $YY^T$, the posterior-mean $\Phi = \frac1N \phi\phi^T$ of the
-samples and the general mean-field Φ on a sample of the training points; their spectra; and
+samples and the general mean-field Φ (solved on all P training points; the panels draw
+`N_KERNEL_POINTS` of them); their spectra; and
 the **latent loadings** of their top eigenvectors, the cosines of $u_j$ with each normalised
 latent column $z_k$. All of them are rank K on a linear teacher. For centred isotropic latents
 the top K eigenvalues are nearly degenerate. Inside such a span the eigenvectors are an
 arbitrary rotation, different for each chain. So the eigenvectors are compared per labelled
 mode *and* pooled over the spans of eigenvalues closer than `RTOL` (relative gap). The pooled
 alignment $\|U_a^T U_b\|_F^2 / |g|$ is 1 for the same span whatever the basis inside it.
+Where every gap is below `RTOL` all K modes form one span, the whole of range Z, and the pooled
+alignment is 1 by construction: it says nothing there.
 
 **4. The commutator** $C = [XX^T, YY^T]$. Its eigenvalues are $\pm i\omega$; the singular values
 of X and Y and the magnitudes ω are drawn, with $\|C\|_F / (\|XX^T\|_F \|YY^T\|_F)$. With an
@@ -82,8 +85,12 @@ the rounding of the data's dtype (float32 here, about 1e-8). Only (ii) has a non
 network's action (`fct.meanfield.config_linear_problem`, all P training points, readout gain and
 determinant term) against the samples' posterior-mean Φ, all on the training points:
 $\|\bar\Phi - \Phi_{mf}\| / \|\Phi_{mf}\|$ raw, the **noise** of the chain mean
-($\sqrt{\mathrm{tr\,Cov}\,\bar\Phi}/\|\Phi_{mf}\|$), the **debiased** distance (the raw squared
-distance minus that variance) ± jackknife SE, the same on the scale of what the data moved
+($\sqrt{\mathrm{tr\,Cov}\,\bar\Phi}/\|\Phi_{mf}\|$), the **debiased** distance d (the raw squared
+distance minus that variance). Its test is on the squared scale, z = d² / SE(d²) (jackknife over
+chains), and its interval is the square root of d² ± 2 SE(d²), clamped at 0: a ± on d itself (the
+delta method) would double z and is undefined at d = 0. Under the null, with B = 8 chains, z
+exceeds 2 less often than a normal variable would (`fct.linear_variants_view.NULL_TAIL_Z2`).
+Then the debiased distance on the scale of what the data moved
 ($\|\Phi_{mf} - \Phi_{prior}\|$, the saddle point without data), tr Φ / P against the mean
 field's (z in SE over chains), the pooled trace $\mathrm{tr}(P_g\Phi)/P$ of each span g of
 $\Phi_{mf}$, and the distance of the posterior-mean outputs from the kernel predictor
@@ -134,6 +141,8 @@ not done is skipped below."""
 
 SETTINGS = """SETTINGS = vv.variant_settings(EXP_ROOT)
 REGIME = SETTINGS[0].regime
+# the axis alignment of directions isotropic in latent space, the reference of section 2
+ISOTROPIC = vv.isotropic_alignment(SETTINGS[0].cfg.data.n_latents, seed=SEED)
 display(Markdown(f"**Regime: {REGIME}.**\\n\\n" + vp.settings_table(SETTINGS)))"""
 
 ANALYSE_TEXT = """## The analyses
@@ -160,7 +169,9 @@ display(Markdown(
 
 SUMMARY_TEXT = """## Summary of every setting
 
-The headline numbers of every task and width (`fct.linear_variants_view.summary_row`)."""
+The headline numbers of every task and width (`fct.linear_variants_view.summary_row`). The same
+rows, at full precision, are the cell's JSON output, which `scripts/linear_variants_summary.py`
+turns into the results CSV."""
 
 SUMMARY = """def fmt(v):
     return f"{v:.4g}" if isinstance(v, float) else str(v)
@@ -170,7 +181,8 @@ keys = list(summary[0])
 display(Markdown(
     "| " + " | ".join(keys) + " |\\n|" + "---|" * len(keys) + "\\n"
     + "\\n".join("| " + " | ".join(fmt(r[k]) for k in keys) + " |" for r in summary)
-))"""
+))
+display({vv.SUMMARY_MIME: vv.summary_json(summary)}, raw=True)"""
 
 
 def task_cells(task: str) -> list[NotebookNode]:
@@ -202,7 +214,7 @@ else:
         lp.title_figure(fig, f"{vp.setting_title(SHOW.setting)}: {what}")
         plt.show()"""
     s2 = """if A:
-    display(Markdown(vp.tuning_table(A)))
+    display(Markdown(vp.tuning_table(A, ISOTROPIC)))
     for a, ax in zip(A, row_of_axes(len(A), 3.4, 2.8)):
         vp.plot_alignment(a, ax)
     plt.show()

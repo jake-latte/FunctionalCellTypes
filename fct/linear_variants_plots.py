@@ -58,6 +58,38 @@ def _pm(mean: float, se: float, spec: str = ".4f") -> str:
     return f"{mean:{spec}} ± {se:{spec[:-1] + 'g'}}" if math.isfinite(se) else f"{mean:{spec}}"
 
 
+def _distance(d: vv.RelativeDistance, spec: str = ".4f") -> str:
+    """'0.0113 [0.0075, 0.0140], z 2.1': the debiased distance, its interval and z = d² / SE(d²)
+    (`fct.linear_variants_view.RelativeDistance`)."""
+    lo, hi = d.interval
+    return f"{d.estimate:{spec}} [{lo:{spec}}, {hi:{spec}}], z {d.z:.1f}"
+
+
+def plot_distances(
+    ax: Axes, N: np.ndarray, distances: Sequence[vv.RelativeDistance], colour: str, label: str
+) -> None:
+    """Debiased distances against N with their intervals. One whose interval excludes 0 is a
+    filled marker at the estimate with the interval as its bar; one consistent with 0 is an open
+    marker at the interval's upper end with a downward arrow (an upper bound); one whose upper
+    end is 0 too (d² + INTERVAL_SE SE < 0) is marked "≤ 0" at the bottom of the axes, since it
+    has no extent to draw. An interval is never drawn as zero width."""
+    est = np.array([d.estimate for d in distances])
+    lo, hi = np.array([d.interval for d in distances]).T
+    resolved = np.array([d.resolved for d in distances])
+    bound = ~resolved & (hi > 0)
+    if resolved.any():
+        ax.errorbar(N[resolved], est[resolved],
+                    yerr=[est[resolved] - lo[resolved], hi[resolved] - est[resolved]],
+                    fmt="s", color=colour, capsize=2,
+                    label=f"{label} (d² ± {vv.INTERVAL_SE:g} SE)")  # fmt: skip
+    if bound.any():
+        ax.errorbar(N[bound], hi[bound], yerr=0.25 * hi[bound], uplims=True, fmt="s", mfc="none",
+                    color=colour, capsize=2, label=f"{label}: consistent with 0 (upper bound)")  # fmt: skip
+    for n in N[~resolved & ~bound]:
+        ax.annotate("≤ 0", (n, 0.02), xycoords=("data", "axes fraction"), color=colour,
+                    ha="center", fontsize=7)  # fmt: skip
+
+
 def _width_axis(ax: Axes, N: np.ndarray) -> None:
     """A log axis in N labelled at the widths themselves."""
     ax.set_xscale("log")
@@ -175,10 +207,14 @@ def subsample(pred: Predictions, n: int, seed: int = 0) -> Predictions:
 # --------------------------------------------------------------------------- 2. tuning
 
 
-def tuning_table(analyses: Sequence[vv.Analysis]) -> str:
+def tuning_table(
+    analyses: Sequence[vv.Analysis], isotropic: tuple[float, float] | None = None
+) -> str:
     """Section 2's numbers per setting, the last sample against each chain's initial state (a
     prior draw): the MIR (raw, shuffle-corrected, chance), the mean axis alignment of the latent
-    directions, and the block contrasts of the rate and MI overlaps (mean ± SE over chains)."""
+    directions, and the block contrasts of the rate and MI overlaps (mean ± SE over chains).
+    `isotropic` (mean, MC SE), the alignment of isotropic directions
+    (`fct.linear_variants_view.isotropic_alignment`), is printed as the reference if given."""
     rows = []
     for a in analyses:
         post, prior = vv.tuning_summary(a.tuning), vv.tuning_summary(a.tuning_prior)
@@ -197,7 +233,13 @@ def tuning_table(analyses: Sequence[vv.Analysis]) -> str:
         "rate-overlap contrast",
         "MI-overlap contrast",
     ]
-    return "Each cell: samples / prior (initial state).\n\n" + _table(head, rows)
+    note = "Each cell: samples / prior (initial state)."
+    if isotropic is not None:
+        note += (
+            f" Axis alignment of directions isotropic in latent space: {isotropic[0]:.4f} ± "
+            f"{isotropic[1]:.1g} (Monte Carlo)."
+        )
+    return note + "\n\n" + _table(head, rows)
 
 
 def plot_tuning_examples(
@@ -384,11 +426,11 @@ def commutator_table(analyses: Sequence[vv.Analysis]) -> str:
 
 
 def agreement_table(analyses: Sequence[vv.Analysis]) -> str:
-    """Section 5's numbers per setting (see `fct.linear_variants_view.KernelAgreement`)."""
+    """Section 5's numbers per setting (see `fct.linear_variants_view.KernelAgreement`). Every
+    distance is tested on the d² scale (`fct.linear_variants_view.RelativeDistance`)."""
     rows = []
     for a in analyses:
         g, mf = a.agreement, a.meanfield
-        z = (g.trace[0] - g.trace_target) / g.trace[1]
         groups = "; ".join(
             f"{_pm(m, s, '.4f')} vs {t:.4f}"
             for (m, s), t in zip(g.group_trace, g.group_trace_target)
@@ -397,13 +439,16 @@ def agreement_table(analyses: Sequence[vv.Analysis]) -> str:
             [
                 a.setting.N,
                 f"{mf.general_sweeps}",
-                f"{g.distance_raw:.4f}",
-                f"{g.noise:.4f}",
-                _pm(g.distance, g.distance_se, ".4f"),
+                f"{g.distance.raw:.4f}",
+                f"{g.distance.noise:.4f}",
+                _distance(g.distance),
                 f"{g.of_learned:.3f}",
-                f"{_pm(*g.trace, '.4f')} vs {g.trace_target:.4f} ({z:+.1f} SE); prior {g.trace_prior:.4f}",
+                (
+                    f"{_pm(*g.trace, '.4f')} vs {g.trace_target:.4f} ({g.trace_z:+.2f} SE); "
+                    f"prior {g.trace_prior:.4f}"
+                ),
                 groups,
-                f"{a.predictor[0]:.4f} / {a.predictor[1]:.4f}",
+                f"{a.predictor.raw:.4f} / {_distance(a.predictor)}",
             ]
         )
     head = [
@@ -411,28 +456,26 @@ def agreement_table(analyses: Sequence[vv.Analysis]) -> str:
         "sweeps",
         "‖Φ̄ − Φ_mf‖/‖Φ_mf‖ raw",
         "noise",
-        "debiased ± SE",
+        f"debiased [interval: d² ± {vv.INTERVAL_SE:g} SE], z = d² / SE(d²)",
         "of learned",
         "tr Φ / P: samples vs mean field",
         "tr(P_g Φ)/P per span: samples vs mean field",
-        "outputs: raw / debiased",
+        "outputs: raw / debiased [interval], z",
     ]
     return _table(head, rows)
 
 
 def plot_agreement(analyses: Sequence[vv.Analysis], axes=None) -> Figure:
-    """Against N: the relative distance of the samples' Φ from the mean field (raw, debiased
-    ± 2 SE, and the noise of the chain mean), and tr Φ / P of the samples (± 2 SE), of the mean
-    field and of the prior."""
+    """Against N: the relative distance of the samples' Φ from the mean field (raw, the noise of
+    the chain mean, and debiased with its interval, `plot_distances`), and tr Φ / P of the
+    samples (± 2 SE), of the mean field and of the prior."""
     fig, flat = _grid(axes, 1, 2, (4.2, 3.2))
     N = np.array([a.setting.N for a in analyses])
     g = [a.agreement for a in analyses]
     left, right = flat[:2]
-    left.plot(N, [x.distance_raw for x in g], "o-", color=POST_COLOUR, label="raw")
-    debiased = np.array([x.distance for x in g])
-    se = np.nan_to_num(np.array([x.distance_se for x in g]))
-    left.errorbar(N, debiased, yerr=2 * se, fmt="s--", color=MF_COLOUR, label="debiased")
-    left.plot(N, [x.noise for x in g], ":", color=GREY, label="noise of the chain mean")
+    left.plot(N, [x.distance.raw for x in g], "o-", color=POST_COLOUR, label="raw")
+    plot_distances(left, N, [x.distance for x in g], MF_COLOUR, "debiased")
+    left.plot(N, [x.distance.noise for x in g], ":", color=GREY, label="noise of the chain mean")
     left.set(xlabel="N", ylabel="‖Φ̄ − Φ_mf‖ / ‖Φ_mf‖")
     _width_axis(left, N)
     left.legend(frameon=False, fontsize=7)
@@ -454,8 +497,8 @@ def plot_agreement(analyses: Sequence[vv.Analysis], axes=None) -> Figure:
 def ansatz_table(analyses: Sequence[vv.Analysis]) -> str:
     """Section 6's numbers per setting: the commutator, sweeps, and per basis the distance of
     the ansatz from the general solve (kernel, on the learned scale, predictor) and the train
-    mse of each; then the samples' debiased distance (± SE) from the general solve and from the
-    xx ansatz, which says which of the two the networks follow."""
+    mse of each; then the samples' debiased distance (interval, z) from the general solve and
+    from the xx ansatz, which says which of the two the networks follow."""
     rows = []
     for a in analyses:
         mf = a.meanfield
@@ -475,7 +518,7 @@ def ansatz_table(analyses: Sequence[vv.Analysis]) -> str:
             f"{mf.distance['yy'].mse_ansatz:.5f}",
         ]
         g, x = a.agreement, a.agreement_ansatz["xx"]
-        cells += [_pm(g.distance, g.distance_se), _pm(x.distance, x.distance_se)]
+        cells += [_distance(g.distance), _distance(x.distance)]
         rows.append(cells)
     head = ["N", "commutator", "sweeps g / xx / yy",
             "dist xx", "of learned xx", "predictor xx",
@@ -486,9 +529,10 @@ def ansatz_table(analyses: Sequence[vv.Analysis]) -> str:
 
 
 def plot_ansatz(analyses: Sequence[vv.Analysis], ax: Axes | None = None) -> Figure:
-    """The distance of each ansatz from the general solve against N, and the samples' debiased
-    distance from the general solve and from the xx ansatz, each floored at the noise of the
-    chain mean (log y; a value at round-off is drawn at its value)."""
+    """The distance of each ansatz from the general solve against N (log y; a value at
+    round-off is drawn at its value), and the samples' debiased distance from the general solve
+    and from the xx ansatz with their intervals (`plot_distances`: one consistent with 0 is
+    drawn as its upper bound, an open marker)."""
     fig, ax = (
         plt.subplots(figsize=(4.2, 3.2), layout="constrained") if ax is None else (ax.figure, ax)
     )
@@ -496,11 +540,9 @@ def plot_ansatz(analyses: Sequence[vv.Analysis], ax: Axes | None = None) -> Figu
     for basis, marker in (("xx", "o-"), ("yy", "s-")):
         ax.plot(N, [a.meanfield.distance[basis].kernel.max() for a in analyses], marker,
                 label=f"ansatz ({basis} basis) vs general")  # fmt: skip
-    ax.plot(N, [max(a.agreement.distance, a.agreement.noise) for a in analyses], "^:",
-            color=GREY, label="samples vs general (debiased, or noise)")  # fmt: skip
-    ax.plot(N, [max(a.agreement_ansatz["xx"].distance, a.agreement_ansatz["xx"].noise)
-                for a in analyses], "v:", color=MF_COLOUR,
-            label="samples vs ansatz xx (debiased, or noise)")  # fmt: skip
+    plot_distances(ax, N, [a.agreement.distance for a in analyses], GREY, "samples vs general")
+    plot_distances(ax, N, [a.agreement_ansatz["xx"].distance for a in analyses], MF_COLOUR,
+                   "samples vs ansatz xx")  # fmt: skip
     ax.set(yscale="log", xlabel="N", ylabel="relative Frobenius distance")
     _width_axis(ax, N)
     ax.legend(frameon=False, fontsize=7)

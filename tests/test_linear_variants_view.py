@@ -161,6 +161,43 @@ def test_the_debiased_square_distance_recovers_a_known_distance_and_its_spread()
         vv.debiased_square_distance(chains[0, :2], target)
 
 
+def test_a_relative_distance_is_tested_and_bounded_on_the_squared_scale():
+    gen = torch.Generator().manual_seed(2)
+    target = torch.zeros(40, dtype=F64)
+    target[0] = 10.0
+    mu = target.clone()
+    mu[1:5] = 0.3  # ||mu - target||² = 0.36, ||target|| = 10
+    chains = mu + 0.1 * torch.randn((8, 40), generator=gen, dtype=F64)
+    d = vv.relative_distance(chains, target)
+    sq, sq_se = vv.debiased_square_distance(chains, target)
+    assert d.sq == pytest.approx(sq / 100) and d.sq_se == pytest.approx(sq_se / 100)
+    assert d.z == pytest.approx(sq / sq_se)  # not d / SE(d) = 2 d² / SE(d²)
+    assert d.estimate == pytest.approx(math.sqrt(sq) / 10)
+    lo, hi = d.interval
+    assert lo == pytest.approx(math.sqrt(max(sq - 2 * sq_se, 0)) / 10)
+    assert hi == pytest.approx(math.sqrt(sq + 2 * sq_se) / 10)
+    assert lo < 0.06 < hi and d.resolved
+    assert d.raw == pytest.approx(float(torch.linalg.norm(chains.mean(0) - target)) / 10)
+    # a negative d² (within noise of 0) has estimate 0 and an interval from 0, never NaN
+    null = vv.relative_distance(target + torch.randn((8, 40), generator=gen, dtype=F64), target)
+    if null.sq < 0:
+        assert null.estimate == 0.0 and null.interval[0] == 0.0
+    assert math.isfinite(null.z) and not null.resolved
+
+
+@pytest.mark.parametrize(
+    ("name", "shape", "symmetric"), [("kernel 3x3", (3, 3), True), ("outputs 64", (64,), False)]
+)
+def test_the_null_tail_of_z_at_eight_chains_is_the_documented_one(name, shape, symmetric):
+    """Under d = 0 with B = 8, P(z > 2) is the value `NULL_TAIL_Z2` states (within 4 Monte
+    Carlo SE of an independent run), and no more than the normal tail."""
+    n = 6000
+    p = vv.null_tail(8, shape, n, symmetric=symmetric, seed=123)
+    stated = vv.NULL_TAIL_Z2[name]
+    assert abs(p - stated) < 4 * math.sqrt(stated * (1 - stated) / n)
+    assert stated < 0.0228
+
+
 def test_the_sample_mse_from_the_frame_gram_equals_the_direct_mse():
     cfg = _cfg("linear_variants_extensive_tiny", 1)
     ds = _dataset(cfg)
@@ -249,6 +286,28 @@ def test_a_modular_population_scores_near_one_and_a_mixed_one_well_below_it():
     assert (np.diff(m.preferred[order.numpy()]) >= 0).all()  # sorted by preferred latent
 
 
+def test_the_alignment_of_isotropic_directions_in_three_dimensions_is_0_831():
+    """E[max_k |u_k|] for u uniform on the sphere in R³, the reference the samples' alignment
+    is compared with."""
+    mean, se = vv.isotropic_alignment(3, 1_000_000, seed=5)
+    assert se < 2e-4
+    assert mean == pytest.approx(0.8312, abs=1e-3)
+    assert vv.isotropic_alignment(1, 10)[0] == pytest.approx(1.0)
+
+
+def test_random_linear_mixtures_of_three_isotropic_latents_score_a_corrected_mir_near_0_6():
+    """The reference for a linear network's MIR is a population of random mixtures (what the
+    prior draws), not the shuffle chance level. At the notebook's 2048 held-out points and 10
+    bins; 1024 units keep the population's spread (about ±0.03 at 300 units) below ±0.01. The
+    value depends on the number of points (about 0.77 at 256), through the shuffle correction."""
+    Z = _latents(P=vv.N_HELD_OUT, seed=3)
+    gen = torch.Generator().manual_seed(4)
+    mixed = Z @ torch.randn((1024, 3), generator=gen, dtype=F64).T
+    report = vv.chain_tuning(mixed, Z).report
+    assert report.mir_corrected == pytest.approx(0.60, abs=0.02)
+    assert report.mir_chance < 0.1
+
+
 # --------------------------------------------------------------------------- 3. kernels
 
 
@@ -326,10 +385,10 @@ def test_chains_drawn_about_a_kernel_agree_with_it_within_their_noise():
         _reduction_about(mf.general, mf.prior, frame), mf.general, mf.prior, 0.1
     )
     assert agree.target_outside < 1e-10
-    assert agree.distance_raw == pytest.approx(agree.noise, rel=0.5)  # all of it noise
-    assert agree.distance < 3 * agree.noise
-    mean, se = agree.trace
-    assert abs(mean - agree.trace_target) < 4 * se
+    d = agree.distance
+    assert d.raw == pytest.approx(d.noise, rel=0.5)  # all of it noise
+    assert d.estimate < 3 * d.noise and abs(d.z) < 4
+    assert abs(agree.trace_z) < 4
     for (m, s), t in zip(agree.group_trace, agree.group_trace_target):
         assert abs(m - t) < 4 * s
     assert sum(len(g) for g in agree.groups) == frame.rank
@@ -365,6 +424,26 @@ def test_chain_modes_label_degenerate_spans_but_pool_them_to_one():
     np.testing.assert_allclose(modes.pooled, 1.0, atol=1e-10)
     assert modes.labelled[:, 0].min() < 0.9  # labels are chain-specific
     np.testing.assert_allclose(modes.labelled[:, 2], 1.0, atol=1e-10)
+
+
+def test_summary_rows_travel_through_a_notebook_output_unchanged_and_without_nan():
+    import nbformat
+    from nbformat.v4 import new_code_cell, new_notebook, new_output
+
+    rows = [{"task": "(i)", "N": 8, "x": 0.125, "solved": True, "z": float("nan")}]
+    payload = vv.summary_json(rows)
+    assert payload["rows"][0]["z"] is None
+
+    def summary_cell(cell_id):
+        output = new_output("display_data", {vv.SUMMARY_MIME: payload})
+        return new_code_cell("summary", outputs=[output], id=cell_id)
+
+    nb = new_notebook(cells=[new_code_cell("x = 1", id="first"), summary_cell("second")])
+    nbformat.validate(nb)
+    nb = nbformat.reads(nbformat.writes(nb), 4)
+    assert vv.summary_rows_of_notebook(nb) == [{**rows[0], "z": None}]
+    with pytest.raises(ValueError, match="one summary output"):
+        vv.summary_rows_of_notebook(new_notebook(cells=[summary_cell("a"), summary_cell("b")]))
 
 
 # --------------------------------------------------------------------------- the tiny runs
@@ -458,7 +537,7 @@ def test_every_section_runs_on_a_tiny_setting_of_each_regime(
 
 
 def test_the_mean_field_is_solved_on_every_training_point_whatever_exp_json_records(finite_root):
-    """Experiments initialised before the exact solve took all points record n_points = 100."""
+    """An exp.json may record meanfield.n_points; the view solves on all P points regardless."""
     import json
 
     path = finite_root / "exp.json"
@@ -481,7 +560,7 @@ def test_kernel_agreement_refuses_kernels_on_a_subset_of_the_points():
 
 
 def test_the_mean_field_commutator_is_that_of_the_data_spectra():
-    """Regression: it was once taken of Φ0 Φ0ᵀ instead of XXᵀ, which squares XXᵀ."""
+    """The commutator of XXᵀ and YYᵀ, not of Φ0 Φ0ᵀ (which would square XXᵀ)."""
     from fct.large_data import data_spectra
 
     cfg = _cfg(index=2)
@@ -499,9 +578,45 @@ def test_samples_at_the_general_solve_are_closer_to_it_than_to_the_ansatz_on_the
     red = _reduction_about(mf.general, mf.prior, frame, sigma=1e-4)
     general = vv.kernel_agreement(red, mf.general, mf.prior, 0.1)
     ansatz = vv.kernel_agreement(red, mf.ansatz["xx"], mf.prior, 0.1)
-    assert general.distance < 1e-3 < ansatz.distance
-    assert ansatz.distance_raw == pytest.approx(
+    assert general.distance.estimate < 1e-3 < ansatz.distance.estimate
+    assert ansatz.distance.z > 10 and ansatz.distance.resolved
+    assert ansatz.distance.raw == pytest.approx(
         float(torch.linalg.matrix_norm(mf.general - mf.ansatz["xx"]))
         / float(torch.linalg.matrix_norm(mf.ansatz["xx"])),
         rel=0.05,
     )
+
+
+@pytest.mark.slow
+def test_a_trained_ensemble_recovers_the_general_mean_field_and_is_far_from_the_prior(tmp_path):
+    """Section 5 end to end on a trained ensemble with a known answer: task (ii) of the tiny
+    finite preset (P = 32, D = 8) at N = 128, eight chains, 20000 epochs at the step
+    h = N lr = 0.0128 of the full presets, 161 samples per chain. At γ = D/N = 1/16 the saddle
+    point is the posterior to well within the chains' noise, so the samples must agree with it
+    on the d² scale and in tr Φ / P, while their distance from the prior saddle point is
+    resolved by tens of SE. A few minutes on a CPU."""
+    from fct.cli import main
+    from fct.exp import ExpConfig, exp_text
+
+    N, h, epochs = 128, 0.0128, 20000
+    dump = preset("linear_variants_finite_tiny").model_dump()
+    task_axis = next(k for k in dump["axes"] if k.startswith("data.teacher"))
+    dump.update(
+        axes={task_axis: dump["axes"][task_axis][1:2], "net.N+train.lr": [[N, h / N]]},
+        N=N, lr=h / N, B=8, n_epochs=epochs, log_int=epochs // 10, save_int=epochs,
+        monitor_int=epochs, sample_start=epochs // 5, sample_int=epochs // 200,
+    )  # fmt: skip
+    root = tmp_path / "lv"
+    root.mkdir()
+    (root / "exp.json").write_text(exp_text(ExpConfig.model_validate(dump)))
+    assert main(["exp", "run", str(root), "--index", "0"]) == 0
+    (setting,) = vv.variant_settings(root)
+    assert setting.task == "(ii)" and setting.N == N
+    a = vv.analyse(setting, n_held_out=256)
+    assert abs(a.agreement.distance.z) < 4 and not a.agreement.distance.resolved
+    assert abs(a.agreement.trace_z) < 4
+    assert abs(a.predictor.z) < 4
+    frame = a.reduction.frame
+    general, prior = vv.lift(frame, a.meanfield.general), vv.lift(frame, a.meanfield.prior)
+    against_prior = vv.kernel_agreement(a.reduction, prior, general, 0.1)
+    assert against_prior.distance.z > 20 and against_prior.trace_z > 20
