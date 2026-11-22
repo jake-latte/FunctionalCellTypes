@@ -78,12 +78,14 @@ files (5 scripts under latex/notes/scripts, scripts/large_data_step_bias.py). It
 notebooks, which are excluded from the formatter (pyproject.toml): tests/test_build_*.py compare each
 committed notebook with its builder's output, so the builder owns the layout. Both commands clean.
 
-Tests run (serial, one pytest at a time per directory; the host was at load average 150 to 190, so
-a test took minutes): tests/test_exp_hashes.py passes in full (both new tests and every preset's
-pinned hashes), tests/test_exp_solve.py 50 passed (13 min). The full suite (3588 tests) did not
-finish in about 3 hours: a first attempt stopped at test 99 with an error that came from two of my
-own pytest runs sharing `tmp/pytest`, and the combined run of test_exp_hashes, test_presets,
-test_presets_wheel, test_config*, test_phase_transition_preset, test_exp_solve, test_exp_axes and
-test_large_data_exp showed 13 failures (around test 290 to 305 of 500) that I could not identify
-before the host starved the run; they may be from the same overlap of runs. The reviewer should run
-the full suite on a quieter host.
+Tests run (serial, one pytest at a time; the host was at load average 150 to 190, so single tests
+took minutes): tests/test_exp_hashes.py passes in full (both new tests and every preset's pinned
+hashes); tests/test_exp_solve.py 50 passed. The 13 failures a combined run showed were all
+tests/test_phase_transition_preset.py, which pins the sha of each preset's exp.json text with the
+old n_points line; it now puts the old pin back before hashing (as it does for the old lr), after
+which its exp_json and pins tests pass (16 passed). tests/test_presets.py: 76 passed up to the
+phase_transition failure with `-x`, the rest not seen. The full suite (3588 tests) did NOT finish:
+a run needs hours at this load, and the one attempt that got to test 99 died from two of my own
+pytest runs sharing `tmp/pytest`. The reviewer should run the full suite once on a quieter host
+(`uv run pytest -q`), in particular test_cli.py, test_exp_migrate*.py, test_build_*.py and the
+tail of test_presets.py, which I started but did not see finish.
