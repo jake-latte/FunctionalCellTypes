@@ -1,7 +1,7 @@
 ---
 type: data-science
 complexity: complex
-status: in progress
+status: in review
 ---
 
 <!-- status: todo | in progress | in review | done | blocked |
@@ -76,10 +76,10 @@ ROOT_E = `/ceph/scratch/jlaherty/Projects/FunctionalCellTypes/linear_extensive-e
   n_points, so every solve is on all P points as the PI decided. A test covers it.
 - **Convergence at γ = 1 (extensive presets): every solve converged.** The presets have L = 1,
   and α = 8.5 to 137 is not small next to Φ, so the known slow regime (γ ≈ 1, α ≪ Φ, L ≥ 2)
-  does not apply. The general solve took 11 to 18 sweeps, each ansatz 11 to 19, and the Y = 0
-  reference converged every time (extensive notebook, cell-007). In the finite regime it took
-  26 to 106 sweeps. A solve that did not converge would stop the notebook with the solver's
-  error.
+  does not apply. In the extensive regime the general solve took 11 to 18 sweeps and each
+  ansatz 11 to 19; in the finite regime the general solve took 29 to 100 and each ansatz 29 to
+  105. The Y = 0 reference converged every time (cell-007 of each notebook). A solve that did
+  not converge would stop the notebook with the solver's error.
 - **The shuffle chance level is the wrong reference for a linear network's MIR.** Random linear
   mixtures of three latents score a corrected MIR of 0.60 ± 0.02 at the notebook's 2048
   held-out points and 10 bins (`test_random_linear_mixtures_of_three_isotropic_latents_score_a_corrected_mir_near_0_6`;
@@ -87,7 +87,7 @@ ROOT_E = `/ceph/scratch/jlaherty/Projects/FunctionalCellTypes/linear_extensive-e
   chance level is about 0.07. The notebook compares with the prior's units instead.
 - The commutator recorded with the mean field is that of XXᵀ and YYᵀ, pinned to
   `data_spectra`'s by a test (an earlier draft took it of Φ0Φ0ᵀ, which squares XXᵀ).
-- Executed notebook sizes: see the review round below, at `figure.dpi` 72. Both executed
+- Executed notebook sizes, at `figure.dpi` 72: finite 3.5 MB, extensive 4.3 MB. Both executed
   notebooks record the ROOT path in their parameter cell.
 
 ## Record
@@ -111,7 +111,7 @@ listing of every file with its size and mtime before the first run and after the
 (`tmp/root_before_*.txt`, `tmp/root_after_*.txt` of the worktree, not committed) differs by
 exactly those 27 added files; nothing in the ROOTs was modified. They total 122 MB.
 
-### Review round 1 (worker, 2026-11-22) — INCOMPLETE, stopped at the PI's request
+### Review round 1, first session (worker, 2026-11-22) — stopped at the PI's request
 Branch `linear-variants-view-2` from 2b2da5c (head of `linear-variants-view`). Code commit
 4985c76; this record in the following WIP commit. Status set back to `in progress`.
 
@@ -156,7 +156,7 @@ Branch `linear-variants-view-2` from 2b2da5c (head of `linear-variants-view`). C
 **Tests run:** `tests/test_linear_variants_view.py` + `tests/test_linear_variants_plots.py`
 not-slow: 46 passed; the new slow/statistical tests and the notebook e2e test: 7 passed.
 
-**Not done:**
+**Not done in that session (all done in the second session, below):**
 - Notebook re-execution: both builds were started (CPU, OMP_NUM_THREADS=8) and killed at the
   PI's request after about 1 h 50 min. The first attempt failed on the builders' 30-minute
   cell timeout (the analysis cell is slower than that on the loaded host); the second used
@@ -175,3 +175,36 @@ not-slow: 46 passed; the new slow/statistical tests and the notebook e2e test: 7
   regenerated CSVs/cells. Also fix the issue file's "26 to 106 sweeps" (actual 29 to 100)
   and "each ansatz 11 to 19" (extensive only) from the regenerated cell-007.
 - Full serial suite: started, killed at about 5% when the session ended.
+
+### Review round 1, second session (worker, 2026-11-22) — complete
+Branch `linear-variants-view-3` from 61c22a4 (head of `linear-variants-view-2`). Commits:
+- caff0c2: `--timeout SECONDS` option of the notebook builders (`build_spatial.build_main`,
+  `execute_notebook(timeout_s=...)`), replacing the uncommitted monkeypatch script, with
+  `tests/test_build_main.py` (3).
+- 0aca6ee: `ratios_per_doubling` and the per-doubling commutator key of `--report`.
+- eb60e83: `--report --tables`, the report's per-setting tables from the CSVs (`report_tables`),
+  and the relative tr Φ / P offset. Tests: `tests/test_linear_variants_summary.py` (3) and one
+  line in the notebook e2e test.
+- ce8a5ba: both notebooks re-executed (`--timeout 21600`, CPU, `OMP_NUM_THREADS=6`, defaults
+  otherwise; finite about 15 min, extensive about 70 min on a host at load 35 to 80), and the
+  CSVs regenerated from them.
+- 3795591: the report rewritten. Every significance statement is on the d² z scale with the
+  measured null tail. Shared seeds are stated with the `--correlations` numbers (finite 0.728
+  to 0.994; extensive 0.014 to 0.999, 8 of 15 above 0.7). The finite trace is 12 of 12
+  negative, |z| ≤ 1.54. At N = 64, finite width and SGLD step bias are untested alternatives;
+  N = 128 is below detection. The span evidence, the commutator factors (2.1, 2.1, 3.4, 2.0,
+  single realisations) and the 0.8312 of cell-013 and its test are included. The tables are
+  the verbatim output of `--report --tables`.
+- This record, and the sweep counts fixed above from cell-007.
+
+**ROOTs.** A listing of every file in both ROOTs (path, size, mtime;
+`tmp/root_before_*.txt`, `tmp/root_after_*.txt` of the worktree, not committed) is identical
+before and after the builds. Every reduction was a cache hit; nothing was written.
+
+**Tests.**
+- Full serial suite at 0aca6ee (`OMP_NUM_THREADS=4`, slow tests included, no xdist): 3627
+  passed in 3 h 0 min on the loaded host.
+- After eb60e83: `tests/test_build_linear_variants.py` and
+  `tests/test_linear_variants_summary.py`, 6 passed, including the slow notebook e2e test.
+  Later commits change only notebooks, CSVs and docs.
+- ruff check and ruff format --check are clean on every changed Python file.
