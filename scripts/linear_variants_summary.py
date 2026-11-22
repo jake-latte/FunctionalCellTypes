@@ -3,13 +3,14 @@ rows as CSV, and the derived numbers the results report quotes.
 
     uv run python scripts/linear_variants_summary.py NOTEBOOK.ipynb OUT.csv
     uv run python scripts/linear_variants_summary.py --report FINITE.csv EXTENSIVE.csv
+    uv run python scripts/linear_variants_summary.py --report --tables FINITE.csv EXTENSIVE.csv
     uv run python scripts/linear_variants_summary.py --correlations ROOT
 
 The first form reads the rows the notebook's summary cell displayed
 (`fct.linear_variants_view.summary_rows_of_notebook`), so the CSV holds exactly the numbers of
 the notebook. The second prints, from the two CSVs, every range, count and test statistic the
-report `docs/results/linear_variants_2026-11.md` quotes (`report_numbers`). The third prints
-how strongly the chains of the three tasks at one N are correlated (they share their seeds),
+report `docs/results/linear_variants_2026-11.md` quotes (`report_numbers`); the third, the
+report's per-setting tables (`report_tables`). The fourth prints how strongly the chains of the three tasks at one N are correlated (they share their seeds),
 from the cached sample reductions of a ROOT (read only).
 """
 
@@ -125,12 +126,15 @@ def report_numbers(finite: Sequence[Row], extensive: Sequence[Row]) -> dict[str,
         out[f"trace z Stouffer finite {task} (within task, seeds differ by N)"] = (
             f"{stouffer(z):+.2f}"
         )
+    put("trace offset finite (samples / mean field - 1)", finite,
+        lambda r: r["trace"] / r["trace_mf"] - 1, "+.2%")  # fmt: skip
     put("learned trace rise", both, lambda r: r["trace_mf"] / r["trace_prior"] - 1, ".0%")
     for r in _select(extensive, N=(64, 128)):
         lo, hi = r["phi_lo"], r["phi_hi"]
         out[f"phi extensive {r['task']} N={r['N']}"] = (
             f"{r['phi']:.2%} [{lo:.2%}, {hi:.2%}], z {r['phi_z']:.2f}, "
-            f"of learned {r['phi_of_learned']:.1%}, trace z {r['trace_z']:+.2f}"
+            f"of learned {r['phi_of_learned']:.1%}, trace z {r['trace_z']:+.2f}, "
+            f"trace offset {r['trace'] / r['trace_mf'] - 1:+.2%}"
         )
     put("outputs raw finite", finite, lambda r: r["outputs_raw"], ".1%")
     put("outputs raw extensive", extensive, lambda r: r["outputs_raw"], ".1%")
@@ -186,6 +190,81 @@ def _mir_gap(r: Row) -> tuple[float, float]:
     return gap, math.hypot(r["mir_corrected_se"], r["mir_corrected_prior_se"])
 
 
+def _table(header: Sequence[str], lines: Sequence[Sequence[str]]) -> str:
+    rows = [header, ["---"] * len(header), *lines]
+    return "\n".join("| " + " | ".join(r) + " |" for r in rows)
+
+
+def _interval(r: Row, name: str, spec: str) -> str:
+    """The debiased distance with its d² ± 2 SE interval and z."""
+    est, lo, hi, z = (r[f"{name}{s}"] for s in ("", "_lo", "_hi", "_z"))
+    return f"{est:{spec}} [{lo:{spec}}, {hi:{spec}}], z {z:+.2f}"
+
+
+SOLVED_HEADER = ["regime", "task", "N", "one sample", "posterior mean ± SE",
+                 "training-mean baseline", "unexplained", "margin (SE)"]  # fmt: skip
+MEANFIELD_HEADER = ["regime", "task", "N", "raw / noise", "debiased [d² ± 2 SE], z",
+                    "of learned", "tr Φ / P: samples ± SE vs mean field (z); prior",
+                    "outputs: debiased [d² ± 2 SE], z"]  # fmt: skip
+TUNING_HEADER = ["regime", "task", "N", "MIR corrected: samples / prior", "gap (SE)",
+                 "axis alignment: samples / prior", "MI-overlap contrast: samples / prior"]  # fmt: skip
+
+
+def _setting(r: Row) -> list[str]:
+    return [str(r["regime"]), str(r["task"]), str(r["N"])]
+
+
+def _solved_line(r: Row) -> list[str]:
+    unexplained = r["post_test_mse"] / r["zero_predictor_test_mse"]
+    return [
+        *_setting(r),
+        f"{r['single_test_mse']:.4f}",
+        f"{r['post_test_mse']:.4f} ± {r['post_test_mse_se']:.4f}",
+        f"{r['train_mean_predictor_test_mse']:.3f}",
+        f"{unexplained:.1%}",
+        f"{r['margin_se']:.0f}",
+    ]
+
+
+def _meanfield_line(r: Row) -> list[str]:
+    trace = f"{r['trace']:.4f} ± {r['trace_se']:.4f} vs {r['trace_mf']:.4f}"
+    return [
+        *_setting(r),
+        f"{r['phi_raw']:.2%} / {r['phi_noise']:.2%}",
+        _interval(r, "phi", ".2%"),
+        f"{r['phi_of_learned']:.1%}",
+        f"{trace} ({r['trace_z']:+.2f}); {r['trace_prior']:.4f}",
+        _interval(r, "outputs", ".1%"),
+    ]
+
+
+def _tuning_line(r: Row) -> list[str]:
+    samples = f"{r['mir_corrected']:.3f} ± {r['mir_corrected_se']:.3f}"
+    prior = f"{r['mir_corrected_prior']:.3f} ± {r['mir_corrected_prior_se']:.3f}"
+    gap, se = _mir_gap(r)
+    return [
+        *_setting(r),
+        f"{samples} / {prior}",
+        f"{gap / se:+.1f}",
+        f"{r['alignment']:.3f} / {r['alignment_prior']:.3f}",
+        f"{r['mi_contrast']:.2f} / {r['mi_contrast_prior']:.2f}",
+    ]
+
+
+def report_tables(rows: Sequence[Row]) -> str:
+    """The report's per-setting tables (sections 1, 5 and 2) as markdown, every entry read from
+    the summary rows, so the report holds no hand-copied number."""
+    sections = [
+        ("1. Solved?", SOLVED_HEADER, _solved_line),
+        ("5. The general mean field against the samples", MEANFIELD_HEADER, _meanfield_line),
+        ("2. Tuning", TUNING_HEADER, _tuning_line),
+    ]
+    return "\n\n".join(
+        f"### {title}\n\n{_table(header, [line(r) for r in rows])}"
+        for title, header, line in sections
+    )
+
+
 def chain_trace_correlations(root: Path) -> dict[int, dict[str, float]]:
     """Per width N, the correlation over chains of each chain's mean tr Φ / P between every
     pair of tasks. The tasks at one N share the network seeds, so their chains are not
@@ -215,16 +294,26 @@ def main() -> None:
     )  # fmt: skip
     parser.add_argument("--report", action="store_true", help="print the report's numbers")
     parser.add_argument(
+        "--tables", action="store_true",
+        help="with --report: print the report's per-setting tables (markdown) instead",
+    )  # fmt: skip
+    parser.add_argument(
         "--correlations", action="store_true",
         help="print the per-chain tr Φ / P correlations between the tasks at each N",
     )  # fmt: skip
     args = parser.parse_args()
+    if args.tables and not args.report:
+        parser.error("--tables goes with --report")
     expected = 1 if args.correlations else 2
     if len(args.inputs) != expected:
         parser.error(f"expected {expected} paths, got {len(args.inputs)}")
     if args.correlations:
         for N, pairs in chain_trace_correlations(*args.inputs).items():
             print(f"N = {N}: " + ", ".join(f"{k} {v:.3f}" for k, v in pairs.items()))
+        return
+    if args.report and args.tables:
+        finite, extensive = map(read_csv, args.inputs)
+        print(report_tables([*finite, *extensive]))
         return
     if args.report:
         for key, value in report_numbers(*map(read_csv, args.inputs)).items():

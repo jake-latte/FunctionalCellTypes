@@ -73,3 +73,4 @@ def test_the_notebook_executes_end_to_end_on_the_tiny_finite_run(
     assert [r["post_test_mse"] for r in back] == [r["post_test_mse"] for r in rows]
     numbers = lvs.report_numbers(back, back)
     assert numbers["solved"].endswith("of 12")
+    assert lvs.report_tables(back).count("| finite | (i) | 8 |") == 3
