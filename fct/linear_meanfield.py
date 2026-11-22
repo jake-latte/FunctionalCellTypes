@@ -119,11 +119,12 @@ LEARNED_FLOOR_EPS = 100.0
 # How a sweep may be accelerated: Anderson extrapolation over the last steps, or not at all (the
 # damped Picard iteration alone).
 ACCELERATIONS = ("anderson", "none")
-# Singular values of the matrix of residual differences below ANDERSON_RCOND times its largest
-# are dropped from the extrapolation's least-squares fit (and from the Ritz estimate of the
-# contraction). Near convergence the differences become nearly collinear and their round-off is
-# about eps / residual relative to them; at a residual of 1e-10 that is 1e-6, so 1e-10 keeps
-# every direction that carries information while bounding the coefficients.
+# Singular values of the matrix of residual differences at or below ANDERSON_RCOND times its
+# largest are dropped from the extrapolation's least-squares fit (and from the Ritz estimate of
+# the contraction): near convergence the differences become nearly collinear, and an exactly or
+# numerically dependent direction would give unbounded coefficients. The cutoff is deliberately
+# loose: a direction above it that is mostly round-off gives a poor extrapolation, which the
+# safeguard (`improves`) refuses at the cost of one evaluation.
 ANDERSON_RCOND = 1e-10
 
 
@@ -533,7 +534,7 @@ def _columns(tensors: Sequence[torch.Tensor]) -> torch.Tensor:
 
 def _truncated_svd(M: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
     """The thin SVD of M without the singular values at or below ANDERSON_RCOND times the
-    largest (all of them when M = 0)."""
+    largest (with none left when M = 0)."""
     U, S, Vh = torch.linalg.svd(M, full_matrices=False)
     keep = S > ANDERSON_RCOND * S[0]
     return U[:, keep], S[keep], Vh[keep]
