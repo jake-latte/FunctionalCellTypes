@@ -39,9 +39,12 @@ The iteration (`solve_ansatz`) is that of `fct.linear_meanfield._iterate` on the
 residual max_l ||φ^a_l - φ_l|| / ||φ_l|| (φ^a the kernels (a) gives at G(φ)), sweeps
 h ← (1 - η)h + η G(φ(h)) with η halved on a non-normalisable point or a residual above both tol
 and the largest of the last RESID_WINDOW accepted sweeps, the same infinite-residual guard, and
-converged below tol. The same rules from the same start take the same path where the general
-iteration stays diagonal, so the two land on the same branch of the per-mode equations (which
-for L ≥ 2 need not have one root). A sweep costs O(L P) (plus an r × r Cholesky in layer 1 of a
+converged below tol. It is never accelerated: `settings.accel` and `settings.depth` are not
+read. The same rules from the same start take the same path where the general iteration under
+accel "none" stays diagonal, so the two land on the same branch of the per-mode equations (which
+for L ≥ 2 need not have one root). The general solve's default Anderson acceleration keeps its
+iterates diagonal too (they are combinations of diagonal ones) but takes another path to the
+saddle point. A sweep costs O(L P) (plus an r × r Cholesky in layer 1 of a
 coupled basis) instead of O(L r³).
 """
 

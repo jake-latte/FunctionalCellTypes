@@ -356,7 +356,7 @@ def check_iteration() -> list[Row]:
             "lam": prob.rate_tilt,
             "c": prob.learning_prefactor,
         }
-        code = code_history(reduced, lin.IterationSettings(1e-9, 1.0, 1e-6, 5000))
+        code = code_history(reduced, lin.IterationSettings(1e-9, 1.0, 1e-6, 5000, accel="none"))
         mine = np_iterate(p, 1e-9, 1.0, 1e-6, 5000)
         same = len(code) == len(mine) and all(a[1:] == b[1:] for a, b in zip(code, mine))
         rows.append(
@@ -515,8 +515,10 @@ def check_error_estimate_and_learned(ysc: float, abs_tol: float) -> list[Row]:
     X = U * (torch.tensor(x_eig, dtype=F64) * P).sqrt()
     Y = U * torch.tensor(y_eig, dtype=F64).sqrt()
     prob = lin.LinearProblem(X @ X.T / P, Y, 3, 50.0, 1.0, 0.4, 0.2, 0.5, gamma=0.0)
-    loose = lin.IterationSettings(1e-8, 1.0, 1e-6, 20000)
-    tight = lin.IterationSettings(1e-14, 1.0, 1e-6, 200000)
+    # The note's iteration and its error estimate are the damped Picard iteration's (accel
+    # "none"); the accelerated one is described in the note's section on it.
+    loose = lin.IterationSettings(1e-8, 1.0, 1e-6, 20000, accel="none")
+    tight = lin.IterationSettings(1e-14, 1.0, 1e-6, 200000, accel="none")
     ref_t, ref_l = lin.reference_saddle(prob, tight), lin.reference_saddle(prob, loose)
     sweeps = []
     pt_l = solve_quietly(prob, loose, ref_l, lambda k, sw: sweeps.append(sw))

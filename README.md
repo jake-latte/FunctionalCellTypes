@@ -298,8 +298,10 @@ holds the problem (points, `beta`, prior, `alpha`, rate tilt); how it is solved 
 `meanfield.solver`. `solve` solves only a linear network (`net.phi=id`), exactly: the Gaussian
 single site needs no sampling, and the saddle-point equations are iterated from the prior with
 a damping that is halved whenever a sweep loses normalisability or raises the residual
-(`meanfield.solver.linear_tol`, `linear_eta`, `linear_eta_min`, `linear_max_sweeps`); it
-raises `UnconvergedSolveError` at the damping floor or the sweep cap. Any other `net.phi`, and
+(`meanfield.solver.linear_tol`, `linear_eta`, `linear_eta_min`, `linear_max_sweeps`), each
+sweep first tried as an Anderson extrapolation over the last `linear_anderson_depth` sweeps
+(`linear_accel=anderson`, the default; `none` is the damped iteration alone); it raises
+`UnconvergedSolveError` at the damping floor or the sweep cap. Any other `net.phi`, and
 `meanfield.linear_single_site=sampled`, fail with a one-line error before anything is done.
 The sampler settings (`meanfield.solver.sampler`, `n_chains`, ...) configure the sampled
 solver, which the CLI does not reach for now. A `config.json` in the older flat layout still

@@ -115,9 +115,11 @@ HISTORY_KEYS = (
 NET_KEYS = ("align_net", "dist_net")
 # The history of an exact linear solve, one entry per accepted sweep ("outer_step" is the
 # sweep): the saddle-point residual and the kernel change per unit damping, per layer; the
-# damping and how often it was halved before the sweep was accepted; an estimate of the
-# kernels' error, residual / (1 - rho) (linear_tol bounds the residual, not the error); the
-# learned part
+# damping and how often it was halved before the sweep was accepted; whether the sweep was an
+# Anderson extrapolation (exact_accel; False for a damped Picard sweep, which under
+# linear_accel "anderson" is the first sweep and every sweep after a refused extrapolation); an
+# estimate of the kernels' error, residual / (1 - rho) (linear_tol bounds the residual, not the
+# error); the learned part
 # ||Phi - Phi_prior|| / ||Phi|| per layer against the saddle point without data, whether it is
 # above its round-off (`fct.linear_meanfield.learned_floor`) per layer, and whether that Y = 0 solve
 # converged (if not, the learned part is NaN); the readout determinant term
@@ -125,7 +127,7 @@ NET_KEYS = ("align_net", "dist_net")
 # the net). See `fct.linear_meanfield`.
 EXACT_HISTORY_KEYS = (
     "outer_step", "time", "exact_resid", "exact_step", "exact_eta", "exact_n_halved",
-    "exact_error_estimate", "exact_learned", "exact_learned_resolved", "exact_prior_converged",
+    "exact_accel", "exact_error_estimate", "exact_learned", "exact_learned_resolved", "exact_prior_converged",
     "s_det", "train_mse_theory",
     "train_mse_net", "align_net", "dist_net",
 )  # fmt: skip
@@ -1795,10 +1797,13 @@ def solve(
 
     Convergence: γ A feeds Φ_L back into the last tilt with a gain of about γ (Φ_L / (α + Φ_L))²
     per sweep. Where α is comparable with the kernels this is harmless; at γ near 1 with α far
-    below them and L >= 2 the contraction per sweep tends to 1 and the iteration runs to
-    linear_max_sweeps, the Y = 0 reference solve first and then the data solve, before raising
-    UnconvergedSolveError. (The per-mode saddle point itself is unique for every γ at L = 1.)
-    A faster iteration there is the follow-up item linear-meanfield-convergence.
+    below them the damped Picard iteration's contraction per sweep tends to 1, and alone
+    (cfg.solver.linear_accel "none") it can run to linear_max_sweeps, the Y = 0 reference solve
+    first and then the data solve, before raising UnconvergedSolveError. (The per-mode saddle
+    point itself is unique for every γ at L = 1.) The default, linear_accel "anderson",
+    extrapolates over the last linear_anderson_depth sweeps (`fct.linear_meanfield._iterate`)
+    and converges there in tens to hundreds of sweeps instead of thousands; the history's
+    exact_accel says which sweeps were extrapolated.
 
     final.pt records the action version, the number of points, gamma and the effective constants
     (and the gain while the cfg leaves alpha or learning_prefactor to it, `_provenance`). A
@@ -1865,7 +1870,12 @@ def _linear_problem(prob: _Problem) -> lin.LinearProblem:
 
 def _iteration_settings(c: SolverConfig) -> lin.IterationSettings:
     return lin.IterationSettings(
-        tol=c.linear_tol, eta=c.linear_eta, eta_min=c.linear_eta_min, max_sweeps=c.linear_max_sweeps
+        tol=c.linear_tol,
+        eta=c.linear_eta,
+        eta_min=c.linear_eta_min,
+        max_sweeps=c.linear_max_sweeps,
+        accel=c.linear_accel,
+        depth=c.linear_anderson_depth,
     )
 
 
@@ -1890,6 +1900,7 @@ def _exact_record(
         "exact_prior_converged": sweep.prior_converged,
         "exact_eta": sweep.eta,
         "exact_n_halved": sweep.n_halved,
+        "exact_accel": sweep.accelerated,
         "s_det": sweep.s_det,
         "train_mse_theory": _learning_pieces(prob, Phi[-1])[3],
         "train_mse_net": mse_net,
@@ -1921,6 +1932,7 @@ def _solve_exact(
             log(
                 f"sweep {k}: residual {sweep.point.resid.max():.3g}, kernel change per unit "
                 f"damping {sweep.step.max():.3g}, eta {sweep.eta:g}"
+                + (" (Anderson)" if sweep.accelerated else "")
             )
         if on_outer is not None:
             p = sweep.point

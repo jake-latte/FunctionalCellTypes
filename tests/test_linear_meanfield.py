@@ -599,6 +599,13 @@ def kernel_error(Phi, ref):
 SLOW = {"prior_scale": 50.0, "alpha": 0.4, "learning_prefactor": 0.5, "rate_tilt": 0.2}
 
 
+def picard(cfg: MeanFieldConfig) -> MeanFieldConfig:
+    """cfg solved by the damped Picard iteration alone (linear_accel "none"), whose geometric
+    convergence the error estimate's rho and the learned part's cancellation below describe;
+    tests/test_linear_anderson.py covers both under the default acceleration."""
+    return cfg.model_copy(update={"solver": cfg.solver.model_copy(update={"linear_accel": "none"})})
+
+
 @pytest.mark.parametrize("L", [2, 3])
 def test_the_saddle_point_without_data_matches_the_per_mode_oracle(L):
     """Y = 0 with a rate tilt: (b) carries the tilt back through the layers, so this is not the
@@ -629,7 +636,7 @@ def test_the_learned_part_is_accurate_far_below_the_kernels_error_by_cancellatio
     error is 1e-9."""
     X, Y, U = orthonormal_teacher(10, 6, X_EIG, Y_EIG, seed=3)
     weak = 1e-6
-    result = solve_id(X, weak**0.5 * Y, 3, constants(**SLOW), gamma=0.0)
+    result = solve_id(X, weak**0.5 * Y, 3, picard(constants(**SLOW)), gamma=0.0)
     ref = oracle_kernels(U, X_EIG, [weak * y for y in Y_EIG], 3, 50.0, 1.0, 0.4, 0.5, 0.2)
     ref0 = oracle_kernels(U, X_EIG, [0.0] * 10, 3, 50.0, 1.0, 0.4, 0.5, 0.2)
     assert kernel_error(result.Phi, ref) > 10 * 1e-10  # far above linear_tol
@@ -642,7 +649,7 @@ def test_the_error_estimate_follows_the_kernels_error_at_slow_contraction():
     """linear_tol bounds the residual, not the error: the kernels' error is about
     residual / (1 - rho), and exact_error_estimate tracks it (here within a factor of 3)."""
     X, Y, U = orthonormal_teacher(10, 6, X_EIG, Y_EIG, seed=3)
-    result = solve_id(X, Y, 3, constants(**SLOW), gamma=0.0)
+    result = solve_id(X, Y, 3, picard(constants(**SLOW)), gamma=0.0)
     ref = oracle_kernels(U, X_EIG, Y_EIG, 3, 50.0, 1.0, 0.4, 0.5, 0.2)
     error, estimate = kernel_error(result.Phi, ref), result.history["exact_error_estimate"][-1]
     assert error > 5e-10  # five times linear_tol

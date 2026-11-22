@@ -24,7 +24,7 @@ fct/
   hmc.py           # SingleSiteHMC sampler, the pure single-site density pieces, linear-algebra helpers
   importance.py    # ImportanceSampler: self-normalised IS of the single-site density from the prior
   meanfield.py     # saddle-point solver: the exact linear solve (public), the sampled Algorithm 1 with checkpoint / resume (private)
-  linear_meanfield.py  # the exact linear saddle point: damped fixed-point iteration, pure computation
+  linear_meanfield.py  # the exact linear saddle point: damped fixed-point iteration, Anderson-accelerated, pure computation
   ansatz_meanfield.py  # the ansatz-restricted linear saddle point: kernels diagonal in a fixed basis (XX^T's or YY^T's eigenbasis), per-mode equations, distance from the general solve (pure)
   analyse.py       # pure analysis functions + cached wrappers
   modularity.py    # neuron-factor mutual information, preference, MIR (pure)
@@ -139,8 +139,9 @@ parent is None (an unset `spatial` section). A new field of this kind is a new t
 
 The meanfield section enters every hash as `MeanFieldConfig.hash_payload(net.phi)`, not as its nested dump. For an
 exact linear solve (`net.phi = "id"` and `linear_single_site = "exact"`, `MeanFieldConfig.is_exact_linear`) it is the
-problem fields and `config.EXACT_LINEAR_FIELDS` (`linear_tol`, `linear_eta`, `linear_eta_min`, `linear_max_sweeps`) and
-nothing about the sampler; no other payload holds those four. `linear_single_site` enters any payload only at
+problem fields and `config.EXACT_LINEAR_FIELDS` (`linear_tol`, `linear_eta`, `linear_eta_min`, `linear_max_sweeps`,
+`linear_accel`, and `linear_anderson_depth` only under `linear_accel = "anderson"`, the only iteration that reads it) and
+nothing about the sampler; no other payload holds those six. `linear_single_site` enters any payload only at
 `"sampled"`. Otherwise (every other activation, whose caches were written by the sampled solver) it is, unchanged: the problem fields
 and the solver fields that existed before the sampler choice (`config.LEGACY_SOLVER_FIELDS`, `log_int` and `save_int`
 included) in one flat dict, which is how the section was hashed before it was split. The step-control fields
@@ -881,16 +882,22 @@ class SampledLinearSingleSiteDisabled(NotImplementedError)   # phi = id with mea
 def require_exact_linear(phi: Activation | str, cfg: MeanFieldConfig) -> None   # raises the two above; solve,
     # run_meanfield, `fct solve` (before the net is loaded) and exp.run_setting(stage="solve") (before anything is written) call it first
 EXACT_HISTORY_KEYS = ("outer_step", "time", "exact_resid", "exact_step", "exact_eta", "exact_n_halved",
-                      "exact_error_estimate", "exact_learned", "exact_learned_resolved",
+                      "exact_accel", "exact_error_estimate", "exact_learned", "exact_learned_resolved",
                       "exact_prior_converged", "s_det",
                       "train_mse_theory", "train_mse_net", "align_net", "dist_net")   # NET_KEYS only with a net
     # s_det = (gamma / 2) log det(I + Phi_L / alpha), the readout determinant term of the action at the sweep's kernels
     # (evaluated on the r x r range block; 0 at gamma = 0); the sampled history carries it too, next to trace_term and
     # learning_term
+    # exact_accel: whether the sweep was an Anderson extrapolation (False for a damped Picard sweep: always under
+    # linear_accel "none"; under "anderson" the first sweep and every sweep after a refused extrapolation).
     # linear_tol is a threshold on the residual, not on the kernels' error: at slow contraction (L >= 2 with a rate
-    # tilt) the error is about residual / (1 - rho), ten to a thousand times linear_tol; exact_error_estimate is that,
-    # with rho from the ratio of the last 10 residuals (NaN before three sweeps, inf if they did not fall; unreliable
-    # while the damping is being halved, for oscillating residuals and at round-off).
+    # tilt) the error is about residual / (1 - rho), rho the Picard map's contraction, ten to a thousand times
+    # linear_tol; exact_error_estimate is that. Under "none" rho is the ratio of the last 10 residuals (NaN before
+    # three sweeps, inf if they did not fall; unreliable while the damping is being halved, for oscillating residuals
+    # and at round-off). Under "anderson" the residuals fall at the accelerated rate, not at rho, so the estimate is
+    # residual / min |mu| (linear_meanfield.picard_amplification), mu the Ritz values of J - I, J the Picard map's
+    # Jacobian, on the span of the extrapolation memory's iterate differences (Delta F ~ (J - I) Delta X): about
+    # residual * ||(I - J)^-1||, 1 / (1 - rho) for one real slow mode; NaN at the first sweep.
     # exact_learned = ||Phi - Phi_prior|| / ||Phi|| per layer, Phi_prior the saddle point without data (the same
     # iteration at Y = 0, linear_meanfield.reference_saddle, solved first and logged, before history["time"] starts;
     # not the kernels at Phi_hat = 0, which (b) moves under a rate tilt). It relies on the two solves' errors
@@ -913,17 +920,30 @@ def solve(X, Y, L, lambda_w, lambda_r, phi, g, cfg: MeanFieldConfig, net=None, l
     # D_out / net.N. ValueError unless gamma is a finite real >= 0 (a bool or a string is refused). All P rows of X, Y
     # are solved on and alpha is computed from that P. Convergence: gamma A feeds Phi_L back into the last tilt with a
     # gain of about gamma (Phi_L / (alpha + Phi_L))^2 per sweep, harmless where alpha is comparable with the kernels.
-    # At gamma near 1 with alpha far below them and L >= 2 the contraction per sweep tends to 1: the Y = 0 reference
-    # solve and then the data solve each run to linear_max_sweeps before UnconvergedSolveError. (At L = 1 the per-mode
-    # saddle point is unique for every gamma.) A faster iteration there is the follow-up item
-    # linear-meanfield-convergence.
+    # At gamma near 1 with alpha far below them the damped Picard iteration's contraction per sweep tends to 1, and
+    # alone (linear_accel "none") the Y = 0 reference solve and then the data solve can each run to linear_max_sweeps
+    # before UnconvergedSolveError. (At L = 1 the per-mode saddle point is unique for every gamma.) The default,
+    # linear_accel "anderson", accelerates the iteration (below) and converges there in tens to hundreds of sweeps.
     # The exact linear solve: require_exact_linear first, then `linear_meanfield.solve_linear` on the problem
     # constants (_make_problem). It iterates on the r x r range block of Phi0 (r = rank, eigenvalues above
     # linear_meanfield.RANK_RTOL = 1e-12 of the largest) and lifts the result; Phi_hat's null blocks come from the
     # closed-form block solution of (b), (c) (they affect no kernel). Line search: the saddle residual against the
     # largest of the last 10 accepted sweeps (`_acceptable`): a finite residual must be at most max(that, linear_tol);
     # an infinite one (the implied tilts not normalisable) is taken only while that window holds another; 50 of the last
-    # 100 accepted sweeps with infinite residuals raise (`_check_infinite_residuals`, naming the layers). Result: Phi, Phi_hat = G(Phi) (the tilts (b)/(c) of the returned kernels), a history
+    # 100 accepted sweeps with infinite residuals raise (`_check_infinite_residuals`, naming the layers).
+    # Acceleration (linear_accel "anderson", `linear_meanfield._iterate`): a memory of the last linear_anderson_depth + 1
+    # iterates Phi_hat and their fixed-point residuals G(Phi(Phi_hat)) - Phi_hat (all layers stacked, Frobenius
+    # inner product, r x r blocks). A sweep is first tried as the type-II Anderson iterate
+    # x + beta f - (Delta X + beta Delta F) theta, theta = argmin ||f - Delta F theta|| (truncated SVD, singular values
+    # above ANDERSON_RCOND = 1e-10 of the largest), beta = the current damping (theta = 0 is the damped sweep). The
+    # iterate is a combination of symmetric tilts, so symmetric; the kernels (a) of normalisable tilts are positive
+    # definite by construction, so nothing needs projecting: an iterate whose tilts are not finite or not normalisable
+    # is refused, as is one whose residual is not finite and below the current residual. A refusal restarts the
+    # memory at the current point, preceded by the refused point when its residual is finite (it was evaluated
+    # anyway, and without it the memory holds one difference after every refusal, which at a contraction close to 1
+    # keeps missing by a little), and takes the damped sweep instead (with its halving and window rules). The
+    # stopping rule (residual < linear_tol) is the same for both kinds of sweep: the residual is a property of the
+    # point, not of how it was reached. Result: Phi, Phi_hat = G(Phi) (the tilts (b)/(c) of the returned kernels), a history
     # of EXACT_HISTORY_KEYS (one entry per sweep), samplers = []. UnconvergedSolveError at the damping floor, the sweep
     # cap, a prior that is not normalisable, or when the tilts keep failing to be normalisable
     # (`_check_infinite_residuals`). With checkpoint_dir: final.pt if present (logged "loaded finished
@@ -1166,7 +1186,10 @@ class AnsatzResult: problem; U; phi (L, P); h (L, P) = G(phi); decoupled: bool; 
 def solve_ansatz(prob, U, settings: IterationSettings) -> AnsatzResult
     # the damped iteration of linear_meanfield._iterate on (phi, h), same rules (start h = 0, halve eta on a
     # non-normalisable point or a residual above tol and the window's largest, the infinite-residual guard), so it
-    # takes the general iteration's path where that stays diagonal and lands on its branch; O(L P) per sweep.
+    # takes the general iteration's path under linear_accel "none" where that stays diagonal and lands on its branch;
+    # O(L P) per sweep. It is never accelerated (settings.accel and depth are not read). The accelerated general
+    # solve stays diagonal too (its iterates are combinations of diagonal ones) but takes another path; where the
+    # per-mode roots are unique, or both iterations reach the same branch, the solutions agree (tested).
     # ValueError for a basis that is not P x P orthonormal (ORTHONORMAL_ATOL = 1e-10); LinearIterationError as solve_linear
 def predictor(prob, Phi_last) -> Tensor     # f = Phi_L (alpha I + Phi_L)^-1 Y; train_mse(prob, Phi_last) its mean square error
 @dataclass(frozen=True)

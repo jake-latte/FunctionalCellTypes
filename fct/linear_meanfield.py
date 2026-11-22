@@ -39,6 +39,20 @@ residual: it is taken only while the window holds another (`_acceptable`), and M
 of them among the last INF_WINDOW accepted sweeps raise (`_check_infinite_residuals`). It
 converges when the residual is below linear_tol. η does not grow back after a halving.
 
+Acceleration (settings.accel "anderson", the default; "none" is the damped iteration above
+alone). Where the Picard map Φ̂ ↦ G(Φ(Φ̂)) contracts by nearly 1 per sweep (γ near 1 with α far
+below the kernels: γA feeds Φ_L back into the last tilt with a gain of about γ(Φ_L/(α + Φ_L))²)
+the damped iteration takes thousands of sweeps. A memory of the last depth + 1 iterates Φ̂ and
+their residuals G - Φ̂ (all layers stacked, Frobenius inner product) gives the type-II Anderson
+iterate (`anderson_extrapolate`); a sweep is first tried there (`anderson_trial`). The iterate is
+a combination of symmetric tilts, so symmetric, and the kernels (a) of normalisable tilts are
+positive definite by construction, so nothing is projected: the extrapolation is refused when
+its tilts are not finite or not normalisable, or when its residual is not finite and below the
+current one (`improves`). A refusal restarts the memory at the current point, keeping the
+refused point if its residual is finite (`restart`), and the damped sweep is taken instead. The
+convergence test is the same for both kinds of sweep: the residual belongs to the point, not to
+how it was reached.
+
 Residual and error. linear_tol bounds the residual, not the kernels' error. Near the saddle
 point the iteration contracts by some ρ < 1 per sweep, and the error is about
 residual / (1 - ρ): at L ≥ 2 with a rate tilt ρ can be 0.9 to 0.999, and the error ten to a
@@ -46,7 +60,11 @@ thousand times linear_tol. `Sweep.error_estimate` is residual / (1 - ρ̂), ρ̂
 successive residuals over the last RESID_WINDOW accepted sweeps (`error_estimate`); NaN before
 three sweeps, inf if the residuals did not fall. It assumes one real slow mode and a steady
 damping: it is unreliable while η is being halved, when the residuals oscillate (complex
-eigenvalues), and at round-off, where the ratios are noise.
+eigenvalues), and at round-off, where the ratios are noise. Under acceleration the residuals
+fall faster than ρ per sweep, so their ratios would understate the error; the estimate is then
+residual / min |μ| (`picard_amplification`), μ the Ritz values of J - I (J the Jacobian of the
+Picard map) on the span of the memory's iterate differences: residual · ||(I - J)⁻¹|| to first
+order, residual / (1 - ρ) for one real slow mode. NaN at the first sweep.
 
 The learned part. `Sweep.learned` is ||Φ_l - Φ_prior,l|| / ||Φ_l||, the part of the kernels the
 data moved, against the saddle point without data Φ_prior: the same iteration at Y = 0
@@ -55,7 +73,11 @@ layers through (b) (at Y = 0, Φ̂_{L-1} = s λ_r (I + λ_r Σ_L)⁻¹ ≠ 0). I
 absolute, not relative: the data solve and the Y = 0 solve converge along the same slow
 direction, so their errors cancel in the difference only if both stop at the same point of their
 convergence (the same sweep, at the same residual); then it is much smaller than the kernels'
-error (tested against a per-mode oracle), otherwise it keeps an error of order linear_tol. Its
+error (tested against a per-mode oracle), otherwise it keeps an error of order linear_tol.
+Extrapolated sweeps do not converge geometrically; with weak data the two accelerated solves
+still take nearly the same path and much of the cancellation survives (measured: a relative
+4.5e-6 on a learned part of 1e-7, against 3.4e-8 without acceleration, both far below the
+kernels' own errors), but it is not guaranteed. Its
 round-off is resolved only above `learned_floor` = LEARNED_FLOOR_EPS · eps; below it the answer
 is the saddle point without data to working precision, which `solve_linear` warns about
 (PriorToWorkingPrecisionWarning). If the Y = 0 solve does not converge, the learned part is
@@ -94,6 +116,15 @@ RANK_RTOL = 1e-12
 # to L = 5 (learned parts of 3e-16 to 6.5e-15 where the oracle gives 1e-20 or less); 100 eps
 # (2.2e-14) leaves a factor of 3 above that.
 LEARNED_FLOOR_EPS = 100.0
+# How a sweep may be accelerated: Anderson extrapolation over the last steps, or not at all (the
+# damped Picard iteration alone).
+ACCELERATIONS = ("anderson", "none")
+# Singular values of the matrix of residual differences below ANDERSON_RCOND times its largest
+# are dropped from the extrapolation's least-squares fit (and from the Ritz estimate of the
+# contraction). Near convergence the differences become nearly collinear and their round-off is
+# about eps / residual relative to them; at a residual of 1e-10 that is 1e-6, so 1e-10 keeps
+# every direction that carries information while bounding the coefficients.
+ANDERSON_RCOND = 1e-10
 
 
 class PriorToWorkingPrecisionWarning(RuntimeWarning):
@@ -160,10 +191,22 @@ class Basis:
 
 @dataclass(frozen=True)
 class IterationSettings:
+    """The settings of `_iterate` (SolverConfig's linear_* fields): the residual threshold, the
+    starting damping and its floor, the sweep cap, and the acceleration ("anderson" or "none",
+    ACCELERATIONS) with the number of past steps its extrapolation combines (`depth`)."""
+
     tol: float
     eta: float  # the starting damping
     eta_min: float
     max_sweeps: int
+    accel: str = "anderson"
+    depth: int = 5
+
+    def __post_init__(self) -> None:
+        if self.accel not in ACCELERATIONS:
+            raise ValueError(f"accel must be one of {ACCELERATIONS}, got {self.accel!r}")
+        if isinstance(self.depth, bool) or not isinstance(self.depth, int) or self.depth < 1:
+            raise ValueError(f"depth must be an integer >= 1, got {self.depth!r}")
 
 
 @dataclass(frozen=True)
@@ -183,7 +226,8 @@ class Point:
 @dataclass(frozen=True)
 class Sweep:
     """An accepted sweep: the point it reached; the kernel change ||ΔΦ_l|| / (η ||Φ_l||) per
-    layer it made; the damping η it was taken with and how often η was halved before; the
+    layer it made; the damping η it was taken with (for an extrapolation, its mixing β = η)
+    and how often η was halved before; whether it was an Anderson extrapolation; the
     estimate residual / (1 - ρ̂) of the kernels' error (`error_estimate`); and, filled by
     `solve_linear`, the learned part ||Φ_l - Φ_prior,l|| / ||Φ_l|| against the saddle point
     without data, whether it is above `learned_floor`, whether that Y = 0 solve converged
@@ -195,6 +239,7 @@ class Sweep:
     eta: float
     n_halved: int
     error_estimate: float = float("nan")
+    accelerated: bool = False  # an Anderson extrapolation (n_halved 0), not a damped sweep
     learned: np.ndarray | None = None  # (L,)
     learned_resolved: np.ndarray | None = None  # (L,) bool
     prior_converged: bool | None = None
@@ -471,24 +516,140 @@ def _start(prob: LinearProblem) -> Point:
         ) from None
 
 
+# ----------------------------------------------------------------------------- the acceleration
+# A past iterate Φ̂ and its fixed-point residual G(Φ(Φ̂)) - Φ̂, both (L, n, n).
+Step = tuple[torch.Tensor, torch.Tensor]
+
+
+def _step_of(point: Point) -> Step:
+    return point.Phi_hat, point.Phi_hat_new - point.Phi_hat
+
+
+def _columns(tensors: Sequence[torch.Tensor]) -> torch.Tensor:
+    """The tensors flattened into the columns of one matrix (the Frobenius inner product of the
+    stacked layers)."""
+    return torch.stack([t.reshape(-1) for t in tensors], dim=1)
+
+
+def _truncated_svd(M: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
+    """The thin SVD of M without the singular values at or below ANDERSON_RCOND times the
+    largest (all of them when M = 0)."""
+    U, S, Vh = torch.linalg.svd(M, full_matrices=False)
+    keep = S > ANDERSON_RCOND * S[0]
+    return U[:, keep], S[keep], Vh[keep]
+
+
+def _differences(memory: Sequence[Step]) -> tuple[torch.Tensor, torch.Tensor]:
+    """ΔX and ΔF: the differences of successive iterates and of their residuals, as columns."""
+    X = _columns([x for x, _ in memory])
+    F = _columns([f for _, f in memory])
+    return X.diff(dim=1), F.diff(dim=1)
+
+
+def anderson_extrapolate(memory: Sequence[Step], beta: float) -> torch.Tensor:
+    """The type-II Anderson iterate from the past steps (oldest first, at least two):
+    x + β f - (ΔX + β ΔF) θ, θ minimising ||f - ΔF θ|| (truncated SVD, ANDERSON_RCOND), with
+    (x, f) the last step. With θ = 0 it is the damped Picard step x + β f. A combination of
+    symmetric matrices, so symmetric; whether its kernels exist is for `evaluate` to say."""
+    dX, dF = _differences(memory)
+    x, f = memory[-1]
+    U, S, Vh = _truncated_svd(dF)
+    theta = Vh.mT @ ((U.mT @ f.reshape(-1)) / S)
+    new = x.reshape(-1) + beta * f.reshape(-1) - (dX + beta * dF) @ theta
+    return _sym(new.reshape(x.shape))
+
+
+def picard_amplification(memory: Sequence[Step]) -> float:
+    """1 / min |μ|, μ the Ritz values of J - I on the span of the past iterate differences
+    (J the Jacobian of the Picard map Φ̂ ↦ G(Φ(Φ̂)); ΔF ≈ (J - I) ΔX): about ||(I - J)⁻¹||,
+    which turns a residual into an error. For a real slow eigenvalue ρ of J it is 1 / (1 - ρ),
+    the factor of `error_estimate`, here read from the steps instead of from the residuals'
+    rate of fall, which under acceleration is not the Picard map's. NaN without a difference,
+    inf if some μ is 0."""
+    if len(memory) < 2:
+        return float("nan")
+    dX, dF = _differences(memory)
+    U, S, Vh = _truncated_svd(dX)
+    if S.numel() == 0:
+        return float("nan")
+    H = (U.mT @ dF @ Vh.mT) / S  # J - I in the orthonormal basis U of span ΔX
+    smallest = np.abs(np.linalg.eigvals(H.cpu().numpy())).min()
+    return float("inf") if smallest == 0 else float(1.0 / smallest)
+
+
+def anderson_trial(prob: LinearProblem, memory: Sequence[Step], eta: float) -> Point | None:
+    """The point of the Anderson iterate of `memory` with the mixing β = η, or None when its
+    tilts are not finite or their kernels do not exist (not normalisable)."""
+    tilts_new = anderson_extrapolate(memory, eta)
+    if not torch.isfinite(tilts_new).all():
+        return None
+    try:
+        return evaluate(prob, tilts_new)
+    except NotNormalisable:
+        return None
+
+
+def improves(there: Point | None, here: Point) -> bool:
+    """Whether an extrapolated point is taken: its residual is finite and below the residual
+    at `here` (strictly: unlike a damped sweep, which `_acceptable` judges against a window, an
+    extrapolation must make progress at once)."""
+    if there is None:
+        return False
+    r = float(there.resid.max())
+    return bool(np.isfinite(r) and r < float(here.resid.max()))
+
+
+def restart(memory: deque[Step], here: Point, refused: Point | None) -> None:
+    """Restart the memory after a refused extrapolation: at `here`, preceded by the refused
+    point when it has a finite residual. That point was evaluated anyway, and its step is as
+    good a secant of the map as any; without it the memory would hold one difference after
+    every refusal, and where the extrapolations keep missing by a little (a contraction close
+    to 1) the iteration would never build up more."""
+    memory.clear()
+    if refused is not None and np.isfinite(refused.resid).all():
+        memory.append(_step_of(refused))
+    memory.append(_step_of(here))
+
+
 def _iterate(
     prob: LinearProblem,
     settings: IterationSettings,
     on_sweep: Callable[[int, Sweep], object] | None = None,
 ) -> Sweep:
-    """The damped iteration from Φ̂ = 0; returns the last sweep, whose point is converged (on
-    whatever block `prob` is). At least one sweep, also when the start is the answer (no data,
-    no rate tilt), so the history has the sweep that confirmed it; the first sweep has no
-    accepted sweep before it and is judged on normalisability alone."""
+    """The iteration from Φ̂ = 0; returns the last sweep, whose point is converged (on whatever
+    block `prob` is). At least one sweep, also when the start is the answer (no data, no rate
+    tilt), so the history has the sweep that confirmed it; the first sweep has no accepted
+    sweep before it and is judged on normalisability alone.
+
+    With settings.accel "none" every sweep is a `damped_sweep`. With "anderson" a memory holds
+    the last settings.depth + 1 steps (iterate and residual); a sweep is first tried as their
+    Anderson extrapolation (`anderson_trial`) and taken if it `improves` on the current point;
+    otherwise the memory `restart`s and the damped sweep is taken. The first sweep, with one
+    step in memory, is a damped one. The error estimate is then residual ·
+    `picard_amplification` of the memory, not `error_estimate` of the residuals."""
     here = _start(prob)
     recent: deque[float] = deque(maxlen=RESID_WINDOW)
     infinite: deque[bool] = deque(maxlen=INF_WINDOW)
     eta = settings.eta
+    accelerate = settings.accel == "anderson"
+    memory: deque[Step] = deque([_step_of(here)], maxlen=settings.depth + 1)
     for k in range(settings.max_sweeps):
-        sweep = damped_sweep(prob, here, max(recent, default=float("inf")), eta, settings)
+        trial = anderson_trial(prob, memory, eta) if accelerate and len(memory) > 1 else None
+        if improves(trial, here):
+            step = _relative_change(trial.Phi, here.Phi) / eta
+            sweep = Sweep(trial, step, eta, 0, accelerated=True)
+        else:
+            if accelerate and len(memory) > 1:
+                restart(memory, here, trial)
+            sweep = damped_sweep(prob, here, max(recent, default=float("inf")), eta, settings)
         here, eta = sweep.point, sweep.eta
         recent.append(float(here.resid.max()))
-        sweep = replace(sweep, error_estimate=error_estimate(recent))
+        if accelerate:
+            memory.append(_step_of(here))
+            estimate = recent[-1] * picard_amplification(memory)
+        else:
+            estimate = error_estimate(recent)
+        sweep = replace(sweep, error_estimate=estimate)
         if on_sweep is not None:
             on_sweep(k, sweep)
         infinite.append(not np.isfinite(recent[-1]))

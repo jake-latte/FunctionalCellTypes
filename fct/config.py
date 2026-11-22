@@ -461,12 +461,24 @@ class SolverConfig(StrictModel):
     # Y = 0, solved first), is far more accurate, because the two solves' errors cancel in it;
     # it is resolved above its round-off, 100 eps, below which the solve warns that it is the
     # prior to working precision (history: exact_learned, exact_learned_resolved,
-    # exact_prior_converged). Only the exact solve reads these four, and only its hash holds them
-    # (`EXACT_LINEAR_FIELDS`).
+    # exact_prior_converged). linear_accel "anderson" accelerates the iteration: each sweep is
+    # first tried as a type-II Anderson extrapolation over the last linear_anderson_depth steps
+    # (mixing = the current damping), taken only when its tilts are normalisable and its
+    # residual is finite and below the current one; otherwise the extrapolation memory restarts
+    # and the damped Picard sweep above is taken (history: exact_accel, whether a sweep was
+    # extrapolated). Under it the error estimate is residual / min |mu|, mu the Ritz values of
+    # J - I (J the Picard map's Jacobian) on the span of the past steps, residual / (1 - rho)
+    # for one real slow mode, and the learned part's cancellation is no longer guaranteed (the
+    # two solves need not stop at the same point of a common convergence; with weak data most
+    # of it survives). "none" is the damped Picard iteration alone. Only the exact solve reads
+    # these six, and only its hash holds them (`EXACT_LINEAR_FIELDS`; linear_anderson_depth
+    # only under "anderson").
     linear_tol: PosFloat = 1e-10
     linear_eta: Annotated[float, Field(gt=0, le=1)] = 1.0
     linear_eta_min: PosFloat = 1e-6
     linear_max_sweeps: PosInt = 10_000
+    linear_accel: Literal["anderson", "none"] = "anderson"
+    linear_anderson_depth: PosInt = 5
     # Initial guess, logging, checkpoints, randomness
     init: Literal["lazy", "gaussian", "net"] = "lazy"
     n_init_samples: PosInt = 20_000
@@ -532,8 +544,12 @@ STEP_CONTROL_FIELDS = tuple(STEP_CONTROL_LEGACY)
 HEALTH_BOUND_DEFAULTS: dict[str, Any] = {"max_h2_prior_ratio": 100.0, "max_mc_err_growth": 10.0}
 HEALTH_BOUND_FIELDS = tuple(HEALTH_BOUND_DEFAULTS)
 # The settings of the exact linear iteration: with the problem fields, they are the whole hash
-# of an exact linear solve, which reads no sampler field; no other hash holds them.
-EXACT_LINEAR_FIELDS = ("linear_tol", "linear_eta", "linear_eta_min", "linear_max_sweeps")
+# of an exact linear solve, which reads no sampler field; no other hash holds them. The depth
+# enters only under linear_accel "anderson", the only iteration that reads it.
+EXACT_LINEAR_FIELDS = (
+    "linear_tol", "linear_eta", "linear_eta_min", "linear_max_sweeps", "linear_accel",
+    "linear_anderson_depth",
+)  # fmt: skip
 
 
 # The points a sampled solve takes when meanfield.n_points is unset (`MeanFieldConfig.points`).
@@ -619,8 +635,9 @@ class MeanFieldConfig(StrictModel):
     def hash_payload(self, phi: str) -> dict[str, Any]:
         """The section as it enters a cache hash, for a network of activation `phi`.
 
-        An exact linear solve (`is_exact_linear`): the problem fields and EXACT_LINEAR_FIELDS,
-        nothing about the sampler, which it never reads.
+        An exact linear solve (`is_exact_linear`): the problem fields and EXACT_LINEAR_FIELDS
+        (linear_anderson_depth only under linear_accel "anderson"), nothing about the sampler,
+        which it never reads.
         Otherwise: the problem fields and LEGACY_SOLVER_FIELDS in one flat dict (the pre-split
         layout), plus each of STEP_CONTROL_FIELDS that differs from STEP_CONTROL_LEGACY and each
         of HEALTH_BOUND_FIELDS that differs from HEALTH_BOUND_DEFAULTS, plus IMPORTANCE_FIELDS
@@ -631,7 +648,10 @@ class MeanFieldConfig(StrictModel):
         if self.linear_single_site != "exact":
             payload["linear_single_site"] = self.linear_single_site
         if self.is_exact_linear(phi):
-            return payload | {k: solver[k] for k in EXACT_LINEAR_FIELDS}
+            exact = {k: solver[k] for k in EXACT_LINEAR_FIELDS}
+            if self.solver.linear_accel == "none":
+                del exact["linear_anderson_depth"]
+            return payload | exact
         payload.update({k: solver[k] for k in LEGACY_SOLVER_FIELDS} | RETIRED_SOLVER_FIELDS)
         payload.update(
             {k: solver[k] for k in STEP_CONTROL_FIELDS if solver[k] != STEP_CONTROL_LEGACY[k]}
