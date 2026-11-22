@@ -41,51 +41,89 @@ description gives the reason: at most P, so a solve reaches the solver). `tiny` 
 above P); the others had P of 128 to 4096.
 
 Hash moves (solve hashes only; experiment hashes, setting counts, directories and train hashes of
-every preset are unchanged, as tests/test_exp_hashes.py pins them). First setting's solve hash of
-each preset, old -> new; the rest are in the diff of tests/fixtures/preset_hashes.json (full and
-modularity share their solve hashes, as before):
+every preset are unchanged, as tests/test_exp_hashes.py pins them). The solve hash of a sampled
+solve holds the points it resolves to: an unset `meanfield.n_points` hashes as
+`SAMPLED_DEFAULT_POINTS` (100), the same as an explicit 100, so changing that constant moves the
+sampled solve hashes and a preset that dropped its `n_points: 100` pin keeps the hash it had. Only
+the exact linear (phi = id) solves, whose unset n_points now means all P (P is hashed), moved
+against main (20f6fb3): 34 settings (20 + 1 + 4 + 1 + 8), nothing else. Re-pinned with
+scripts/regenerate_meanfield_fixtures.py (it refused nothing, and left
+tests/fixtures/meanfield_exact_linear_readout_n.pt byte-identical); `git diff` of
+tests/fixtures/preset_hashes.json against main touches only these `solve` lists. First moved
+setting of each, main -> now:
 
-| preset | solve hashes moved | first setting |
+| preset | solve hashes moved vs main | first moved setting |
 |---|---|---|
-| tiny | 36 of 36 | a0e417512db5 -> c03ec6addb48 |
-| full | 36 of 36 | 30ff688a5cfa -> 907b6602a6fd |
-| modularity | 36 of 36 | 30ff688a5cfa -> 907b6602a6fd |
-| lambda_exp | 196 of 196 | 40efc029c78b -> a1072cc245a2 |
-| spatial_n_scan | 5 of 5 | 1301be6d860c -> 0ebb8e41a9de |
-| spatial_exp | 24 of 24 | 7cb5c5ece68e -> 40a495c71c3c |
 | phase_transition | 20 of 20 | 2b6be9fdca2c -> 400e188223bc |
 | linear_ring | 1 of 1 | 2404c54f18db -> f78755b9bad9 |
 | linear_ring_tiny | 4 of 4 | 2491ab7b8a2c -> c0b1629f3572 |
 | linear_ring_equivalence | 1 of 1 | 5de30211422b -> 00ccd7617db8 |
+| spatial_exp | 8 of 24 (the phi = id ones) | 7cb5c5ece68e -> 40a495c71c3c |
+| tiny, full, modularity, lambda_exp, spatial_n_scan, spatial_tiny, the other 16 of spatial_exp, large_data*, linear_variants* | 0 | (sampled or explicit points: unchanged) |
+
+Against the first version of this branch (which hashed the raw `None`) the same re-pin moves 325
+sampled solve hashes back to their main values (tiny 36, full 36, modularity 36, lambda_exp 196,
+spatial_n_scan 5, spatial_exp 16) and leaves the 34 exact ones where they were.
 
 Tests: `test_the_solve_subset_moves_the_solve_hash_and_no_train_hash` (n_points moves the solve
-hash and no train hash) and `test_a_preset_pins_the_solve_subset_only_with_its_reason`.
+hash and no train hash, via `fct.train.train_hash`),
+`test_a_sampled_solve_hashes_the_points_it_resolves_to` (monkeypatching `SAMPLED_DEFAULT_POINTS`
+moves a sampled solve hash and not an exact one; an explicit 100 equals unset),
+`test_hashing_a_sampled_config_does_not_resolve_the_points_against_P` (tiny, P = 32 < 100: `points`
+raises, hashing does not) and `test_a_preset_pins_the_solve_subset_only_with_its_reason` (matches
+`n_points is <value>` in the description).
 
-Timing: not measurable, and no solve gets slower, because none of the unpinned presets can be
-solved today. phase_transition, spatial_exp, spatial_n_scan, linear_ring and linear_ring_equivalence
-have a spatial prior, which the mean-field solver refuses (SpatialPriorUnsupportedError); the
-nonlinear presets (tiny, full, modularity, lambda_exp, and the tanh/relu settings of spatial_exp)
-are refused by the deferred nonlinear solve (NonlinearMeanFieldDeferred, relu-tilt-rule). Attempted
-on CPU: phase_transition, linear_ring (phi id) and tiny (tanh) each raised one of those two errors
-before and after. When the solves come back, full, modularity and lambda_exp (P = 4096, N = 256) will
-solve 4096 points instead of 100: size that before running them.
+Timing: not measurable, and no solve gets slower, because none of the presets whose point count
+changed can be solved today. Resolved point counts per preset (the reviewer's enumeration;
+`resolved` is `MeanFieldConfig.points`):
+
+| preset | settings | phi | P | resolved points | spatial |
+|---|---|---|---|---|---|
+| tiny | 36 | tanh, relu | 32 | error (default 100 > P) | no |
+| full, modularity | 36 each | tanh, relu | 4096 | 100 | no |
+| lambda_exp | 196 | tanh, relu | 4096 | 100 | no |
+| spatial_n_scan | 5 | tanh | 164 | 100 | yes |
+| spatial_exp | 24 | tanh, relu / id | 128 | 100 / 128 | yes |
+| phase_transition | 20 | id | 128 | 128 (was 100) | yes |
+| linear_ring | 1 | id | 256 | 256 (was 100) | yes |
+| linear_ring_equivalence | 1 | id | 256 | 256 (was 100) | yes |
+| linear_ring_tiny | 4 | id | 32 | 32 (was error) | yes |
+| spatial_tiny | 2 | tanh | 16 | 16 (explicit pin kept) | yes |
+
+The nonlinear presets resolve an unset n_points to `SAMPLED_DEFAULT_POINTS` = 100, as before, so only
+the phi = id settings (phase_transition, linear_ring*, spatial_exp id) move from 100 to all P. All
+of them are spatial, and the mean-field solver refuses a spatial prior
+(SpatialPriorUnsupportedError), so none can be solved now; the nonlinear ones are in any case
+refused by the deferred nonlinear solve (NonlinearMeanFieldDeferred, relu-tilt-rule). Attempted on
+CPU: phase_transition, linear_ring (phi id) and tiny (tanh) each raised one of those two errors
+before and after. When the linear spatial solve comes back, size it on all P (128 to 256 points here).
+
+Existing exp folders keep their pinned 100 and are left as they are (PI decision 2026-11-22):
+large_data_exp, linear_finite-exp, linear_extensive-exp, linear_ansatz-cache,
+notebooks/tmp/playground-cache*, tmp/dorrell_whittington-cache. Re-running playground.ipynb against
+an old playground-cache raises ExpError "already holds a different experiment": expected.
 
 Ruff: `ruff check` found 8 errors on this ruff (import order in 7 places; the 8th, TRY004 in
 fct/exp.py, is a ValueError that must stay one because pydantic reports only ValueError from a
 validator, so it carries a noqa with that reason). The one in a notebook was fixed in its builder
 (notebooks/build_phase_transition_exp.py) and the notebook rebuilt. `ruff format` reformatted 6
 files (5 scripts under latex/notes/scripts, scripts/large_data_step_bias.py). It also flagged 8
-notebooks, which are excluded from the formatter (pyproject.toml): tests/test_build_*.py compare each
-committed notebook with its builder's output, so the builder owns the layout. Both commands clean.
+notebooks. The formatter has no notebook exclude: the builders (notebooks/build_*.py) pass every
+code cell through `ruff format` with the project's settings (`format_code_cells` in
+notebooks/formatting.py, one helper shared by all eight; tests/test_notebook_format.py checks
+each builder's cells and the helper), and the committed notebooks were rebuilt with --no-execute
+(they carry no outputs). playground.ipynb and linear_ansatz_solutions.ipynb have no builder and
+were reformatted in place with `ruff format`. Formatting wraps long lines, so the notebook tests
+read parsed cells (statements, `find_result` calls) rather than lines, and `set_parameters`
+(notebooks/build_spatial.py) finds an assignment by parsing the cell instead of by a one-line regex,
+replacing a wrapped value whole. Both commands clean.
 
-Tests run (serial, one pytest at a time; the host was at load average 150 to 190, so single tests
-took minutes): tests/test_exp_hashes.py passes in full (both new tests and every preset's pinned
-hashes); tests/test_exp_solve.py 50 passed. The 13 failures a combined run showed were all
-tests/test_phase_transition_preset.py, which pins the sha of each preset's exp.json text with the
-old n_points line; it now puts the old pin back before hashing (as it does for the old lr), after
-which its exp_json and pins tests pass (16 passed). tests/test_presets.py: 76 passed up to the
-phase_transition failure with `-x`, the rest not seen. The full suite (3588 tests) did NOT finish:
-a run needs hours at this load, and the one attempt that got to test 99 died from two of my own
-pytest runs sharing `tmp/pytest`. The reviewer should run the full suite once on a quieter host
-(`uv run pytest -q`), in particular test_cli.py, test_exp_migrate*.py, test_build_*.py and the
-tail of test_presets.py, which I started but did not see finish.
+Tests run (serial, one pytest at a time; the host load average was 80 to 190, so single tests
+took minutes). Passed on the final code: tests/test_build_spatial.py, test_build_exemplar.py,
+test_build_spatial_exp.py, test_build_modularity.py, test_build_linear_ring.py,
+test_build_phase_transition*.py, test_build_large_data.py and test_notebook_format.py (88 passed in
+a combined `-k` run over their source, cell, committed-notebook and set_parameters tests, plus
+the one failure fixed afterwards and rerun: 1 passed). The full suite (3588 tests) was started on
+the final commit and had not finished when this was written (about 1% per 7 minutes at this load):
+its log is tmp/full2.log in the worktree, and the reviewer should read its last line. The hash-pin
+tests (tests/test_exp_hashes.py, tests/test_phase_transition_preset.py) are part of that run.
