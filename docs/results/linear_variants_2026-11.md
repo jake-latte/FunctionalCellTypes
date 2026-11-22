@@ -17,7 +17,8 @@ SGLD step is h = N·lr = 0.0128 at every N in both regimes (the presets' descrip
 - **Sources.** Every number below comes from one of these:
   - `scripts/linear_variants_summary.py --report` on the two committed CSVs;
   - the per-setting tables at the end, the verbatim output of `--report --tables`;
-  - `--correlations ROOT`;
+  - `--correlations ROOT` and `--chainwise ROOT CSV`, which read each chain's tr Φ / P from the
+    cached sample reductions (read only);
   - a notebook cell, named by its id. The ids are the same in both notebooks.
 - **The CSVs** (`docs/results/linear_variants_2026-11/summary_<regime>.csv`) are written by
   `scripts/linear_variants_summary.py NOTEBOOK OUT.csv` from the JSON output of the notebook's
@@ -30,19 +31,30 @@ SGLD step is h = N·lr = 0.0128 at every N in both regimes (the presets' descrip
   - Under the null d = 0, with 8 chains, P(z > 2) is 0.68% for the 3 x 3 frame kernel and 0.83%
     for a 64-entry output (`NULL_TAIL_Z2`, measured with 20000 replicates and pinned by
     `test_the_null_tail_of_z_at_eight_chains_is_the_documented_one`). Both are below the normal
-    2.3%, because the jackknife overestimates SE(d²) at the null. So z > 2 is roughly a 1% test
-    for one setting.
+    2.3%, because the jackknife overestimates SE(d²) at the null. So z > 2 is at most about a
+    1% test for one setting.
   - The trace z (tr Φ / P against the mean field, over its jackknife SE) has no measured null
     tail. With 8 chains it is closer to a t with 7 degrees of freedom than to a normal:
     |t₇| > 2.5 has probability about 4%.
-- **The three tasks at one N are not independent evidence.** They share the network and
-  Langevin seeds. The per-chain tr Φ / P of different tasks at the same N are correlated
-  (`--correlations`):
-  - finite: 0.728 to 0.994 (12 task pairs);
-  - extensive: 0.014 to 0.999, 8 of 15 pairs above 0.7.
+  - **Multiplicity.** 27 settings each have a Φ-distance test, plus a trace and an output test.
+    Under the null, a Φ-distance z > 2 somewhere among the 27 has probability 6% (if the tasks
+    at each (regime, N) were one test: 9 groups) to 17% (27 independent settings). Counting
+    the output tests as well, the chance is higher still. One z > 2 somewhere is therefore not
+    unlikely.
+- **No two settings are independent replications.** Every setting uses the same network and
+  Langevin seeds: chain b is seeded alike at every N and in every task. In the finite regime
+  the data are also the same at every N. The per-chain tr Φ / P are correlated
+  (`--correlations`). A correlation over 8 chains has an SE of about 0.3 (1/√7 ≈ 0.38 near
+  0), so they are quoted to 2 decimals:
+  - between tasks at one N: finite 0.73 to 0.99 (12 pairs); extensive 0.01 to 1.00, 8 of 15
+    pairs above 0.7;
+  - between widths of one task, finite: 0.28 to 0.96 (0.94 to 0.96 between N = 512 and 1024);
+  - between widths of one task, extensive (the data change with N): −0.69 to 0.68.
 
-  So a deviation seen "in all three tasks" at one N is much weaker evidence than three
-  independent ones. Settings at different N of one task have different networks.
+  So a deviation seen "in all three tasks" at one N, or "at every N" of one task, is much
+  weaker evidence than as many independent ones. The independent units are the 8 chains:
+  `--chainwise` averages each chain's relative trace offset over the widths of a task and
+  t-tests the 8 averages (t₇).
 - **Reruns.** The notebooks were built with
   `python notebooks/build_linear_variants.py ROOT --out notebooks/linear_variants_<regime>.ipynb --timeout 21600`
   on the CPU, with the default parameters (N_HELD_OUT = 2048, RTOL = 0.1).
@@ -75,16 +87,20 @@ SGLD step is h = N·lr = 0.0128 at every N in both regimes (the presets' descrip
   - The data moved tr Φ / P 29% to 64% above the prior saddle point.
   - The sizes this rules out are given by the upper ends: below about 1% of ‖Φ‖ here. That is
     "below detection", not "equal".
-- **Finite regime, tr Φ / P: a possible small deficit, not established.**
+- **Finite regime, tr Φ / P: no evidence of a bias.**
   - In all 12 finite settings the samples' tr Φ / P is below the mean field's: trace z −1.54 to
     −0.11, an offset of −0.20% to −0.04%. No single setting reaches |z| = 2.
-  - Combined over N within each task (different networks at each N), Stouffer's z is −1.88
-    (i), −2.47 (ii) and −1.22 (iii). The three tasks share seeds (correlations 0.73 to 0.99), so
-    these three numbers are not independent.
-  - Taken together, this is suggestive of a bias of about 0.1% of tr Φ / P. It is not a
-    detection. If real, its cause is untested: the SGLD step (h = 0.0128) and finite width are
-    both candidates.
-- **Extensive N = 64: a deviation of about 1%, significant in two tasks, cause untested.**
+  - The 12 are strongly correlated across N (0.28 to 0.96) and across tasks (0.73 to 0.99), so
+    12 of 12 negative is not 12 pieces of evidence.
+  - The chain-wise combination over N (`--chainwise`) gives no evidence of a bias:
+
+    | task | mean offset | t₇ | two-sided p |
+    |---|---|---|---|
+    | (i) | −0.112% | −0.93 | 0.384 |
+    | (ii) | −0.150% | −1.24 | 0.255 |
+    | (iii) | −0.111% | −0.55 | 0.599 |
+
+- **Extensive N = 64: z > 2 in two correlated tasks (of 27 settings tested), cause untested.**
 
   | task | debiased distance [interval] | z | share of the learned part | trace z | trace offset |
   |---|---|---|---|---|---|
@@ -92,14 +108,27 @@ SGLD step is h = N·lr = 0.0128 at every N in both regimes (the presets' descrip
   | (ii) | 1.30% [0.51%, 1.76%] | 2.37 | 3.4% | +2.71 | +0.40% |
   | (iii) | 0.97% [0.00%, 1.66%] | 1.06 | 3.0% | +1.28 | +0.28% |
 
-  - Each of (i) and (ii) alone passes a roughly 1% test. They are not two independent
+  - Each of (i) and (ii) alone passes a test of at most about 1%. They are not two independent
     detections: their chains are correlated 0.48 at N = 64, and (ii) with (iii) 0.77.
-  - Two explanations fit and neither was tested:
-    - the O(1/N) finite-width correction that the saddle point drops;
+  - These are 2 of the 27 settings tested. Under the null, a z > 2 somewhere has probability
+    6% to 17% (above), so the Φ distances alone are weak evidence.
+  - The trace z of +2.53 (i) and +2.71 (ii) have a one-sided t₇ p of 0.020 and 0.015.
+  - By N = 128 the distance is below detection: z 0.15, 0.23 and −0.02, upper ends 0.90%,
+    0.93% and 0.72%.
+  - **The trace offset does not shrink from N = 64 to 128.** It goes from +0.24% to +0.34% in
+    (i), from +0.40% to +0.34% in (ii), and from +0.28% to +0.10% in (iii). The trace z falls
+    (to +1.18, +1.30 and +0.43, one-sided p 0.139, 0.117 and 0.340) because the SE grows: in
+    (i) from 0.0003 to 0.0008.
+  - Over all five widths, the chain-wise combination of the extensive trace offset
+    (`--chainwise`) is +0.131% (t₇ = +2.11, p 0.072) in (i), +0.195% (t₇ = +3.33, p 0.013) in
+    (ii) and +0.050% (t₇ = +0.62, p 0.558) in (iii). These are six such tests (three tasks, two
+    regimes), and the tasks are correlated. So (ii) is at the edge of significance; it is not a
+    detection.
+  - Two explanations fit, and neither was tested:
+    - the O(1/N) finite-width correction that the saddle point drops. A trace offset that does
+      not shrink from N = 64 to 128 does not support it;
     - the SGLD discretisation bias of the step h = 0.0128. The step is the same at every N, but
       it need not act the same at every N.
-  - By N = 128 the distance is below detection: z 0.15, 0.23 and −0.02, upper ends 0.90%,
-    0.93% and 0.72%. The trace z there is still +1.18, +1.30 and +0.43.
 - **The ansatz equals the general solve in (i) and (iii), and differs in (ii). The samples
   follow the general solve.**
   - (i), (iii): the ansatz is 1.2e-08 to 5.3e-08 (finite) and 8.5e-10 to 8.2e-08 (extensive)
@@ -197,9 +226,11 @@ SGLD step is h = N·lr = 0.0128 at every N in both regimes (the presets' descrip
   - extensive (iii): 184.8, 86.85, 31.27 against 184.9, 87.02, 31.28.
 - **What the span comparison shows, and where it says nothing.** Eigenvalues of Φ_mf closer
   than RTOL = 10% form one span and are compared pooled.
-  - Where every gap is above RTOL (finite (i): gaps 15.8% and 13.0%; (iii) everywhere: 51% to
-    70%), every mode is labelled. Each chain's labelled eigenvectors align with Φ_mf's to
-    0.993 or better ((i)) and 0.999 or better ((iii)).
+  - Where both gaps (K = 3 has two) are above RTOL, every mode is labelled. Each chain's
+    labelled eigenvectors then align with Φ_mf's:
+    - finite (i), gaps 15.8% and 13.0%: 0.993 or better;
+    - extensive (i), N = 64 (gaps 20.3%, 21.3%) and N = 128 (15.2%, 12.3%): 0.986 or better;
+    - (iii) everywhere, gaps 51% to 70%: 0.999 or better.
   - Pooling is informative where a span is a strict subspace:
     - extensive (i), N = 256, span {2, 3}: pooled 0.9942, labelled 0.989 and 0.990;
     - extensive (ii), N = 64, span {1, 2}: pooled 0.9953, labelled 0.955 and 0.955;
@@ -207,11 +238,11 @@ SGLD step is h = N·lr = 0.0128 at every N in both regimes (the presets' descrip
 
     So inside a near-degenerate span the chains' individual eigenvectors rotate more (labelled
     cosines down to 0.955) than the span does (0.99 or better).
-  - Where all three gaps are below RTOL, at extensive (i) and (ii), N = 512 and 1024, the span
+  - Where both gaps are below RTOL, at extensive (i) and (ii), N = 512 and 1024, the span
     is the whole of range Z. The pooled alignment is then 1 by construction and says nothing.
     The labelled cosines there are the only check:
     - (i): 0.807 and 0.797 at N = 512, the clearest sign of chain-specific labels;
-    - (i): 0.966 to 0.968 at N = 1024, despite gaps of 2.1% and 1.8%;
+    - (i): 0.964 to 0.968 at N = 1024, despite gaps of 2.1% and 1.8%;
     - (ii): 0.969 to 0.997.
 - In the isotropic tasks, the latent loadings of the top eigenvectors are mixtures of the
   latents. That is an arbitrary rotation, the same for XXᵀ, Φ and Φ_mf. In (iii) the loadings
@@ -236,14 +267,16 @@ SGLD step is h = N·lr = 0.0128 at every N in both regimes (the presets' descrip
    problems.
 2. **The "solved" criterion is weak for centred tasks.** The training-mean baseline equals the
    zero predictor. The fraction of variance unexplained, quoted above, is a sharper summary.
-3. **Extensive N = 64 deviates by about 1%.** Finite width and SGLD step bias are not separated.
-   Two checks would separate them:
+3. **Extensive N = 64 deviates by about 1% (z > 2 in two correlated tasks of 27 settings), and
+   the extensive trace offset does not shrink from N = 64 to 128.** Finite width and SGLD step
+   bias are not separated. Two checks would separate them:
    - a run at smaller h with the same N;
    - the K x K importance-sampling theory of `scripts/large_data_theory.py`.
 
    Neither was run.
-4. **The finite trace deficit** (12 of 12 negative, |z| ≤ 1.54) is below detection in every
-   setting. A smaller h, or more chains, would say whether it is real.
+4. **The finite trace is below the mean field's in 12 of 12 settings** (|z| ≤ 1.54). The
+   settings are strongly correlated, and the chain-wise combination gives no evidence of a bias
+   (p 0.255 to 0.599).
 5. **Finite (iii): the corrected MIR rises by 0.011 (+4.2 SE at N = 1024) from prior to
    posterior.** The axis alignment does not move. The rise is small, absent in extensive (iii),
    and its cause is not identified.
