@@ -5,13 +5,17 @@ rows as CSV, and the derived numbers the results report quotes.
     uv run python scripts/linear_variants_summary.py --report FINITE.csv EXTENSIVE.csv
     uv run python scripts/linear_variants_summary.py --report --tables FINITE.csv EXTENSIVE.csv
     uv run python scripts/linear_variants_summary.py --correlations ROOT
+    uv run python scripts/linear_variants_summary.py --chainwise ROOT SUMMARY.csv
 
 The first form reads the rows the notebook's summary cell displayed
 (`fct.linear_variants_view.summary_rows_of_notebook`), so the CSV holds exactly the numbers of
 the notebook. The second prints, from the two CSVs, every range, count and test statistic the
 report `docs/results/linear_variants_2026-11.md` quotes (`report_numbers`); the third, the
-report's per-setting tables (`report_tables`). The fourth prints how strongly the chains of the three tasks at one N are correlated (they share their seeds),
-from the cached sample reductions of a ROOT (read only).
+report's per-setting tables (`report_tables`). The last two read each chain's tr Φ / P from
+the cached sample reductions of a ROOT (read only). `--correlations` prints how strongly the
+chains are correlated between tasks at one N and between widths of one task: every setting
+uses the same network and Langevin seeds. `--chainwise` combines the widths of each task with
+the chains as the independent units (`chainwise_offset_test`).
 """
 
 import argparse
@@ -19,10 +23,12 @@ import csv
 import itertools
 import math
 from collections.abc import Callable, Sequence
+from dataclasses import dataclass
 from pathlib import Path
 
 import nbformat
 import numpy as np
+from scipy import stats
 
 from fct import linear_variants_view as vv
 
@@ -58,8 +64,12 @@ def _parse(text: str):
 
 
 def _span(values: Sequence[float], spec: str) -> str:
+    """'min to max' of the values. A NaN (an empty CSV field) raises: min and max would
+    silently skip or keep it depending on its position."""
     if not values:
         return "no setting"
+    if any(math.isnan(v) for v in values):
+        raise ValueError(f"a range over a NaN: {list(values)}")
     return f"{min(values):{spec}} to {max(values):{spec}}"
 
 
@@ -73,11 +83,6 @@ def _select(rows: Sequence[Row], **match) -> list[Row]:
     return [r for r in rows if keep(r)]
 
 
-def stouffer(z: Sequence[float]) -> float:
-    """sum z / sqrt(n): the combined z of n independent z-scores."""
-    return float(np.sum(z) / math.sqrt(len(z)))
-
-
 def ratios_per_doubling(rows: Sequence[Row], key: str) -> list[float]:
     """row[key] at each N over its value at 2N, in order of N. ValueError unless consecutive
     widths double, since the ratio is quoted per doubling."""
@@ -86,6 +91,23 @@ def ratios_per_doubling(rows: Sequence[Row], key: str) -> list[float]:
     if any(b["N"] != 2 * a["N"] for a, b in pairs):
         raise ValueError(f"the widths {[r['N'] for r in ordered]} do not double")
     return [a[key] / b[key] for a, b in pairs]
+
+
+def _multiplicity(rows: Sequence[Row]) -> dict[str, str]:
+    """How likely a Φ-distance z > 2 is somewhere among the settings under the null, from the
+    measured one-setting tail: as if every setting were independent, and as if the tasks at
+    one (regime, N) were a single test (they share seeds)."""
+    tail = vv.NULL_TAIL_Z2["kernel 3x3"]
+    n_settings = len(rows)
+    n_groups = len({(r["regime"], r["N"]) for r in rows})
+    above = sum(r["phi_z"] > vv.INTERVAL_SE for r in rows)
+    return {
+        "phi z > 2": f"{above} of {n_settings} settings",
+        "P(some phi z > 2 | null)": (
+            f"{1 - (1 - tail) ** n_groups:.0%} ({n_groups} (regime, N) groups) to "
+            f"{1 - (1 - tail) ** n_settings:.0%} ({n_settings} independent settings)"
+        ),
+    }
 
 
 def report_numbers(finite: Sequence[Row], extensive: Sequence[Row]) -> dict[str, str]:
@@ -121,11 +143,6 @@ def report_numbers(finite: Sequence[Row], extensive: Sequence[Row]) -> dict[str,
         put(f"trace z {name}", rows, lambda r: r["trace_z"], "+.2f")
         put(f"|trace z| {name}", rows, lambda r: abs(r["trace_z"]), ".2f")
         out[f"trace z < 0 {name}"] = f"{sum(r['trace_z'] < 0 for r in rows)} of {len(rows)}"
-    for task in vv.TASKS:
-        z = [r["trace_z"] for r in _select(finite, task=task)]
-        out[f"trace z Stouffer finite {task} (within task, seeds differ by N)"] = (
-            f"{stouffer(z):+.2f}"
-        )
     put("trace offset finite (samples / mean field - 1)", finite,
         lambda r: r["trace"] / r["trace_mf"] - 1, "+.2%")  # fmt: skip
     put("learned trace rise", both, lambda r: r["trace_mf"] / r["trace_prior"] - 1, ".0%")
@@ -134,8 +151,10 @@ def report_numbers(finite: Sequence[Row], extensive: Sequence[Row]) -> dict[str,
         out[f"phi extensive {r['task']} N={r['N']}"] = (
             f"{r['phi']:.2%} [{lo:.2%}, {hi:.2%}], z {r['phi_z']:.2f}, "
             f"of learned {r['phi_of_learned']:.1%}, trace z {r['trace_z']:+.2f}, "
-            f"trace offset {r['trace'] / r['trace_mf'] - 1:+.2%}"
+            f"trace offset {r['trace'] / r['trace_mf'] - 1:+.2%}, trace SE {r['trace_se']:.4f}, "
+            f"one-sided t{TRACE_DOF} p {stats.t.sf(r['trace_z'], TRACE_DOF):.3f}"
         )
+    out.update(_multiplicity(both))
     put("outputs raw finite", finite, lambda r: r["outputs_raw"], ".1%")
     put("outputs raw extensive", extensive, lambda r: r["outputs_raw"], ".1%")
     put("outputs debiased finite", finite, lambda r: r["outputs"], ".1%")
@@ -207,7 +226,8 @@ MEANFIELD_HEADER = ["regime", "task", "N", "raw / noise", "debiased [d² ± 2 SE
                     "of learned", "tr Φ / P: samples ± SE vs mean field (z); prior",
                     "outputs: debiased [d² ± 2 SE], z"]  # fmt: skip
 TUNING_HEADER = ["regime", "task", "N", "MIR corrected: samples / prior", "gap (SE)",
-                 "axis alignment: samples / prior", "MI-overlap contrast: samples / prior"]  # fmt: skip
+                 "axis alignment: samples / prior",
+                 "MI-overlap contrast: samples / prior"]  # fmt: skip
 
 
 def _setting(r: Row) -> list[str]:
@@ -265,32 +285,115 @@ def report_tables(rows: Sequence[Row]) -> str:
     )
 
 
-def chain_trace_correlations(root: Path) -> dict[int, dict[str, float]]:
-    """Per width N, the correlation over chains of each chain's mean tr Φ / P between every
-    pair of tasks. The tasks at one N share the network seeds, so their chains are not
-    independent replications; this measures how far. Reads the cached sample reductions."""
-    traces: dict[int, dict[str, np.ndarray]] = {}
+# ------------------------------------------------------------------ per-chain traces (a ROOT)
+
+# Degrees of freedom of a statistic whose SE is the jackknife over the B = 8 chains.
+TRACE_DOF = 7
+
+
+def chain_traces(root: Path) -> dict[str, dict[int, np.ndarray]]:
+    """Per task and width N, each chain's posterior-mean tr Φ / P (B,), from the cached sample
+    reductions of a ROOT (read only)."""
+    traces: dict[str, dict[int, np.ndarray]] = {}
     for task, settings in vv.done_by_task(root).items():
         for s in settings:
             phi = vv.setting_reduction(s).phi.mean(1)
-            traces.setdefault(s.N, {})[task] = (
-                phi.diagonal(dim1=-2, dim2=-1).sum(-1) / s.P
-            ).numpy()
+            trace = phi.diagonal(dim1=-2, dim2=-1).sum(-1) / s.P
+            traces.setdefault(task, {})[s.N] = trace.numpy()
+    return traces
+
+
+def _pair_correlations(series: dict) -> dict[str, float]:
+    """The correlation over chains of every pair of the series, keyed 'a b'."""
+    keys = list(series)
     return {
-        N: {
-            f"{a} {b}": float(np.corrcoef(t[a], t[b])[0, 1])
-            for i, a in enumerate(t)
-            for b in list(t)[i + 1 :]
-        }
-        for N, t in sorted(traces.items())
+        f"{a} {b}": float(np.corrcoef(series[a], series[b])[0, 1])
+        for i, a in enumerate(keys)
+        for b in keys[i + 1 :]
     }
+
+
+def correlations_across_tasks(
+    traces: dict[str, dict[int, np.ndarray]],
+) -> dict[int, dict[str, float]]:
+    """Per N, the per-chain tr Φ / P correlation between every two tasks. The tasks share the
+    network and Langevin seeds, so their chains are not independent replications."""
+    widths = sorted({n for by_n in traces.values() for n in by_n})
+    return {
+        n: _pair_correlations({t: by_n[n] for t, by_n in traces.items() if n in by_n})
+        for n in widths
+    }
+
+
+def correlations_across_n(
+    traces: dict[str, dict[int, np.ndarray]],
+) -> dict[str, dict[str, float]]:
+    """Per task, the per-chain tr Φ / P correlation between every two widths, keyed 'N1-N2'.
+    Chain b has the same seeds at every N, so its settings at different N are not independent
+    either."""
+    return {
+        task: {
+            k.replace(" ", "-"): v
+            for k, v in _pair_correlations(dict(sorted(by_n.items()))).items()
+        }
+        for task, by_n in traces.items()
+    }
+
+
+@dataclass(frozen=True)
+class ChainwiseTest:
+    """Each chain's relative trace offset averaged over N, tested over the chains."""
+
+    mean_offset: float
+    t: float
+    dof: int
+    p: float  # two-sided
+
+
+def chainwise_offset_test(
+    traces_by_n: dict[int, np.ndarray], trace_mf: dict[int, float]
+) -> ChainwiseTest:
+    """Average each chain's offset tr Φ / tr Φ_mf - 1 over the widths, then a one-sample t-test
+    of those B averages against 0. The chains, not the settings, are the independent units:
+    chain b has the same seeds at every N, so a z per N cannot be combined as if independent."""
+    missing = set(traces_by_n) - set(trace_mf)
+    if missing:
+        raise ValueError(f"no mean field trace at N = {sorted(missing)}")
+    offsets = np.mean([traces_by_n[n] / trace_mf[n] - 1 for n in traces_by_n], axis=0)
+    test = stats.ttest_1samp(offsets, 0.0)
+    return ChainwiseTest(
+        mean_offset=float(offsets.mean()),
+        t=float(test.statistic),
+        dof=len(offsets) - 1,
+        p=float(test.pvalue),
+    )
+
+
+def chainwise_tests(
+    traces: dict[str, dict[int, np.ndarray]], rows: Sequence[Row]
+) -> dict[str, ChainwiseTest]:
+    """`chainwise_offset_test` of every task, the mean field traces read from its summary rows."""
+    return {
+        task: chainwise_offset_test(by_n, {r["N"]: r["trace_mf"] for r in _select(rows, task=task)})
+        for task, by_n in traces.items()
+    }
+
+
+def _print_correlations(traces: dict[str, dict[int, np.ndarray]]) -> None:
+    print("across tasks, at one N:")
+    for n, pairs in correlations_across_tasks(traces).items():
+        print(f"  N = {n}: " + ", ".join(f"{k} {v:.2f}" for k, v in pairs.items()))
+    print("across N, within one task:")
+    for task, pairs in correlations_across_n(traces).items():
+        print(f"  {task}: " + ", ".join(f"{k} {v:.2f}" for k, v in pairs.items()))
 
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument(
         "inputs", type=Path, nargs="+",
-        help="NOTEBOOK OUT.csv; two CSVs with --report; a ROOT with --correlations",
+        help="NOTEBOOK OUT.csv; two CSVs with --report; a ROOT with --correlations; "
+             "a ROOT and its CSV with --chainwise",
     )  # fmt: skip
     parser.add_argument("--report", action="store_true", help="print the report's numbers")
     parser.add_argument(
@@ -299,7 +402,11 @@ def main() -> None:
     )  # fmt: skip
     parser.add_argument(
         "--correlations", action="store_true",
-        help="print the per-chain tr Φ / P correlations between the tasks at each N",
+        help="print the per-chain tr Φ / P correlations between tasks and between widths",
+    )  # fmt: skip
+    parser.add_argument(
+        "--chainwise", action="store_true",
+        help="print the chain-wise t-test of the tr Φ / P offset from the mean field per task",
     )  # fmt: skip
     args = parser.parse_args()
     if args.tables and not args.report:
@@ -308,21 +415,23 @@ def main() -> None:
     if len(args.inputs) != expected:
         parser.error(f"expected {expected} paths, got {len(args.inputs)}")
     if args.correlations:
-        for N, pairs in chain_trace_correlations(*args.inputs).items():
-            print(f"N = {N}: " + ", ".join(f"{k} {v:.3f}" for k, v in pairs.items()))
-        return
-    if args.report and args.tables:
+        _print_correlations(chain_traces(args.inputs[0]))
+    elif args.chainwise:
+        root, summary = args.inputs
+        for task, t in chainwise_tests(chain_traces(root), read_csv(summary)).items():
+            print(f"{task}: mean offset {t.mean_offset:+.3%}, t{t.dof} = {t.t:+.2f}, "
+                  f"two-sided p {t.p:.3f}")  # fmt: skip
+    elif args.report and args.tables:
         finite, extensive = map(read_csv, args.inputs)
         print(report_tables([*finite, *extensive]))
-        return
-    if args.report:
+    elif args.report:
         for key, value in report_numbers(*map(read_csv, args.inputs)).items():
             print(f"{key}: {value}")
-        return
-    notebook, out = args.inputs
-    rows = vv.summary_rows_of_notebook(nbformat.read(notebook, as_version=4))
-    write_csv(rows, out)
-    print(f"wrote {len(rows)} rows to {out}")
+    else:
+        notebook, out = args.inputs
+        rows = vv.summary_rows_of_notebook(nbformat.read(notebook, as_version=4))
+        write_csv(rows, out)
+        print(f"wrote {len(rows)} rows to {out}")
 
 
 if __name__ == "__main__":
