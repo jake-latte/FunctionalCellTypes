@@ -403,13 +403,15 @@ def data_sweeps(reduced: lin.LinearProblem, settings: lin.IterationSettings) -> 
     return len(seen)
 
 
-def test_no_regression_on_the_large_data_setting_at_p_2048():
-    """The P = 2048 setting of the large_data preset (gamma = 1, alpha comparable with the
-    kernels), on the data its networks train on: no more sweeps than the damped iteration's."""
+def test_no_regression_on_a_large_data_setting():
+    """The P = 512 setting of the large_data preset (gamma = 1, alpha comparable with the
+    kernels), on the data its networks train on: no more sweeps than the damped iteration's.
+    (Every preset setting, P = 2048 included, is measured by scripts/linear_accel_table.py; at
+    P = 2048 a solve takes minutes, too long for the suite.)"""
     from fct.exp import expand, preset, setting_config
 
     exp = preset("large_data")
-    cfg = next(c for c in (setting_config(exp, s) for s in expand(exp)) if c.data.P == 2048)
+    cfg = next(c for c in (setting_config(exp, s) for s in expand(exp)) if c.data.P == 512)
     dataset = make_dataset(cfg.data, torch.device("cpu"), resolve_dtype(cfg.dtype))
     prob, settings = mf.config_linear_problem(cfg, dataset)
     reduced, _ = lin.reduce(prob)

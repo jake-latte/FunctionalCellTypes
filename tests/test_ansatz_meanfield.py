@@ -360,13 +360,16 @@ def test_the_coupled_first_layer_equals_the_per_mode_one_on_a_decoupling_basis()
 
 @pytest.mark.parametrize("L", [1, 2, 3])
 def test_on_commuting_data_the_ansatz_takes_the_general_iterations_sweeps(L):
-    """The iteration rules are duplicated from fct.linear_meanfield: the same damping, halvings
-    and residuals, sweep for sweep, where the general iteration stays diagonal. γ = 1 with a small
-    alpha makes the iteration halve η and take hundreds of sweeps."""
+    """The iteration rules are duplicated from fct.linear_meanfield's damped iteration (accel
+    "none"; the ansatz is never accelerated): the same damping, halvings and residuals, sweep for
+    sweep, where the general iteration stays diagonal. γ = 1 with a small alpha makes the
+    iteration halve η and take hundreds of sweeps."""
     X, Y = commuting_data(10, 6, X_EIG, Y_EIG, seed=3)
     cfg = MeanFieldConfig(prior_scale=1.0, alpha=0.05, learning_prefactor=0.5, rate_tilt=0.0)
     prob = mf.linear_problem(X, Y, L, 1.0, 0.0, 1.0, cfg, gamma=1.0)
-    settings = lin.IterationSettings(tol=1e-11, eta=1.0, eta_min=1e-6, max_sweeps=5000)
+    settings = lin.IterationSettings(
+        tol=1e-11, eta=1.0, eta_min=1e-6, max_sweeps=5000, accel="none"
+    )
     general = []
     lin.solve_linear(prob, settings, lambda _k, sw: general.append(sw), lin.Reference(None, 0))
     h = am.solve_ansatz(prob, am.ansatz_basis(prob, "xx"), settings).history
