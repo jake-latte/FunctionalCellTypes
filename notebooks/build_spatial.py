@@ -1083,15 +1083,17 @@ def execute_notebook(
     cache_root: Path,
     overrides: Mapping[str, Any] | None = None,
     root_name: str = "CACHE_ROOT",
+    timeout_s: int = EXECUTE_TIMEOUT_S,
 ) -> NotebookNode:
     """Run a copy of `nb` in a fresh kernel with the parameter `root_name` (CACHE_ROOT, or the
     experiment ROOT of the spatial-experiment notebook) and the `overrides` set; the source `nb`
     gains no outputs.
-    A failing cell raises (nbclient.exceptions.CellExecutionError)."""
+    A failing cell raises (nbclient.exceptions.CellExecutionError), and so does a cell that runs
+    longer than `timeout_s` seconds (CellTimeoutError)."""
     values = {root_name: str(cache_root), **(overrides or {})}
     client = NotebookClient(
         set_parameters(nb, values),
-        timeout=EXECUTE_TIMEOUT_S,
+        timeout=timeout_s,
         kernel_name="python3",
         record_timing=False,
     )
@@ -1106,6 +1108,13 @@ def _parse_override(text: str) -> tuple[str, Any]:
         return name, ast.literal_eval(literal)
     except (ValueError, SyntaxError) as err:
         raise argparse.ArgumentTypeError(f"{literal!r} is not a Python literal") from err
+
+
+def _positive_seconds(text: str) -> int:
+    seconds = int(text)
+    if seconds <= 0:
+        raise argparse.ArgumentTypeError(f"the timeout must be positive, got {seconds}")
+    return seconds
 
 
 def build_main(
@@ -1134,12 +1143,19 @@ def build_main(
     )
     parser.add_argument("--out", type=Path, help="default: the source notebook, or tmp/ if run")
     parser.add_argument("--no-execute", action="store_true", help="write the source only")
+    parser.add_argument(
+        "--timeout",
+        type=_positive_seconds,
+        default=EXECUTE_TIMEOUT_S,
+        metavar="SECONDS",
+        help=f"stop the build if one cell runs longer (default {EXECUTE_TIMEOUT_S})",
+    )
     args = parser.parse_args(argv)
     nb = build()
     if not args.no_execute:
         if args.cache_root is None:
             parser.error(f"give a {root_name}")
-        nb = execute_notebook(nb, args.cache_root, dict(args.overrides), root_name)
+        nb = execute_notebook(nb, args.cache_root, dict(args.overrides), root_name, args.timeout)
     out = args.out or (source_out if args.no_execute else executed_out)
     out.parent.mkdir(parents=True, exist_ok=True)
     print(f"wrote {write_notebook(nb, out)}")
