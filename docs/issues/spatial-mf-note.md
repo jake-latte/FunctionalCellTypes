@@ -1,7 +1,7 @@
 ---
 type: data-science
 complexity: complex
-status: in review
+status: done
 ---
 
 <!-- status: todo | in progress | in review | done | blocked |
@@ -125,3 +125,12 @@ point `check_spatial_stationarity`, `check_scalar_oracle` and `check_ring_master
 Rerun: check script 119/119 (55 spatial rows); pytest tests/test_linear_meanfield_note_checks.py
 2 passed (18 s); latexmk compiles, no undefined references, only the two older overfull boxes;
 ruff check and ruff format --check clean; no change under fct/.
+
+## Merge (PM, 2026-11-23)
+Review: adversarial, by a fresh reviewer. Every equation was re-derived and checked against the
+code's loss, prior, readout orientation and network_constants. Mutation tests break 6–13 rows
+each. Found: the spectrum-source rule was untested (fixed: the swapped rule now fails 4 rows; a
+penalty-law row was added), an overclaim about the empirical constants, a missing null-mode row,
+and wording. All were fixed in round 1 (7822b0e). PM reran the check script: 119/119 agree.
+Follow-ups go to W2: re-point the spatial rows at fct.linear_meanfield once the solver lands, and
+re-measure the error-estimate ratio and LEARNED_FLOOR_EPS on spatial problems.
