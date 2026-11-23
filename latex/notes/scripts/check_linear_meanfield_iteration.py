@@ -12,6 +12,7 @@ Run from the git root:  uv run python latex/notes/scripts/check_linear_meanfield
 import sys
 import warnings
 from dataclasses import dataclass, replace
+from typing import NamedTuple
 
 import numpy as np
 import scipy.integrate
@@ -630,9 +631,10 @@ def check_anderson() -> list[Row]:
 
 
 # ----------------------------------------------------------------------------- the spatial network
-# Section sec:spatial. Everything below is a numpy reference written from the note's text alone
-# (no fct.linear_meanfield function is called except in the lambda = 1 row, where the existing
-# isotropic solver is the thing compared against).
+# Section sec:spatial. Everything in this reference section is a numpy reference written from the
+# note's text alone (no fct.linear_meanfield function is called except in the lambda = 1 row, where
+# the existing isotropic solver is the thing compared against). The rows that call the spatial
+# solver are in the section "the code's spatial solve" further down.
 RANK_RTOL_K = 1e-12  # eigenvalues of C0 at or below this times the largest span its null space
 
 
@@ -652,6 +654,12 @@ class SpatialProblem:
     lam_r: float
     c: float
     gamma: float
+    # the raw inputs the code takes (Y, K_out, and X, K_in when C0 is built from them); the
+    # reference itself uses only the fields above
+    Y: np.ndarray | None = None
+    K_out: np.ndarray | None = None
+    X: np.ndarray | None = None
+    K_in: np.ndarray | None = None
 
     @property
     def L(self) -> int:
@@ -689,6 +697,10 @@ def spatial_problem(X, Y, K_in, K_hidden, K_out, s0, g, alpha, lam_r, c, gamma) 
         lam_r=lam_r,
         c=c,
         gamma=gamma,
+        Y=Y,
+        K_out=K_out,
+        X=X,
+        K_in=K_in,
     )
 
 
@@ -1089,10 +1101,18 @@ def sampled_kernel(pop, parametrisation: str) -> np.ndarray:
     return (S @ S).numpy()
 
 
-def ring_master_error(parametrisation: str, rule: str) -> tuple[float, int]:
-    """max |C + delta I - ansatz_free_kernel| / max |.| for a run with `parametrisation`, the
-    spatial solve using the spectrum of `rule` (eq. spectrum-source: the right rule is
-    rule = parametrisation); also the number of hidden eigenvalues the rule floors."""
+class RingProblem(NamedTuple):
+    p: "SpatialProblem"
+    cfg: Config
+    ds: object  # the dataset of fct.data.make_dataset
+    consts: dict
+    floored: int  # hidden eigenvalues the rule floors
+
+
+def ring_problem(parametrisation: str, rule: str) -> RingProblem:
+    """The ring run `parametrisation` as a SpatialProblem built with the spectra of `rule`
+    (eq. spectrum-source: the right rule is rule = parametrisation), with its config, dataset,
+    constants and the number of hidden eigenvalues the rule floors."""
     cfg = ring_config(parametrisation)
     ds = make_dataset(cfg.data, torch.device("cpu"), torch.float64)
     D_in, D_out = task_dims(cfg.data)
@@ -1106,10 +1126,18 @@ def ring_master_error(parametrisation: str, rule: str) -> tuple[float, int]:
         s0=consts["prior_scale"], g=1.0, alpha=consts["alpha"], lam_r=consts["rate_tilt"],
         c=consts["learning_prefactor"], gamma=0.0,
     )  # fmt: skip
+    floored = int(spaces[0].post.report.n_floored) if rule == "penalty" else 0
+    return RingProblem(p, cfg, ds, consts, floored)
+
+
+def ring_master_error(parametrisation: str, rule: str) -> tuple[float, int]:
+    """max |C + delta I - ansatz_free_kernel| / max |.| for a run with `parametrisation`, the
+    spatial solve using the spectrum of `rule`; also the number of hidden eigenvalues the rule
+    floors."""
+    p, cfg, ds, consts, floored = ring_problem(parametrisation, rule)
     C, _ = sp_solve(p)
     Ct = lt.ansatz_free_kernel(cfg, ds)
     delta = consts["alpha"] / RING["a_out"]
-    floored = int(spaces[0].post.report.n_floored) if rule == "penalty" else 0
     return np.abs(C[0] + delta * np.eye(RING["P"]) - Ct).max() / np.abs(Ct).max(), floored
 
 
@@ -1216,6 +1244,7 @@ def shared_basis_problem(L, gamma, lam_r, y_scale=1.0, seed=5, N=7):
         C0=U @ np.diag(x) @ U.T, Yt=Yt, mu=mu, lams=tuple(psd_eigh(random_psd(gen, N))[0]
                                                          for _ in range(L)),
         s0=1.0, s=1.0 * 1.1**2, alpha=0.5, lam_r=lam_r, c=0.5, gamma=gamma,
+        Y=Yt, K_out=np.diag(mu),
     )  # fmt: skip
     y = np.zeros((D_out, P))
     y[np.arange(D_out), modes] = amps**2
@@ -1313,12 +1342,168 @@ def check_reference_K() -> list[Row]:
     ]  # fmt: skip
 
 
+# ----------------------------------------------------------------------------- the code's spatial solve
+# The same problems solved by fct.linear_meanfield (LinearProblem(spatial=SpatialKernels(...)),
+# Spectrum.of, OutputKernel.of, input_kernel, spatial_solution), compared with the numpy
+# reference above. The constants map as in the note's dictionary: s0 = prior_scale, g = sqrt(s/s0),
+# alpha, lam_r = rate_tilt, c = learning_prefactor, gamma, K_l -> Spectrum.of(lams[l]),
+# K_out -> OutputKernel.of, K_in -> input_kernel.
+CODE_TOL = 1e-10
+# At L = 3 on these problems eta = 1 and 0.5 are refused (LinearIterationError) while 0.7 and 0.3
+# converge; L = 1, 2 converge at eta = 1. The order is not monotonic in eta, which suggests fragility
+# in the acceptance rule (depth is possibly the driver; the spectrum's width is not: lambda_max /
+# lambda_min is 3e4 at L = 1, which converges, and 1e2-1e3 per layer at L = 3). The L = 3 rows use
+# eta = 0.3; the stationarity rows at L = 1, 2 are also run with the default settings.
+CODE_SETTINGS = replace(SETTINGS, eta=0.3)
+DEFAULT_SETTINGS = SETTINGS  # eta = 1
+
+
+def as_f64(a: np.ndarray) -> torch.Tensor:
+    """A numpy array as a float64 torch tensor (the dtype the solver requires)."""
+    return torch.as_tensor(a, dtype=F64)
+
+
+def code_problem(p: SpatialProblem) -> lin.LinearProblem:
+    """The code's LinearProblem for the reference problem `p` (which keeps the raw Y, K_out and,
+    where C0 is built from them, X and K_in). The shared-basis problems carry the pre-rotated Y and
+    K_out = diag(mu), so the output rotation is exercised only by the stationarity problems."""
+    if p.Y is None or p.K_out is None:
+        raise ValueError("code_problem needs the raw Y and K_out of the SpatialProblem")
+    if (p.X is None) != (p.K_in is None):
+        raise ValueError("code_problem needs X and K_in together, or neither (then C0 is Phi0)")
+    Phi0 = as_f64(p.C0) if p.X is None else lin.input_kernel(as_f64(p.X), as_f64(p.K_in))
+    kernels = lin.SpatialKernels(
+        tuple(lin.Spectrum.of(as_f64(lam)) for lam in p.lams), lin.OutputKernel.of(as_f64(p.K_out))
+    )
+    return lin.LinearProblem(
+        Phi0, as_f64(p.Y), p.L, p.s0, float(np.sqrt(p.s / p.s0)), p.alpha, p.lam_r, p.c, p.gamma,
+        spatial=kernels,
+    )  # fmt: skip
+
+
+def code_solve(
+    p: SpatialProblem, settings: lin.IterationSettings = CODE_SETTINGS
+) -> tuple[lin.Point, lin.SpatialSolution]:
+    prob = code_problem(p)
+    pt = solve_quietly(prob, settings)
+    return pt, lin.spatial_solution(prob, pt)
+
+
+def plain_kernels(p: SpatialProblem, C, G) -> list[np.ndarray]:
+    """The plain kernel Phi_l = (1/N) sum_q Phi_{l,q} (eq. moments-K) at the solution (C, G)."""
+    return [mode_sites(sp_prior(p, l, C), p.lams[l], G[l], p.lam_r)[0].mean(0) for l in range(p.L)]
+
+
+def worst_rel(a, b) -> float:
+    return max(np.linalg.norm(x - y) / np.linalg.norm(y) for x, y in zip(a, b))
+
+
+def check_code_stationarity_problem(L: int) -> list[Row]:
+    """The code on check_spatial_stationarity's problem (general K_in, K_l, K_out, singular C0,
+    gamma > 0): C = Point.Phi = spatial_solution.C, Chat = Point.Phi_hat_new and the plain Phi
+    against the reference."""
+    p = make_spatial_problem(L, seed=10 + L)
+    C, G = sp_solve(p)
+    pt, sol = code_solve(p)
+    return [
+        (f"code: spatial_solution C = reference C, stationarity problem, L={L}",
+         worst_rel(sol.C.numpy(), C), CODE_TOL),
+        (f"code: solve_linear Phi (the C order parameter) = reference C, L={L}",
+         worst_rel(pt.Phi.numpy(), C), CODE_TOL),
+        (f"code: Phi_hat_new = reference Chat, stationarity problem, L={L}",
+         worst_rel(pt.Phi_hat_new.numpy(), G), CODE_TOL),
+        (f"code: spatial_solution plain Phi = reference (1/N) sum_q Phi_q, L={L}",
+         worst_rel(sol.Phi.numpy(), plain_kernels(p, C, G)), CODE_TOL),
+    ]  # fmt: skip
+
+
+def check_code_default_settings(L: int) -> list[Row]:
+    """The stationarity problem at L = 1, 2 solved with the default settings (eta = 1): the
+    default path reaches the reference's C and Chat."""
+    p = make_spatial_problem(L, seed=10 + L)
+    C, G = sp_solve(p)
+    pt, sol = code_solve(p, DEFAULT_SETTINGS)
+    return [
+        (f"code: default settings (eta=1) C = reference C, stationarity problem, L={L}",
+         worst_rel(sol.C.numpy(), C), CODE_TOL),
+        (f"code: default settings (eta=1) Phi_hat_new = reference Chat, L={L}",
+         worst_rel(pt.Phi_hat_new.numpy(), G), CODE_TOL),
+    ]  # fmt: skip
+
+
+def check_code_scalar_oracle() -> list[Row]:
+    """The code on check_scalar_oracle's shared-basis problems (gamma > 0, one x_k = 0 mode)
+    against the scipy-root scalar oracle: c_(l,k), h_(l,k) of the live modes, and the plain
+    kernel's diagonal, the mean over q of the oracle's per-mode variances; also the off-diagonal
+    part in the U basis (zero) and the plain kernel of the x_k = 0 mode (zero), all normalised by
+    the oracle's own scale."""
+    rows = []
+    for L in (1, 2, 3):
+        p, U, x, y = shared_basis_problem(L, gamma=0.3, lam_r=0.2)
+        c_or, h_or, phi_or = scalar_oracle(p, x, y)
+        pt, sol = code_solve(p)
+        live = x > 0
+        Cd = np.array([np.diag(U.T @ M @ U) for M in sol.C.numpy()])
+        Gd = np.array([np.diag(U.T @ M @ U) for M in pt.Phi_hat_new.numpy()])
+        Pd = np.array([np.diag(U.T @ M @ U) for M in sol.Phi.numpy()])
+        phi_mean = phi_or.mean(1)
+        dead = ~live
+
+        def off_diagonal(Ms):
+            return max(np.abs(M - np.diag(np.diag(M))).max() for M in Ms)
+
+        rot = [[U.T @ M @ U for M in A.numpy()] for A in (sol.C, pt.Phi_hat_new, sol.Phi)]
+        rows += [
+            (f"code: scalar oracle off-diagonal of C, Chat, plain Phi in the U basis = 0, L={L}",
+             max(off_diagonal(rot[0]) / np.abs(c_or).max(),
+                 off_diagonal(rot[1]) / np.abs(h_or[:, live]).max(),
+                 off_diagonal(rot[2]) / np.abs(phi_mean).max()), CODE_TOL),
+            (f"code: scalar oracle plain Phi of the x_k = 0 mode is 0, L={L}",
+             np.abs(Pd[:, dead]).max() / np.abs(phi_mean).max(), CODE_TOL),
+            (f"code: scalar oracle c_(l,k) = spatial_solution C, L={L}",
+             np.abs(Cd - c_or).max() / np.abs(c_or).max(), CODE_TOL),
+            (f"code: scalar oracle h_(l,k) = Phi_hat_new, live modes, L={L}",
+             np.abs(Gd[:, live] - h_or[:, live]).max() / np.abs(h_or[:, live]).max(), CODE_TOL),
+            (f"code: scalar oracle mean_q phi_(l,q,k) = spatial_solution plain Phi, L={L}",
+             np.abs(Pd[:, live] - phi_mean[:, live]).max() / np.abs(phi_mean[:, live]).max(),
+             CODE_TOL),
+        ]  # fmt: skip
+    return rows
+
+
+def check_code_ring_master() -> list[Row]:
+    """The code on the ring (L = 1, gamma = 0, N = 16, P = 8): C + (alpha / a_out) I against
+    linear_theory.ansatz_free_kernel (eq:master), each run solved with its own spectrum."""
+    rows = []
+    for param in ("penalty", "whitened"):
+        p, cfg, ds, consts, floored = ring_problem(param, param)
+        _, sol = code_solve(p)
+        Ct = lt.ansatz_free_kernel(cfg, ds)
+        delta = consts["alpha"] / RING["a_out"]
+        err = np.abs(sol.C[0].numpy() + delta * np.eye(RING["P"]) - Ct).max() / np.abs(Ct).max()
+        name = (
+            f"code: L=1, gamma=0 ring spatial_solution = ansatz_free_kernel (eq:master), "
+            f"{param} ({floored} of {RING['N']} hidden eigenvalues floored)"
+        )
+        rows.append((name, err, RING_TOL))
+    return rows
+
+
+def run_code_spatial() -> list[Row]:
+    rows = []
+    for L in (1, 2, 3):
+        rows += check_code_stationarity_problem(L)
+    for L in (1, 2):
+        rows += check_code_default_settings(L)
+    return rows + check_code_scalar_oracle() + check_code_ring_master()
+
+
 def run_spatial() -> list[Row]:
     rows = check_spatial_priors() + check_mode_reduction()
     for L in (1, 2, 3):
         rows += check_spatial_stationarity(L)
     rows += check_isotropic_limit() + check_ring_master() + check_scalar_oracle()
-    return rows + check_reference_K()
+    return rows + check_reference_K() + run_code_spatial()
 
 
 def run_all() -> list[Row]:
