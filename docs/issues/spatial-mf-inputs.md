@@ -1,0 +1,46 @@
+---
+type: infrastructure
+complexity: simple
+status: in review
+---
+
+<!-- status: todo | in progress | in review | done | blocked |
+     awaiting your confirmation -->
+
+# W3: the spatial mean-field inputs from a config
+
+Program: `docs/issues/spatial-linear-meanfield-program.md` (W3). Branch `spatial-mf-inputs`, from
+064012f. PI decisions applied: any symmetric K (random embeddings too), general K_in and K_out, the
+floored spectrum under the penalty. Not wired into `run_meanfield` / `exp` (W4).
+
+## Acceptance criteria
+1. On `linear_ring_tiny`, penalty and whitened, the hidden spectra equal `network_parameters`' lam
+   (1e-12, sorted multisets with multiplicity), grouped exactly (at most N/2 + 1 distinct values).
+2. On a `phase_transition` setting (random embedding, d = 2, lambda_max, non-scalar K_in and K_out)
+   the spectra equal the eigenvalues of `fct.spatial`'s sampled covariance (S_floored^2 under the
+   penalty, K whitened) to 1e-10; the OutputKernel, K_in and Phi0 reproduce the sampled ones.
+3. Consecutive layers share a population: hidden layer l's spectrum is that of `spaces[l].post`,
+   which is `spaces[l + 1].pre`.
+4. L = 1 on `linear_ring_tiny` solves from these inputs (at the config's own eta = 1, which was
+   accepted) and matches `ansatz_free_kernel` at gamma = 0 to 1e-8 (C~ = C + delta I).
+5. No hash moves, `linear_theory`'s tests pass unchanged, ruff clean.
+
+## Interface
+- `fct/spatial_meanfield.py` (new, so that `fct.meanfield` and the numpy ring theory stay as they are):
+  - `spatial_meanfield_inputs(cfg, dataset) -> SpatialMeanfieldInputs(kernels, Phi0, K_in)`;
+    `kernels` is for `LinearProblem.spatial`, `Phi0 = input_kernel(X, K_in)` for `LinearProblem.Phi0`.
+    ValueError: no spatial section, `net.phi != "id"`, or a dataset of the wrong shape.
+  - `sampled_kernel(pop, floored)`: K, or S_floored^2 = M^-1 under the penalty (symmetrised).
+- `fct/linear_theory.py`: the spectrum rule is now one function, `sampled_spectrum(pop, floored, ring)`
+  (K's spectrum, floored at `pop.report.floor` under the penalty; exact circulant spectrum for a
+  ring, `eigvalsh` otherwise), which `network_parameters` calls. Its results are unchanged.
+- The 1 / weight_lambda of Cov(W) is not in the kernels; it is the solver's `prior_scale`.
+- Hidden spectra cover d = 1 grid as a ring; every other population (random embedding, d > 1) uses
+  `eigvalsh`, so a spectrum from a random embedding has no multiplicity structure.
+- Under the penalty, K_in and K_out are the floored kernels (the ones the run samples), which differs
+  from K only where those are rank-deficient to below `min_rel_eig`.
+
+## What ran
+`tests/test_spatial_meanfield_inputs.py` (12 passed); `test_linear_theory.py`, `test_linear_spatial.py`,
+`test_teacher_variants.py` (173 passed with it); `tests/test_exp_hashes.py` (64 passed); `ruff check`
+and `ruff format --check` clean.

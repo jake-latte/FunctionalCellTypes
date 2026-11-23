@@ -80,7 +80,7 @@ import torch
 
 from fct.config import Config
 from fct.data import task_dims
-from fct.spatial import NEGATIVE_RTOL, LayerSpace, build_spaces
+from fct.spatial import NEGATIVE_RTOL, LayerSpace, Population, build_spaces
 from fct.spectrum import autocorrelation, half_power_q, latent_basis
 from fct.tasks import Dataset
 
@@ -182,16 +182,36 @@ def _circulant_spectrum(name: str, A: ArrayOrTensor) -> np.ndarray:
     return 0.5 * (lam + np.roll(lam[::-1], 1))
 
 
-def ring_spectrum(K: ArrayOrTensor) -> np.ndarray:
-    """lam_q, q = 0..N-1 in DFT order, of a symmetric circulant kernel. Negatives above
-    -`fct.spatial.NEGATIVE_RTOL` times the largest magnitude are round-off and set to 0, as
+def _drop_round_off(lam: np.ndarray) -> np.ndarray:
+    """Negatives above -`NEGATIVE_RTOL` times the largest magnitude are round-off and set to 0, as
     `fct.spatial` treats them when it builds the run's prior; a more negative one is an error."""
-    lam = _circulant_spectrum("K", K)
     scale = max(np.abs(lam).max(), np.finfo(float).tiny)
     if lam.min() < -NEGATIVE_RTOL * scale:
         raise ValueError(f"K has a negative eigenvalue {lam.min():.3g}; it is not a covariance")
     # -1e-16 lam_0 at the Nyquist tail of a wrapped Gaussian is FFT round-off, not structure.
     return np.maximum(lam, 0.0)
+
+
+def ring_spectrum(K: ArrayOrTensor) -> np.ndarray:
+    """lam_q, q = 0..N-1 in DFT order, of a symmetric circulant kernel (negative round-off set to
+    0, a clearly negative eigenvalue an error)."""
+    return _drop_round_off(_circulant_spectrum("K", K))
+
+
+def sampled_spectrum(pop: Population, floored: bool, ring: bool) -> np.ndarray:
+    """The N eigenvalues of the kernel a hidden population's weights are sampled from: K's own
+    (`floored` False: the whitened parametrisation, or the exact kernel) or, under the penalty,
+    those of the prior N(0, M^{-1}), which `penalty_matrix` floors at report.floor = min_rel_eig
+    times the top eigenvalue of K as built (after any lambda_max rescaling). They are computed
+    from K and the floor, not by inverting M, which would lose log10(1 / min_rel_eig) digits on
+    the coarse modes. A `ring` (translation-invariant K) gets the exact DFT spectrum in DFT order, with
+    lam_q = lam_{-q} bit-identical, so equal eigenvalues group exactly; any other K gets
+    `eigvalsh`, ascending."""
+    if ring:
+        lam = ring_spectrum(pop.K)
+    else:
+        lam = _drop_round_off(np.linalg.eigvalsh(_array(pop.K, "K")))
+    return np.maximum(lam, pop.report.floor) if floored else lam
 
 
 def _scalar_kernel_amplitude(name: str, K: np.ndarray) -> float:
@@ -416,11 +436,7 @@ def network_parameters(
     _check_nonnegative(sig2=sig2)
     spaces = _ring_spaces(cfg)
     hidden = spaces[0].post
-    lam = ring_spectrum(hidden.K)
-    if not (exact_kernel or cfg.is_whitened):
-        # The prior the penalty trains with, N(0, M^{-1}): `penalty_matrix` raises K's eigenvalues
-        # to report.floor = min_rel_eig * (top eigenvalue of K as built), and M inverts the result.
-        lam = np.maximum(lam, hidden.report.floor)
+    lam = sampled_spectrum(hidden, floored=not (exact_kernel or cfg.is_whitened), ring=True)
     # Cov(vec W) = (K_post (x) K_pre) / weight_lambda, so the scalar factors carry 1 / weight_lambda
     # and the hidden kernel enters as built.
     k0 = _scalar_kernel_amplitude("input", _array(spaces[0].pre.K)) / cfg.train.weight_lambda
