@@ -123,3 +123,11 @@ against its own oracles; W1's check rows are pointed at the code after both merg
 Do not optimise the solver for depth: get it working with one or two hidden layers first. W4 is
 scoped to L ≤ 2, but it must still converge at L = 1 on wide (penalty) spectra, because W2 pinned an
 η = 1 failure there. A step control for deeper networks (W4a) comes last.
+
+## PI decisions for W4 (2026-11-23)
+- Save the plain Φ as the main kernel (comparable with the net's measured kernel), plus C and the
+  per-layer spectra. Per-mode blocks are not saved.
+- Step size: automatic back-off. On a non-normalisable / rising-residual failure, retry with η halved
+  down to 1/16; log it and record the η used (deterministic, so no hash field).
+- The learned-part flag stays on C only.
+- W3 merged 2026-11-23.

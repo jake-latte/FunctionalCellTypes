@@ -1,7 +1,7 @@
 ---
 type: infrastructure
 complexity: simple
-status: in review
+status: done
 ---
 
 <!-- status: todo | in progress | in review | done | blocked |
@@ -60,3 +60,17 @@ and `ruff format --check` clean.
   `meanfield._check_dataset_sizes`; `lin.F64` is used; the tests' dict is `CPU64`.
 - Ran: the new file (14), test_linear_theory, test_linear_ring, test_linear_without_ansatz,
   test_linear_spatial, test_linear_meanfield (212 passed together), test_exp_hashes (passed), ruff.
+
+## Merge (PM, 2026-11-23)
+Review: a fresh adversarial reviewer found the maths correct. The linear_theory refactor is
+bit-identical on every linear_ring* setting, the ring spectrum equals eigvalsh of the sampled
+kernel to 3e-15, and the floor follows the lambda_max rescaling as training does. Round 1 fixed:
+- the penalty test now makes the floor bind on the input, hidden and output kernels; the
+  ignore-the-floor mutation now fails;
+- n_points is respected, and LinearProblem checks the Phi0/Y shapes;
+- the ring has an independent eigvalsh oracle;
+- the whitened kernel is S @ S;
+- sampled_spectrum moved to fct/spatial.py.
+PM full suite on 3b5b2f1: 3779 passed, 1 failed. The failure was
+test_spatial_exp_notebook_runs_on_an_id_setting, a Jupyter kernel start timeout under host load;
+it passed on a rerun (1 passed).
