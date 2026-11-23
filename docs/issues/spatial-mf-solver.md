@@ -1,7 +1,7 @@
 ---
 type: data-science
 complexity: complex
-status: in review
+status: done
 ---
 
 <!-- status: todo | in progress | in review | done | blocked |
@@ -227,3 +227,13 @@ Run on 92bf40d:
   isotropic, and wiring `spatial` into `config_linear_problem` / `run_meanfield` is W4.
 - No closed form of the Y = 0 reference at λ_r = 0 is coded here (W1's note has it). The iterated
   `reference_saddle` is what the solve uses, and it is tested.
+
+## Merge (PM, 2026-11-23)
+Review: adversarial, by a fresh reviewer, verdict merge. No correctness defect. The isotropic path
+was checked bit-identical against the base module. Mutation tests are caught by independent
+oracles. The error-estimate/true-error ratio on spatial problems is 0.89–2.65 under Anderson and
+3–74 under "none", so the learned flag stays conservative. Round 1 fixed the docstrings (Point.Phi
+is C), validation, round-off zeroing and tests, and added the design.md entry; the wide-spectrum
+η = 1 failure is pinned by a test. Full suite on 92bf40d (main fabaf9b merged in): 3766 passed.
+Open, for W4/W7: the default step control on wide (penalty) spectra, and memory at large
+numbers of distinct λ (chunking).
