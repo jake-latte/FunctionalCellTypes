@@ -680,11 +680,12 @@ class SpatialSolution:
     modes: tuple[ModeMoments, ...]
 
 
-def _isotropic_kernels(L: int, D_out: int) -> SpatialKernels:
+def _isotropic_kernels(L: int, D_out: int, device: torch.device) -> SpatialKernels:
     """K_l = I and K_out = I: one spatial mode λ = 1 of weight 1 per layer."""
-    unit = Spectrum(torch.ones(1, dtype=F64), torch.ones(1, dtype=F64))
-    eye = torch.eye(D_out, dtype=F64)
-    return SpatialKernels((unit,) * L, OutputKernel(torch.ones(D_out, dtype=F64), eye))
+    ones = partial(torch.ones, dtype=F64, device=device)
+    unit = Spectrum(ones(1), ones(1))
+    eye = torch.eye(D_out, dtype=F64, device=device)
+    return SpatialKernels((unit,) * L, OutputKernel(ones(D_out), eye))
 
 
 def spatial_solution(prob: LinearProblem, point: Point) -> SpatialSolution:
@@ -694,7 +695,9 @@ def spatial_solution(prob: LinearProblem, point: Point) -> SpatialSolution:
     is K_l = I: one mode, and C = Φ."""
     reduced, basis = reduce(prob)
     if reduced.spatial is None:
-        reduced = replace(reduced, spatial=_isotropic_kernels(prob.L, prob.Y.shape[1]))
+        reduced = replace(
+            reduced, spatial=_isotropic_kernels(prob.L, prob.Y.shape[1], prob.Phi0.device)
+        )
     Chat = basis.V_r.mT @ point.Phi_hat @ basis.V_r
     C: list[torch.Tensor] = []
     Phi, modes = [], []
