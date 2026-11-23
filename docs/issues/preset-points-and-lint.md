@@ -44,7 +44,9 @@ Hash moves (solve hashes only; experiment hashes, setting counts, directories an
 every preset are unchanged, as tests/test_exp_hashes.py pins them). The solve hash of a sampled
 solve holds the points it resolves to: an unset `meanfield.n_points` hashes as
 `SAMPLED_DEFAULT_POINTS` (100), the same as an explicit 100, so changing that constant moves the
-sampled solve hashes and a preset that dropped its `n_points: 100` pin keeps the hash it had. Only
+sampled solve hashes. A preset that dropped its `n_points: 100` pin keeps the hash it had, but any
+other sampled config with n_points unset (default_config(), the test configs) moves from the hash
+of None to that of 100; configs that set n_points explicitly do not move. Only
 the exact linear (phi = id) solves, whose unset n_points now means all P (P is hashed), moved
 against main (20f6fb3): 34 settings (20 + 1 + 4 + 1 + 8), nothing else. Re-pinned with
 scripts/regenerate_meanfield_fixtures.py (it refused nothing, and left
@@ -127,3 +129,17 @@ the one failure fixed afterwards and rerun: 1 passed). The full suite (3588 test
 the final commit and had not finished when this was written (about 1% per 7 minutes at this load):
 its log is tmp/full2.log in the worktree, and the reviewer should read its last line. The hash-pin
 tests (tests/test_exp_hashes.py, tests/test_phase_transition_preset.py) are part of that run.
+
+Left undone (session ended): the full suite at 464077e had 7 failures, all pinned hashes of
+unset-n_points sampled configs that moved by this rule (intended): test_meanfield_pins
+`test_default_meanfield_hashes_are_unchanged` (tests/fixtures/meanfield_hashes.json "default"),
+test_prior_convention (the RESULT pins of RATE_FREE_PINS and WITH_RATE_VERSION_4, 4 cases),
+test_readout `test_existing_digests_are_unchanged_and_the_new_readout_has_its_own` (KNOWN, meanfield
+section) and test_sgld `test_default_optimiser_is_adam_and_hashes_are_unchanged`
+(DEFAULT_TRAIN_MEANFIELD_HASH). None of these pins is updated yet. Added so far: the fixture
+`unset_points_hashed_as_none` in tests/conftest.py, which reproduces the old pins and so can guard
+"only n_points moved". To finish: compute the new values (tmp/new.py sketches it), update the pins
+with a comment that unset n_points now hashes as SAMPLED_DEFAULT_POINTS, assert the old pins under
+the fixture, grep tests and docs for other pins of unset-n_points sampled configs, then rerun those
+7 tests, tests/test_exp_hashes.py, tests/test_phase_transition_preset.py and ruff. The targeted tests
+have not been rerun.
