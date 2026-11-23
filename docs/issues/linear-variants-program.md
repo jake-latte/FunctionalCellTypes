@@ -53,7 +53,7 @@ commutation.
    and `linear_variants_extensive`, each with the 3 tasks on an axis (crossed with N where
    relevant). The SGLD settings follow `large_data`: beta, B, the sample schedule, float32 and
    the readout. Pinned hashes, and SLURM job wrappers sized from a timing.
-5. **linear-variants-view and notebook** (data-science, complex). `fct/linear_variants_view.py`
+5. **linear-variants-view and notebook** (data-science, complex). IN REVIEW (branch linear-variants-view; results in docs/results/linear_variants_2026-11.md). `fct/linear_variants_view.py`
    reuses `fct.tuning`, `fct.modularity` (MI and overlaps), `fct.large_data_view` (losses,
    samples) and `fct.meanfield`. `notebooks/build_linear_variants.py` writes
    `linear_variants.ipynb` with sections 1-6 for each (task, sub-experiment). Validated first on

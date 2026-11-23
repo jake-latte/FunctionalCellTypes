@@ -107,10 +107,11 @@ def test_every_code_cell_is_a_few_library_calls():
         kinds = {type(n) for n in ast.walk(tree)}
         assert ast.FunctionDef not in kinds and ast.ClassDef not in kinds, cell.source
         assert not _violations(cell.source), (_violations(cell.source), cell.source)
+        # Statements, not lines: the formatter wraps a long call over several lines.
         body = [
-            ln
-            for ln in cell.source.splitlines()
-            if ln.strip() and not ln.startswith(("import ", "from "))
+            n
+            for n in ast.walk(tree)
+            if isinstance(n, ast.stmt) and not isinstance(n, ast.Import | ast.ImportFrom)
         ]
         assert len(body) <= 9, cell.source
         for node in ast.walk(tree):

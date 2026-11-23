@@ -24,6 +24,18 @@ def _code(nb) -> str:
     return "\n".join(c.source for c in nb.cells if c.cell_type == "code")
 
 
+def _find_calls(nb) -> list[ast.Call]:
+    """The `find_result(...)` calls of the code cells (parsed, so the formatter's line wrapping
+    does not matter)."""
+    trees = (ast.parse(c.source) for c in nb.cells if c.cell_type == "code")
+    return [
+        n
+        for tree in trees
+        for n in ast.walk(tree)
+        if isinstance(n, ast.Call) and getattr(n.func, "id", None) == "find_result"
+    ]
+
+
 def _show_cells(nb) -> list:
     return [c for c in nb.cells if c.cell_type == "code" and c.source.startswith("show(")]
 
@@ -33,7 +45,7 @@ def test_source_notebook_has_a_cell_per_setting_and_task_and_no_outputs():
     nbformat.validate(nb)
     code = [c for c in nb.cells if c.cell_type == "code"]
     assert all(not c.outputs and c.execution_count is None for c in code)
-    assert _code(nb).count("find_result(RESULTS,") == N_SETTINGS
+    assert len(_find_calls(nb)) == N_SETTINGS
     assert _code(nb).count("task_items(RESULTS,") == len(EXP_TASKS)
 
 
@@ -57,20 +69,15 @@ def test_running_the_setup_cell_sets_a_legible_dpi(tmp_path):
         assert mpl.rcParams["figure.dpi"] == 100
 
 
-def _named_setting(line: str) -> tuple:
-    """(task, L, phi, rate_lambda) named by a cell `show(setting_items(find_result(...)))`."""
-    find = ast.parse(line).body[0].value.args[0].args[0]
+def _named_setting(find: ast.Call) -> tuple:
+    """(task, L, phi, rate_lambda) named by a `find_result(RESULTS, task, axes)` call."""
     task, axes = find.args[1], ast.literal_eval(find.args[2])
     return (ast.literal_eval(task), axes["net.L"], axes["net.phi"], axes["train.rate_lambda"])
 
 
 def test_each_setting_cell_names_one_distinct_setting():
     """Cells select settings by name; together they name exactly the experiment's settings."""
-    named = {
-        _named_setting(line)
-        for line in _code(build_notebook()).splitlines()
-        if "find_result(" in line
-    }
+    named = {_named_setting(find) for find in _find_calls(build_notebook())}
     expected = {
         (s.task, s.axes["net.L"], s.axes["net.phi"], s.axes["train.rate_lambda"])
         for s in expand(preset("tiny"))
@@ -93,7 +100,9 @@ def test_report_cells_are_a_single_show_call():
     other = [c for c in nb.cells if c.cell_type == "code" and c not in show_cells]
     assert len(other) == 2  # the parameter cell and the setup cell
     assert len(show_cells) == len(EXP_TASKS) + N_SETTINGS
-    assert all("\n" not in c.source for c in show_cells)
+    for cell in show_cells:  # one statement, however the formatter wraps it
+        (stmt,) = ast.parse(cell.source).body
+        assert isinstance(stmt, ast.Expr) and stmt.value.func.id == "show"
 
 
 def test_with_root_sets_only_the_parameter_cell_and_leaves_the_source_alone(tmp_path):

@@ -11,10 +11,11 @@ marginal precision obtained by inverting the joint covariance.
 
 Run from the git root:  uv run python latex/notes/scripts/check_a1_test_gaussian.py
 """
+
 import numpy as np
 
 SEED = 1
-P, P_STAR, S1 = 3, 2, 0.8          # training patterns, test patterns, sigma_(1)
+P, P_STAR, S1 = 3, 2, 0.8  # training patterns, test patterns, sigma_(1)
 A_RIDGE, B_SCALE, B_RIDGE = 0.5, 0.05, 0.05
 
 
@@ -30,10 +31,10 @@ def exact_marginal_precision(Afull, B):
     """Precision of (h_star, hat phi) from the joint precision over (h, h_star, hat phi)."""
     n = 2 * P + P_STAR
     Q = np.zeros((n, n))
-    Q[:P + P_STAR, :P + P_STAR] = np.linalg.inv(Afull)
-    Q[P + P_STAR:, P + P_STAR:] = np.linalg.inv(B)
-    Q[:P, P + P_STAR:] = Q[P + P_STAR:, :P] = S1 * np.eye(P)
-    keep = np.r_[P:P + P_STAR, P + P_STAR:n]
+    Q[: P + P_STAR, : P + P_STAR] = np.linalg.inv(Afull)
+    Q[P + P_STAR :, P + P_STAR :] = np.linalg.inv(B)
+    Q[:P, P + P_STAR :] = Q[P + P_STAR :, :P] = S1 * np.eye(P)
+    keep = np.r_[P : P + P_STAR, P + P_STAR : n]
     return np.linalg.inv(np.linalg.inv(Q)[np.ix_(keep, keep)])
 
 
@@ -47,23 +48,34 @@ def blocks_original(Afull, B):
     """As originally written: exponent ... + s1 hat phi^T A (A^{-1})_star h_star."""
     A, A_s, A_ss = Afull[:P, :P], Afull[:P, P:], Afull[P:, P:]
     Lam = np.linalg.inv(Afull)
-    return (np.linalg.inv(A_ss - A_s.T @ np.linalg.inv(A) @ A_s),
-            np.linalg.inv(B) - S1**2 * A, -S1 * A @ Lam[:P, P:])
+    return (
+        np.linalg.inv(A_ss - A_s.T @ np.linalg.inv(A) @ A_s),
+        np.linalg.inv(B) - S1**2 * A,
+        -S1 * A @ Lam[:P, P:],
+    )
 
 
 def compare(Qm, blocks):
     ss, pp, ps = blocks
-    return [np.abs(Qm[:P_STAR, :P_STAR] - ss).max(),
-            np.abs(Qm[P_STAR:, P_STAR:] - pp).max(),
-            np.abs(Qm[P_STAR:, :P_STAR] - ps).max()]
+    return [
+        np.abs(Qm[:P_STAR, :P_STAR] - ss).max(),
+        np.abs(Qm[P_STAR:, P_STAR:] - pp).max(),
+        np.abs(Qm[P_STAR:, :P_STAR] - ps).max(),
+    ]
 
 
 def main():
     Afull, B = random_problem(np.random.default_rng(SEED))
     Qm = exact_marginal_precision(Afull, B)
     print("max |error| in blocks (h*h*, phihat phihat, phihat h*):")
-    print("  corrected form:", np.array2string(np.array(compare(Qm, blocks_corrected(Afull, B))), precision=2))
-    print("  original form :", np.array2string(np.array(compare(Qm, blocks_original(Afull, B))), precision=2))
+    print(
+        "  corrected form:",
+        np.array2string(np.array(compare(Qm, blocks_corrected(Afull, B))), precision=2),
+    )
+    print(
+        "  original form :",
+        np.array2string(np.array(compare(Qm, blocks_original(Afull, B))), precision=2),
+    )
 
 
 if __name__ == "__main__":

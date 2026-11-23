@@ -27,7 +27,6 @@ it goes to the git-ignored tmp/ unless --out says otherwise.
 import argparse
 import ast
 import copy
-import re
 from collections.abc import Callable, Mapping
 from pathlib import Path
 from typing import Any
@@ -37,6 +36,7 @@ from nbformat import NotebookNode
 from nbformat.v4 import new_code_cell, new_markdown_cell, new_notebook
 
 from notebooks.build_modularity import EXECUTE_TIMEOUT_S, write_notebook
+from notebooks.formatting import format_code_cells
 
 SOURCE_OUT = Path(__file__).with_name("spatial.ipynb")
 EXECUTED_OUT = Path(__file__).parents[1] / "tmp" / "spatial.ipynb"
@@ -1051,30 +1051,49 @@ def build_notebook() -> NotebookNode:
     for i, cell in enumerate(cells, start=1):
         cell.id = f"cell-{i:03d}"
     nb.cells = cells
-    return nb
+    return format_code_cells(nb)
 
 
-def _assignment(name: str) -> re.Pattern[str]:
-    """`NAME = value  # comment` on one line: the value is group 2, the comment group 3."""
-    return re.compile(rf"^({re.escape(name)} = )([^#\n]*?)(\s+#.*)?$", re.MULTILINE)
+def _assignments(source: str, name: str) -> list[ast.stmt]:
+    """The top-level statements of `source` that assign `name` (`NAME = value` or annotated),
+    however many lines the formatter laid the value over."""
+    return [
+        n
+        for n in ast.parse(source).body
+        if isinstance(n, ast.Assign | ast.AnnAssign)
+        and name
+        in {
+            t.id
+            for t in (n.targets if isinstance(n, ast.Assign) else [n.target])
+            if isinstance(t, ast.Name)
+        }
+    ]
+
+
+def _replace_assignment(source: str, node: ast.stmt, name: str, value: Any) -> str:
+    """`source` with the lines of the assignment `node` replaced by `NAME = repr(value)`, keeping
+    a comment that follows the statement on its last line."""
+    lines = source.splitlines()
+    last = lines[node.end_lineno - 1]
+    tail = last.encode()[node.end_col_offset :].decode()
+    comment = tail.strip()
+    suffix = f"  {comment}" if comment.startswith("#") else ""
+    lines[node.lineno - 1 : node.end_lineno] = [f"{name} = {value!r}{suffix}"]
+    return "\n".join(lines)
 
 
 def set_parameters(nb: NotebookNode, values: Mapping[str, Any]) -> NotebookNode:
-    """A deep copy of `nb` with the one-line assignment `NAME = ...` of each parameter replaced
-    by `NAME = repr(value)`, keeping its trailing comment; `nb` is left unchanged. A name that
+    """A deep copy of `nb` with the top-level assignment `NAME = ...` of each parameter replaced
+    by `NAME = repr(value)`, keeping a trailing comment; `nb` is left unchanged. A name that
     is not assigned exactly once is an error, so a typo cannot silently run the defaults."""
     out = copy.deepcopy(nb)
     code = [c for c in out.cells if c.cell_type == "code"]
     for name, value in values.items():
-        pattern = _assignment(name)
-        hits = [c for c in code if pattern.search(c.source)]
-        n_matches = sum(len(pattern.findall(c.source)) for c in hits)
-        if n_matches != 1:
-            raise ValueError(f"parameter {name} is assigned {n_matches} times, expected once")
-        (cell,) = hits
-        cell.source = pattern.sub(
-            lambda m, v=value: f"{m[1]}{v!r}{m[3] or ''}", cell.source, count=1
-        )
+        hits = [(c, n) for c in code for n in _assignments(c.source, name)]
+        if len(hits) != 1:
+            raise ValueError(f"parameter {name} is assigned {len(hits)} times, expected once")
+        ((cell, node),) = hits
+        cell.source = _replace_assignment(cell.source, node, name, value)
     return out
 
 
@@ -1083,15 +1102,17 @@ def execute_notebook(
     cache_root: Path,
     overrides: Mapping[str, Any] | None = None,
     root_name: str = "CACHE_ROOT",
+    timeout_s: int = EXECUTE_TIMEOUT_S,
 ) -> NotebookNode:
     """Run a copy of `nb` in a fresh kernel with the parameter `root_name` (CACHE_ROOT, or the
     experiment ROOT of the spatial-experiment notebook) and the `overrides` set; the source `nb`
     gains no outputs.
-    A failing cell raises (nbclient.exceptions.CellExecutionError)."""
+    A failing cell raises (nbclient.exceptions.CellExecutionError), and so does a cell that runs
+    longer than `timeout_s` seconds (CellTimeoutError)."""
     values = {root_name: str(cache_root), **(overrides or {})}
     client = NotebookClient(
         set_parameters(nb, values),
-        timeout=EXECUTE_TIMEOUT_S,
+        timeout=timeout_s,
         kernel_name="python3",
         record_timing=False,
     )
@@ -1106,6 +1127,13 @@ def _parse_override(text: str) -> tuple[str, Any]:
         return name, ast.literal_eval(literal)
     except (ValueError, SyntaxError) as err:
         raise argparse.ArgumentTypeError(f"{literal!r} is not a Python literal") from err
+
+
+def _positive_seconds(text: str) -> int:
+    seconds = int(text)
+    if seconds <= 0:
+        raise argparse.ArgumentTypeError(f"the timeout must be positive, got {seconds}")
+    return seconds
 
 
 def build_main(
@@ -1134,12 +1162,19 @@ def build_main(
     )
     parser.add_argument("--out", type=Path, help="default: the source notebook, or tmp/ if run")
     parser.add_argument("--no-execute", action="store_true", help="write the source only")
+    parser.add_argument(
+        "--timeout",
+        type=_positive_seconds,
+        default=EXECUTE_TIMEOUT_S,
+        metavar="SECONDS",
+        help=f"stop the build if one cell runs longer (default {EXECUTE_TIMEOUT_S})",
+    )
     args = parser.parse_args(argv)
     nb = build()
     if not args.no_execute:
         if args.cache_root is None:
             parser.error(f"give a {root_name}")
-        nb = execute_notebook(nb, args.cache_root, dict(args.overrides), root_name)
+        nb = execute_notebook(nb, args.cache_root, dict(args.overrides), root_name, args.timeout)
     out = args.out or (source_out if args.no_execute else executed_out)
     out.parent.mkdir(parents=True, exist_ok=True)
     print(f"wrote {write_notebook(nb, out)}")

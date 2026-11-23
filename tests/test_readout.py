@@ -16,11 +16,14 @@ SECTIONS = [("net",), ("data", "net", "train"), ("data", "net", "train", "meanfi
 # Section digests written before `readout` existed (Config() and a preset-like net): they must
 # not move. The meanfield one was recomputed when MEANFIELD_ACTION_VERSION 2 (the readout
 # determinant term, n_points None) moved every hash holding the meanfield section.
+# The meanfield digest hashes an unset `meanfield.n_points` as SAMPLED_DEFAULT_POINTS; before
+# that it hashed as None (KNOWN_UNSET_NONE).
 KNOWN = {
     ("net",): "41e959edab56",
     ("data", "net", "train"): "629c7b68d953",
-    ("data", "net", "train", "meanfield"): "a53b8eae5d01",
+    ("data", "net", "train", "meanfield"): "2acf66908e37",
 }
+KNOWN_UNSET_NONE = {**KNOWN, ("data", "net", "train", "meanfield"): "a53b8eae5d01"}
 KNOWN_PRESET_LIKE = {("net",): "7b8e931ee716", ("data", "net", "train"): "55d8adddc35f"}
 
 
@@ -50,6 +53,11 @@ def test_existing_digests_are_unchanged_and_the_new_readout_has_its_own():
     for s in SECTIONS:
         assert scaled.section_hash(*s) != KNOWN[s]
     assert scaled.section_hash("data", "train") == plain.section_hash("data", "train")
+
+
+def test_the_meanfield_digest_moved_only_by_the_unset_points(unset_points_hashed_as_none):
+    for s in SECTIONS:
+        assert Config().section_hash(*s) == KNOWN_UNSET_NONE[s]
 
 
 @pytest.mark.parametrize("L", [1, 2])

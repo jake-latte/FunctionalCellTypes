@@ -18,6 +18,7 @@ from fct.tasks import latent_lattice_dataset
 from notebooks import build_spatial as sp
 from notebooks.build_spatial import execute_notebook
 from notebooks.build_spatial_exp import build_notebook, when_trained
+from notebooks.formatting import format_source
 from tests.test_build_spatial import (
     N_FIGURES,
     PLOTTING_FUNCTIONS,
@@ -63,9 +64,10 @@ def test_every_figure_of_the_spatial_notebook_is_drawn_by_the_same_function_here
     for name in PLOTTING_FUNCTIONS:
         assert f"def {name}(" in exp_code, name
     # a cell's source up to its last function definition is the spatial notebook's, verbatim
+    # (as the builders format it)
     for source in RUN_CELLS:
         end = max(n.end_lineno for n in ast.parse(source).body if isinstance(n, ast.FunctionDef))
-        assert "\n".join(source.splitlines()[:end]) in exp_code
+        assert format_source("\n".join(source.splitlines()[:end])) in exp_code
 
 
 def test_every_figure_cell_is_introduced_by_an_equation_and_keeps_its_function_at_top_level():

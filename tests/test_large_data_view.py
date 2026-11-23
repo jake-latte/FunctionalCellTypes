@@ -961,10 +961,10 @@ def test_an_ensemble_awaiting_its_extension_is_refused(root):
 
 def test_loss_curves_of_a_single_network_history_are_one_row():
     history = {"epoch": [0, 1, 2], "loss": [3.0, 2.0, 1.0]}
-    curves = lv._curves_of(history, [1, 2])
+    curves = lv.curves_of(history, [1, 2])
     assert curves.loss.shape == (1, 3) and curves.loss.tolist() == [[3.0, 2.0, 1.0]]
     ensemble = {"epoch": [0, 1], "loss": [[1.0, 2.0, 3.0], [4.0, 5.0, 6.0]]}
-    assert lv._curves_of(ensemble, [1]).loss.shape == (3, 2)
+    assert lv.curves_of(ensemble, [1]).loss.shape == (3, 2)
 
 
 def test_load_exp_of_the_session_root_is_the_tiny_preset(large_data_tiny_root):

@@ -24,6 +24,7 @@ from nbformat.v4 import new_code_cell, new_markdown_cell, new_notebook
 from fct.exp import EXP_TASKS, MODULARITY_AXES, expand, preset
 from fct.explanations import MIR_EXPLANATION
 from fct.report import ROOT_ENV
+from notebooks.formatting import format_code_cells
 
 SOURCE_OUT = Path(__file__).with_name("modularity.ipynb")
 EXECUTED_OUT = Path(__file__).parents[1] / "tmp" / "modularity.ipynb"
@@ -102,7 +103,7 @@ def build_notebook() -> NotebookNode:
             axes = dict(zip(MODULARITY_AXES, (L, phi, rate), strict=True))
             select = f'find_result(RESULTS, "{task}", {axes!r})'
             nb.cells.append(new_code_cell(f"show(setting_items({select}))", id=ids.next()))
-    return nb
+    return format_code_cells(nb)
 
 
 def with_root(nb: NotebookNode, root: Path) -> NotebookNode:
