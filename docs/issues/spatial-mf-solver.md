@@ -27,25 +27,29 @@ term γ = D_out/N kept.
 
 ## Interface (fct/linear_meanfield.py; pure computation, no config or I/O)
 - `Spectrum.of(eigenvalues)`: all N eigenvalues of K_l → the distinct positive λ_k (ascending) and
-  weights m_k/N. Exactly equal values are grouped; zeros are dropped but still count in N. Negatives
-  down to -SPECTRUM_RTOL (1e-12) × max are round-off and become 0; below that it raises ValueError,
-  and it also raises for non-finite values or no positive value.
+  weights m_k/N. Exactly equal values are grouped; zeros are dropped but still count in N. Values
+  with |λ| ≤ SPECTRUM_RTOL (1e-12) × max are round-off of a zero, on either side, and are dropped;
+  a value below -SPECTRUM_RTOL × max raises ValueError, as do non-finite values or no positive one.
+  `Spectrum(values, weights)` built directly is validated too (`__post_init__`).
 - `OutputKernel.of(K_out)`: eigh of K_out (μ_o, U_out). ValueError unless it is symmetric and PSD.
+  Built directly, it checks shapes, μ ≥ 0 finite and orthonormal eigenvectors.
 - `SpatialKernels(hidden=(Spectrum per layer, first to last), output=OutputKernel)`.
 - `LinearProblem(..., spatial=None)`: an optional last field, so all existing callers are unchanged.
-  `__post_init__` checks for one spectrum per layer and D_out = Y.shape[1].
+  `__post_init__` checks for one spectrum per layer, D_out = Y.shape[1], and that every spectrum
+  and the output kernel are on Phi0's device and dtype.
 - `input_kernel(X, K_in=None)` = X K_in Xᵀ / D_in. This is how K_in enters: `Phi0` is C_0. Nothing
-  else in the problem sees K_in.
+  else in the problem sees K_in. It refuses a K_in that is not symmetric or not PSD.
 - `solve_linear` keeps its signature and its return (`Point`). With spatial kernels, `Point.Phi`
   is the K-weighted C_l, the order parameter, and `Point.Phi_hat_new` is the full Ĉ_l, null blocks
   included.
 - `spatial_solution(prob, point) -> SpatialSolution(C, Phi, V_r, modes)`:
-  - C is the K-weighted kernel, and it reproduces `point.Phi`.
+  - C is the K-weighted kernel, and it reproduces `point.Phi` to round-off (1e-13 asserted).
   - Phi is the plain kernel (1/N)⟨φᵀφ⟩, (L, P, P).
   - `modes[l] = ModeMoments(values, weights, blocks)` holds the per-mode second moments
     ⟨h̃_k h̃_kᵀ⟩ on the range block, (k, r, r). Mode k in P × P is V_r blocks[k] V_rᵀ.
   - A problem without spatial kernels gives one mode with λ = 1, and C = Phi.
-- New public pieces: `layer_kernel` (the per-layer dispatch), `mode_moments`, `spatial_layer`,
+- New public pieces: `layer_kernel` (the per-layer dispatch), `spatial_kernel` (the iteration's
+  (a_K)), `mode_moments`, `spatial_layer` (C, Φ and the moments, for `spatial_solution` only),
   `spatial_last_tilt`, `spatial_inner_tilt` and `readout_determinant`, which gives `Sweep.s_det`
   and is `determinant_term` when there are no spectra.
 
@@ -55,8 +59,10 @@ before. `tilts` and `lift_tilts` branch to the spatial code only when `spatial` 
 `reduce` carries `spatial` through.
 
 Cost per sweep and layer:
-- (a_K): one eigh (S = Σ^½), then one Cholesky batched over the distinct λ_k on r × r. λ S T_k S is
-  formed as λ² SĈS + λλ_r S², so the n × n products are computed once, not once per mode.
+- (a_K): one eigh (S = Σ^½), then one Cholesky batched over the distinct λ_k on r × r and its
+  inverse. λ S T_k S is formed as λ² SĈS + λλ_r S², so the n × n products are computed once, not
+  once per mode, and C = S (Σ_k w_k λ_k² M_k⁻¹) S is sandwiched once (`spatial_kernel`). The plain
+  Φ and the per-mode moments are not on the iteration's path; `spatial_solution` computes them once.
 - (b_K): one batched linear solve.
 - (c_K): one eigh of C_L. After it every A_o is diagonal: no per-output solve, and the cost is
   n² D_out.
@@ -64,6 +70,16 @@ Cost per sweep and layer:
   (k, r, P - r) batch.
 - Measured (tmp/timing.py, not committed): ring N = 1024 (195 distinct λ after exact grouping),
   P = 256, r = 64, L = 3. 13 data sweeps take 3.8 s, against 0.18 s for the isotropic solve.
+- Worst case, 1024 distinct λ, P = 256, r = 256, L = 3, 4 data sweeps (tmp/time_hot_path.py, not
+  committed), before (f8a049c) and after the single sandwich in `spatial_kernel`:
+  - GPU (RTX 4500): 20.6 s → 16.9 s; peak memory 3.28 GB both times.
+  - CPU (loaded host): 110 s → 118 s, within the host's noise.
+  - The two agree on C to 1.6e-15.
+- Scaling: time and memory are linear in k (the distinct λ) and go as r² (memory) and r³ (time)
+  per mode. The peak is several k × r × r float64 batches, about 0.54 GB each at k = 1024 and
+  r = 256: M_k and its Cholesky factor in (a_K), and T_k, T_kΣ_k, the LU and its solution in (b_K).
+  N = 4096 with all λ distinct would need about 13 GB. Chunking over k (a sum over chunks, exact)
+  is the fix if that size is needed; it is left for later.
 
 ## The equations: verified, with no correction to the sketch's (a_K), (b_K), (c_K)
 The action I derived from the factorised prior, with the layer's N × P Gaussian (prior K_l ⊗ Σ_l,
@@ -91,7 +107,7 @@ docstring:
 
 Each of these is checked against oracles that do not reduce to modes (below), and mutation-tested.
 
-## Tests (tests/test_linear_spatial.py, 30 tests, written first and seen failing)
+## Tests (tests/test_linear_spatial.py, 41 tests after the review round; the first 30 written first and seen failing)
 Measured errors are shown against the tolerance each test asserts.
 - λ ≡ 1, K_out = I in a rotated output basis, D_in < P (null blocks), γ = 0.3, L = 1, 2, 3:
   - kernels 2e-16 to 3e-15, and full tilts 2e-16 to 2e-15, against 1e-12.
@@ -111,6 +127,8 @@ Measured errors are shown against the tolerance each test asserts.
     ln det(K_out ⊗ C_L + αI). It is iterated to its own fixed point (damped Picard from 0).
   - C 1.4e-14 / 2.7e-14, Φ 4e-15 / 1.1e-14 and Ĉ (null blocks included) 7e-15 / 2.2e-14, all
     against 1e-10. The per-mode moments match too.
+  - K_1 is singular (two zero eigenvalues): its spectrum holds the N - 2 nonzero modes and their
+    moments match the dense ones. `spatial_solution`'s C equals `point.Phi` to 1e-13.
 - Autograd stationarity of the action above (one slogdet per spatial mode) at L = 1, 2, 3 and at
   L = 2 with D_in < P: both gradients below 1e-10 relative.
 - Normalisability: a tilt that every mode with λ ≤ 1 can carry but the λ = 4 mode cannot raises
@@ -121,10 +139,16 @@ Measured errors are shown against the tolerance each test asserts.
     ||C - C_prior|| / ||C|| to 1e-12 and is resolved.
   - `solver_error` is below 1e-9, and Y = 0 warns PriorToWorkingPrecisionWarning.
   - `s_det` matches its formula.
-- Interface: the grouping and weights, zero and round-off eigenvalues, refusals (negative, all-zero,
-  NaN, asymmetric or indefinite K_out, wrong number of spectra, wrong D_out), and `input_kernel`.
-- Mutation check (tmp/mutate.py, not committed). Each of 8 single-factor mutations was caught by 2
-  to 14 oracle tests:
+- Interface: the grouping and weights, zero and round-off eigenvalues (both signs, and a smooth
+  PSD kernel whose eigh round-off is all dropped), refusals (negative, all-zero, NaN, asymmetric or
+  indefinite K_out or K_in, wrong number of spectra, wrong D_out, spectra of another dtype,
+  directly built Spectrum and OutputKernel that are invalid), and `input_kernel`.
+- CUDA (skipped without a device; it ran here): `spatial_solution` of an isotropic problem stays
+  on the GPU, and CPU spectra on a CUDA problem are refused at the boundary.
+- Wide spectra: the pin described under Open.
+- Mutation check (tmp/mutate.py, not committed; rerun after the review round, with the λ² weight
+  now mutated in `spatial_kernel` and the λ weight in `spatial_solution`'s C). Each of 9
+  single-factor mutations was caught by 2 to 14 oracle tests:
   - γ without 1/D_out in (c_K), and in the null block;
   - the λ weight in (b_K);
   - the λ on Ĉ in T_k;
@@ -144,6 +168,23 @@ Measured errors are shown against the tolerance each test asserts.
   later device fix in `_isotropic_kernels` was rerun with tests/test_linear_spatial.py: 30 passed.
 
 ## Open (for the reviewer and the later items)
+- **Wide spectra defeat the default damping (for W4/W7; MED).** Penalty-floored spectra span about
+  six decades.
+  - With λ log-spaced over [1e-6, 1] at L = 1, the default η = 1 raises LinearIterationError ("not
+    normalisable in 50 of the last 99 sweeps") under both Anderson and "none". Yet the scalar
+    oracle has a normalisable saddle point: its smallest 1 + λσ(λĉ + λ_r) is about 0.16.
+  - η = 0.05 converges with either acceleration, and η = 0.3 with Anderson. The reviewer found the
+    same at L = 2, 3 with λ in [1e-8, 3].
+  - Likely cause: stiffness, λ_max²/⟨λ²⟩ ≫ 1. The top modes see tilts far beyond what the average
+    implies, and accepted sweeps with an infinite residual stop η from halving (`_acceptable`
+    takes them while the window holds one).
+  - Pinned, not fixed: `test_a_six_decade_spectrum_defeats_the_default_damping_loudly_and_a_small_one_converges`
+    asserts that the default raises and that η = 0.05 matches the oracle to 1e-10. The step
+    control was deliberately not redesigned here. W4 must pick linear_eta for spatial runs, or W7
+    must change the step control, before penalty spectra are solved; when it changes, the pin
+    should flip.
+- **Cost at large k (LOW-MED):** linear in the number of distinct λ; see "Cost" above. Chunking
+  over k is left for later.
 - Exactly equal eigenvalues are grouped, but values equal only to round-off (eigh of a circulant)
   stay separate. The result is exact; the batch is just larger. W3 should take the ring spectrum
   from `linear_theory.ring_spectrum` (the FFT of the first row), whose λ_q = λ_{N-q} are exactly

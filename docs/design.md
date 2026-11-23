@@ -1161,6 +1161,40 @@ lists of `None`). Both samplers fill every key: under importance sampling `hmc_e
 `hmc_mc_err`, `hmc_stein_mismatch`, `hmc_h2_ratio` keep their meaning, and `hmc_accept`, `hmc_eps`, `hmc_div`,
 `hmc_reset`, `hmc_max_abs_dH`, `hmc_rho1` are NaN; under HMC `is_max_weight` (largest importance weight share) is NaN.
 
+## linear_meanfield.py with spatial kernels (the spectral LinearProblem)
+
+The exact linear solve for a spatially embedded network: hidden layer l's weights have the prior K_l (x) K_{l-1}, the
+input layer K_1 (x) K_in, the readout K_out (x) K_L, with any symmetric PSD K_l (N x N), K_in and K_out. Pure
+computation; not yet wired into `meanfield` / `exp` (docs/issues/spatial-linear-meanfield-program.md, W3-W4). The
+equations (a_K), (b_K), (c_K) are in the module docstring and latex/notes/linear_meanfield_iteration.tex.
+
+```python
+@dataclass(frozen=True)
+class Spectrum: values (k,); weights (k,)     # the distinct positive eigenvalues of one K_l, weights multiplicity / N
+    @classmethod of(eigenvalues) -> Spectrum  # from all N eigenvalues; exact ties grouped; |lam| <= SPECTRUM_RTOL (1e-12)
+        # * max is a zero (dropped, still counted in N); more negative, NaN or none positive: ValueError
+@dataclass(frozen=True)
+class OutputKernel: eigvals (D_out,); eigvecs (D_out, D_out)   # K_out = U diag(mu) U^T; .of(K_out) checks symmetric PSD
+@dataclass(frozen=True)
+class SpatialKernels: hidden: tuple[Spectrum, ...]  (one per hidden layer); output: OutputKernel
+def input_kernel(X, K_in=None) -> Tensor      # Phi0 = C_0 = X K_in X^T / D_in; K_in enters nowhere else
+LinearProblem(..., spatial: SpatialKernels | None = None)   # None: K_l = I, K_out = I, bit-for-bit the isotropic solve;
+    # spectra must be on Phi0's device and dtype (ValueError)
+def spatial_solution(prob, point) -> SpatialSolution   # C (L, P, P), Phi (L, P, P), V_r (P, r),
+    # modes: tuple[ModeMoments(values, weights, blocks (k, r, r))]: mode k's second moment is V_r blocks[k] V_r^T
+```
+
+C vs Phi. With spatial kernels the order parameter the iteration solves for is the K-weighted kernel
+C_l = (1/N) <phi^T K_l phi>: `solve_linear`'s `Point.Phi` is C, and the residual, error estimate and learned part are
+measured on it. The plain kernel Phi_l = (1/N) <phi^T phi> (what an unweighted kernel of the trained net estimates) and
+the per-mode moments come only from `spatial_solution`, which recomputes them at the solved tilts. Without spatial
+kernels C = Phi.
+
+Cost per sweep and layer: one eigh of Sigma_l, a Cholesky and its inverse batched over the k distinct eigenvalues on
+r x r blocks (memory and time linear in k), one batched solve for (b_K), one eigh of C_L for (c_K). A spectrum spanning
+many decades can defeat the default damping (eta = 1): the iteration raises LinearIterationError although a
+normalisable saddle point exists, and a smaller linear_eta converges (pinned in tests/test_linear_spatial.py).
+
 ## ansatz_meanfield.py (the ansatz-restricted linear saddle point)
 
 The action of `linear_meanfield` (readout gain and determinant term included) restricted to Phi_l = U diag(phi_l) U^T

@@ -47,10 +47,11 @@ def orthogonal(n: int, seed: int) -> torch.Tensor:
     return torch.linalg.qr(gaussian(n, n, seed))[0]
 
 
-def random_kernel(N: int, seed: int) -> torch.Tensor:
-    """A symmetric PD N × N kernel with no translation invariance: random eigenvectors and
-    distinct eigenvalues in [0.2, 2.2]."""
+def random_kernel(N: int, seed: int, zeros: int = 0) -> torch.Tensor:
+    """A symmetric PSD N × N kernel with no translation invariance: random eigenvectors and
+    distinct eigenvalues in [0.2, 2.2], the first `zeros` of them set to zero (singular)."""
     lam = 0.2 + 2.0 * torch.rand(N, generator=seeded(seed), **F64)
+    lam[:zeros] = 0.0
     U = orthogonal(N, seed + 1)
     return (U * lam) @ U.T
 
@@ -89,10 +90,26 @@ def test_a_spectrum_groups_equal_eigenvalues_and_weighs_them_by_multiplicity_ove
 
 
 def test_a_spectrum_drops_zero_and_round_off_eigenvalues_but_keeps_their_share_of_n():
-    """A zero mode adds nothing to any of the equations, but it still counts in 1/N."""
-    spec = lin.Spectrum.of(torch.tensor([1.0, 0.0, -1e-17, 3.0], **F64))
-    assert spec.values.tolist() == [1.0, 3.0]
-    np.testing.assert_allclose(spec.weights.numpy(), [1 / 4, 1 / 4])
+    """A zero mode adds nothing to any of the equations, but it still counts in 1/N. Round-off
+    of a zero (|λ| ≤ SPECTRUM_RTOL λ_max) is dropped on both sides of zero."""
+    spec = lin.Spectrum.of(torch.tensor([1.0, 0.0, -1e-17, 3e-13, 3.0, 4e-12], **F64))
+    assert spec.values.tolist() == [4e-12, 1.0, 3.0]
+    np.testing.assert_allclose(spec.weights.numpy(), [1 / 6, 1 / 6, 1 / 6])
+
+
+def test_the_round_off_zeros_of_a_smooth_kernel_are_not_kept_as_modes():
+    """A smooth PSD kernel, whose spectrum falls below eps λ_max after a dozen modes: eigh
+    returns the rest as round-off of both signs, and every one of them is dropped (kept as
+    positive modes they would only enlarge the batch)."""
+    N = 256
+    lam_true = torch.exp(-0.5 * torch.arange(N, **F64))  # 1 down to 1e-55
+    U = orthogonal(N, 150)
+    lam = torch.linalg.eigvalsh((U * lam_true) @ U.T)
+    assert (lam < 0).any() and (lam[lam.abs() < 1e-15] > 0).any()  # round-off on both sides
+    spec = lin.Spectrum.of(lam)
+    kept = lam > lin.SPECTRUM_RTOL * lam.max()
+    assert spec.values.numel() == int(kept.sum()) < 60
+    np.testing.assert_allclose(spec.weights.numpy(), 1 / N)
 
 
 @pytest.mark.parametrize(
@@ -102,6 +119,25 @@ def test_a_spectrum_drops_zero_and_round_off_eigenvalues_but_keeps_their_share_o
 def test_a_spectrum_refuses_what_is_not_a_psd_kernel(values, message):
     with pytest.raises(ValueError, match=message):
         lin.Spectrum.of(torch.tensor(values, **F64))
+
+
+@pytest.mark.parametrize(
+    ("values", "weights", "message"),
+    [([1.0, 0.0], [0.5, 0.5], "positive"), ([1.0], [1.5], "sum"), ([1.0, 2.0], [1.0], "1-D"),
+     ([float("inf")], [1.0], "finite")],
+)  # fmt: skip
+def test_a_spectrum_built_directly_is_validated_too(values, weights, message):
+    with pytest.raises(ValueError, match=message):
+        lin.Spectrum(torch.tensor(values, **F64), torch.tensor(weights, **F64))
+
+
+def test_an_output_kernel_built_directly_is_validated_too():
+    with pytest.raises(ValueError, match="non-negative"):
+        lin.OutputKernel(torch.tensor([1.0, -1.0], **F64), torch.eye(2, **F64))
+    with pytest.raises(ValueError, match="orthonormal"):
+        lin.OutputKernel(torch.ones(2, **F64), torch.ones(2, 2, **F64))
+    with pytest.raises(ValueError, match="expected"):
+        lin.OutputKernel(torch.ones(2, **F64), torch.eye(3, **F64))
 
 
 def test_the_output_kernel_refuses_an_asymmetric_or_indefinite_matrix():
@@ -124,6 +160,23 @@ def test_the_input_kernel_is_x_k_in_x_t_over_d_in():
     X, K_in = gaussian(5, 4, 1), random_kernel(4, 7)
     torch.testing.assert_close(lin.input_kernel(X, K_in), X @ K_in @ X.T / 4, rtol=0, atol=1e-15)
     torch.testing.assert_close(lin.input_kernel(X), X @ X.T / 4, rtol=0, atol=0)
+
+
+def test_the_input_kernel_refuses_an_asymmetric_or_indefinite_k_in():
+    X = gaussian(5, 2, 1)
+    with pytest.raises(ValueError, match="input kernel: not symmetric"):
+        lin.input_kernel(X, torch.tensor([[1.0, 0.3], [0.0, 1.0]], **F64))
+    with pytest.raises(ValueError, match="input kernel: negative"):
+        lin.input_kernel(X, torch.tensor([[1.0, 0.0], [0.0, -0.2]], **F64))
+
+
+def test_the_problem_refuses_spectra_of_another_dtype():
+    X, Y = gaussian(5, 4, 1), gaussian(5, 2, 2)
+    spec = lin.Spectrum(torch.ones(1, dtype=torch.float32), torch.ones(1, dtype=torch.float32))
+    spatial = lin.SpatialKernels((spec,), lin.OutputKernel.of(torch.eye(2, **F64)))
+    with pytest.raises(ValueError, match="layer 0 is torch.float32"):
+        lin.LinearProblem(Phi0=lin.input_kernel(X), Y=Y, L=1, gamma=0.1, spatial=spatial,
+                          **CONSTANTS)  # fmt: skip
 
 
 # ----------------------------------------------------------------------------- λ ≡ 1
@@ -342,9 +395,10 @@ def dense_saddle(prob, Ks, K_out, eta=0.5, tol=1e-14, max_sweeps=5000):
 def test_a_random_embedding_with_general_input_and_output_kernels_is_the_dense_gaussian(L):
     """N = 5, P = 4 with D_in = 3 < P (null blocks), non-circulant K_l different in every layer,
     a general K_in and K_out: the solve's kernels C, plain kernels Φ, per-mode blocks and full
-    tilts (null blocks too) against the dense NP × NP Gaussian iterated to its own fixed point."""
+    tilts (null blocks too) against the dense NP × NP Gaussian iterated to its own fixed point.
+    K_1 has two zero eigenvalues: those modes carry nothing and are not in its spectrum."""
     N, P, D_in, D_out = 5, 4, 3, 2
-    Ks = [random_kernel(N, 70 + 3 * l) for l in range(L)]
+    Ks = [random_kernel(N, 70 + 3 * l, zeros=2 if l == 0 else 0) for l in range(L)]
     K_out = random_kernel(D_out, 80)
     X, Y = gaussian(P, D_in, 81), 0.5 * gaussian(P, D_out, 82)
     prob = spatial_problem(X, Y, L, Ks, K_out, gamma=0.4, K_in=random_kernel(D_in, 83))
@@ -354,13 +408,16 @@ def test_a_random_embedding_with_general_input_and_output_kernels_is_the_dense_g
     _, Phi, Cov = dense_forward(prob, Ks, G)
     assert rel_per_layer(point.Phi, C) < 1e-10
     assert rel_per_layer(sol.C, C) < 1e-10
+    assert rel_per_layer(sol.C, point.Phi) < 1e-13  # the moments path and the hot path agree
     assert rel_per_layer(sol.Phi, Phi) < 1e-10
     assert rel_per_layer(point.Phi_hat_new, G) < 1e-10
     for l in range(L):
         lam, U = torch.linalg.eigh(Ks[l])  # distinct, ascending, as the spectrum's values
+        nonzero = lam > 1e-12 * lam.max()
         modes = sol.modes[l]
-        torch.testing.assert_close(modes.values, lam, rtol=1e-13, atol=0)
-        dense_modes = torch.einsum("iq,iajb,jq->qab", U, Cov[l], U)
+        assert modes.values.numel() == (N - 2 if l == 0 else N)
+        torch.testing.assert_close(modes.values, lam[nonzero], rtol=1e-13, atol=0)
+        dense_modes = torch.einsum("iq,iajb,jq->qab", U[:, nonzero], Cov[l], U[:, nonzero])
         lifted = sol.V_r @ modes.blocks @ sol.V_r.T
         assert rel(lifted, dense_modes) < 1e-10
 
@@ -494,3 +551,66 @@ def test_the_spatial_solution_of_an_isotropic_problem_has_equal_weighted_and_pla
     sol = lin.spatial_solution(prob, point)
     assert rel_per_layer(sol.C, point.Phi) < 1e-13 and rel_per_layer(sol.Phi, point.Phi) < 1e-13
     assert sol.modes[0].values.tolist() == [1.0] and sol.modes[0].blocks.shape == (1, 3, 3)
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="no CUDA device")
+def test_an_isotropic_spatial_solution_on_cuda_stays_there_and_cpu_spectra_are_refused():
+    """The unit spectrum `spatial_solution` builds for an isotropic problem is on the problem's
+    device, and spectra on another device are refused at the boundary."""
+    cuda = {"device": "cuda", "dtype": torch.float64}
+    X, Y = gaussian(5, 3, 140).to(**cuda), 0.5 * gaussian(5, 2, 141).to(**cuda)
+    prob = lin.LinearProblem(Phi0=lin.input_kernel(X), Y=Y, L=2, gamma=0.2, **CONSTANTS)
+    sol = lin.spatial_solution(prob, solve(prob))
+    assert sol.C.device.type == "cuda" and sol.modes[0].blocks.device.type == "cuda"
+    cpu_spec = lin.Spectrum(torch.ones(1, **F64), torch.ones(1, **F64))
+    spatial = lin.SpatialKernels((cpu_spec,) * 2, lin.OutputKernel.of(torch.eye(2, **F64)))
+    with pytest.raises(ValueError, match="on cpu, but Phi0"):
+        dataclasses.replace(prob, spatial=spatial)
+
+
+# ----------------------------------------------------------------------------- wide spectra
+def wide_problem():
+    """L = 1 with the shared bases of the scalar-oracle test and a spectrum log-spaced over six
+    decades, [1e-6, 1] (ten more modes at the bottom), as a penalty-floored prior has."""
+    P, D_out, N = 6, 3, 40
+    U = orthogonal(P, 60)
+    x = np.array([2.0, 1.2, 0.7, 0.0, 0.4, 1.6])
+    y = np.array([0.9, -0.5, 0.6])
+    mu = np.array([0.5, 1.3, 2.0])
+    U_out = orthogonal(D_out, 61)
+    Y = (U[:, :D_out] * torch.tensor(y, **F64)) @ U_out.T
+    spec = np.r_[np.full(10, 1e-6), np.logspace(-6, 0, N - 10)]
+    spatial = lin.SpatialKernels(
+        hidden=(lin.Spectrum.of(torch.tensor(spec, **F64)),),
+        output=lin.OutputKernel.of((U_out * torch.tensor(mu, **F64)) @ U_out.T),
+    )
+    prob = lin.LinearProblem(
+        Phi0=(U * torch.tensor(x, **F64)) @ U.T,
+        Y=Y,
+        L=1,
+        gamma=0.4,
+        spatial=spatial,
+        **CONSTANTS,
+    )
+    return prob, U, x, y, mu, spec
+
+
+@pytest.mark.parametrize("accel", ["anderson", "none"])
+def test_a_six_decade_spectrum_defeats_the_default_damping_loudly_and_a_small_one_converges(accel):
+    """Pins a known limitation, not a wanted behaviour (docs/issues/spatial-mf-solver.md, Open):
+    the saddle point exists and is normalisable (the oracle's smallest 1 + λσ(λĉ + λ_r) is about
+    0.16), but from η = 1 the iteration keeps reaching tilts its top modes cannot carry and
+    raises; η = 0.05 converges to the scalar oracle."""
+    prob, U, x, y, mu, spec = wide_problem()
+    settings = dataclasses.replace(TIGHT, tol=1e-12, accel=accel)
+    with pytest.raises(lin.LinearIterationError, match="not normalisable"):
+        solve(prob, settings)
+    point = solve(prob, dataclasses.replace(settings, eta=0.05))
+    constants = (prob.prior_scale, prob.s, prob.alpha, prob.learning_prefactor, prob.rate_tilt,
+                 prob.gamma)  # fmt: skip
+    expected = np.zeros(len(x))
+    for p in np.flatnonzero(x > 0):
+        y_o = np.array([y[p] if o == p else 0.0 for o in range(len(y))])
+        expected[p] = mode_oracle(x[p], y_o, mu, [spec], 1, *constants)[0][0]
+    C = U.T @ point.Phi[0] @ U
+    assert rel(C, torch.diag(torch.tensor(expected, **F64))) < 1e-10

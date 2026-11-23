@@ -109,11 +109,13 @@ S = Σ_l^½. λ ≡ 1 and μ ≡ 1 are (a), (b), (c). A layer is normalisable if
 for every q (a mode with λ_q = 0 always is). The plain kernel Φ_l = (1/N)⟨φᵀφ⟩ is
 (1/N) Σ_q ⟨h̃_q h̃_qᵀ⟩, ⟨h̃_q h̃_qᵀ⟩ = λ_q S(I + λ_q S T_{l,q} S)⁻¹S the second moment of mode q
 (`spatial_solution`). The sums over q run over the distinct λ_q, weighted by multiplicity / N:
-one eigh of Σ_l per layer, then one batched Cholesky over the distinct λ_q (`_mode_moments`). Every
+one eigh of Σ_l per layer, then one batched Cholesky over the distinct λ_q and its inverse, whose
+weighted sum is sandwiched by S once (`spatial_kernel`; the plain kernel and the per-mode moments are
+computed only by `spatial_solution`). Every
 Σ_{l,q} has the range of C_0, so the range block, the lift (with the per-mode sums of (b_K) folded
 into r × r matrices, `_spatial_lift_tilts`), the iteration, the acceleration, the error estimate,
 the Y = 0 reference and the learned part carry over unchanged; (c_K) is one eigh of C_L, after
-which every A_o is diagonal (`_spatial_last_tilt`).
+which every A_o is diagonal (`spatial_last_tilt`).
 """
 
 import warnings
@@ -168,9 +170,11 @@ ACCELERATIONS = ("anderson", "none")
 # loose: a direction above it that is mostly round-off gives a poor extrapolation, which the
 # safeguard (`improves`) refuses at the cost of one evaluation.
 ANDERSON_RCOND = 1e-10
-# Eigenvalues of a kernel K_l or K_out down to -SPECTRUM_RTOL times the largest are round-off of
-# a PSD matrix (eigh returns its exact zeros at about N eps λ_max) and are taken as zero; below
-# that the kernel is not PSD and is refused.
+# Eigenvalues of a kernel K_l, K_out or K_in with |λ| at or below SPECTRUM_RTOL times the largest
+# are round-off of a PSD matrix's zeros and are taken as zero, on either side of zero (eigh returns
+# the exact zeros of a smooth kernel at about ±2e-16 λ_max, measured at N = 2048; kept as modes,
+# they would only enlarge the batch); one below -SPECTRUM_RTOL λ_max means the kernel is not PSD
+# and is refused.
 SPECTRUM_RTOL = 1e-12
 
 
@@ -201,14 +205,32 @@ class NotNormalisable(ArithmeticError):
 
 
 def _psd_eigvals(w: torch.Tensor, name: str) -> torch.Tensor:
-    """The eigenvalues w of a PSD kernel with round-off negatives (SPECTRUM_RTOL) set to zero;
-    ValueError if they are not finite or some is negative beyond round-off."""
+    """The eigenvalues w of a PSD kernel with round-off (|w| ≤ SPECTRUM_RTOL max |w|) set to
+    zero; ValueError if they are not finite or some is negative beyond round-off."""
     if not torch.isfinite(w).all():
         raise ValueError(f"{name}: the eigenvalues are not all finite")
-    floor = -SPECTRUM_RTOL * w.abs().max()
-    if (w < floor).any():
+    cutoff = SPECTRUM_RTOL * w.abs().max()
+    if (w < -cutoff).any():
         raise ValueError(f"{name}: negative eigenvalue {w.min().item():.3g}, not a PSD kernel")
-    return w.clamp(min=0)
+    return torch.where(w.abs() <= cutoff, torch.zeros_like(w), w)
+
+
+def _check_symmetric(K: torch.Tensor, name: str) -> None:
+    """ValueError unless K is a square matrix, symmetric to 1e-12 of its largest entry."""
+    if K.ndim != 2 or K.shape[0] != K.shape[1]:
+        raise ValueError(f"{name}: not a square matrix (shape {tuple(K.shape)})")
+    asymmetry = (K - K.mT).abs().max()
+    if asymmetry > 1e-12 * K.abs().max():
+        raise ValueError(f"{name}: not symmetric (max |K - Kᵀ| = {asymmetry.item():.3g})")
+
+
+def _check_like(t: torch.Tensor, ref: torch.Tensor, name: str) -> None:
+    """ValueError unless t has ref's dtype and device."""
+    if t.dtype != ref.dtype or t.device != ref.device:
+        raise ValueError(
+            f"spatial kernels: {name} is {t.dtype} on {t.device}, but Phi0 is {ref.dtype} on "
+            f"{ref.device}; build the spectra on the problem's device and dtype"
+        )
 
 
 @dataclass(frozen=True)
@@ -221,12 +243,28 @@ class Spectrum:
     values: torch.Tensor  # (k,)
     weights: torch.Tensor  # (k,)
 
+    def __post_init__(self) -> None:
+        v, w = self.values, self.weights
+        if v.ndim != 1 or w.shape != v.shape or v.numel() == 0:
+            raise ValueError(
+                f"spectrum: values and weights must be equal non-empty 1-D tensors, got "
+                f"{tuple(v.shape)} and {tuple(w.shape)}"
+            )
+        if not (torch.isfinite(v).all() and (v > 0).all()):
+            raise ValueError("spectrum: the values must be finite and positive (drop zeros)")
+        if not ((w > 0).all() and w.sum() <= 1 + 1e-12):
+            raise ValueError(
+                f"spectrum: the weights (multiplicity / N) must be positive with a sum of at most "
+                f"1, got sum {w.sum().item():.6g}"
+            )
+
     @classmethod
     def of(cls, eigenvalues: torch.Tensor) -> "Spectrum":
         """From all N eigenvalues of K_l (with multiplicity). Exactly equal values are grouped
         (values equal only to round-off stay separate: exact, at the cost of a larger batch);
-        zeros, and round-off negatives (SPECTRUM_RTOL), are dropped but still count in N.
-        ValueError if a value is not finite, negative beyond round-off, or none is positive."""
+        zeros, and round-off on either side of zero (SPECTRUM_RTOL), are dropped but still count
+        in N. ValueError if a value is not finite, negative beyond round-off, or none is
+        positive."""
         lam = _psd_eigvals(torch.as_tensor(eigenvalues, dtype=F64).reshape(-1), "hidden kernel")
         values, counts = torch.unique(lam, return_counts=True)
         positive = values > 0
@@ -243,15 +281,24 @@ class OutputKernel:
     eigvals: torch.Tensor  # (D_out,) μ_o ≥ 0
     eigvecs: torch.Tensor  # (D_out, D_out) orthonormal columns U_out
 
+    def __post_init__(self) -> None:
+        mu, U = self.eigvals, self.eigvecs
+        if mu.ndim != 1 or U.shape != (mu.numel(), mu.numel()):
+            raise ValueError(
+                f"output kernel: eigvals (D_out,) and eigvecs (D_out, D_out) expected, got "
+                f"{tuple(mu.shape)} and {tuple(U.shape)}"
+            )
+        if not (torch.isfinite(mu).all() and (mu >= 0).all()):
+            raise ValueError("output kernel: the eigenvalues must be finite and non-negative")
+        eye = torch.eye(mu.numel(), dtype=U.dtype, device=U.device)
+        if (U.mT @ U - eye).abs().max() > 1e-10:
+            raise ValueError("output kernel: the eigenvectors are not orthonormal")
+
     @classmethod
     def of(cls, K_out: torch.Tensor) -> "OutputKernel":
         """From the matrix; ValueError unless it is symmetric and PSD (to round-off)."""
         K = torch.as_tensor(K_out, dtype=F64)
-        if K.ndim != 2 or K.shape[0] != K.shape[1] or not torch.allclose(K, K.mT, rtol=0,
-                                                                           atol=1e-12 * K.abs().max()):  # fmt: skip
-            raise ValueError(
-                f"output kernel: not a symmetric square matrix (shape {tuple(K.shape)})"
-            )
+        _check_symmetric(K, "output kernel")
         mu, U = torch.linalg.eigh(_sym(K))
         return cls(_psd_eigvals(mu, "output kernel"), U)
 
@@ -267,9 +314,13 @@ class SpatialKernels:
 
 def input_kernel(X: torch.Tensor, K_in: torch.Tensor | None = None) -> torch.Tensor:
     """C_0 = X K_in Xᵀ / D_in (P × P), the input kernel `LinearProblem.Phi0`; K_in = None is the
-    identity, XXᵀ / D_in."""
-    XK = X if K_in is None else X @ K_in
-    return XK @ X.mT / X.shape[1]
+    identity, XXᵀ / D_in. ValueError unless K_in is symmetric and PSD (to SPECTRUM_RTOL), so that
+    no later symmetrisation hides a wrong kernel."""
+    if K_in is None:
+        return X @ X.mT / X.shape[1]
+    _check_symmetric(K_in, "input kernel")
+    _psd_eigvals(torch.linalg.eigvalsh(_sym(K_in)), "input kernel")
+    return X @ K_in @ X.mT / X.shape[1]
 
 
 @dataclass(frozen=True)
@@ -299,6 +350,11 @@ class LinearProblem:
                 f"spatial kernels: one spectrum per hidden layer is needed, got "
                 f"{len(self.spatial.hidden)} for L = {self.L}"
             )
+        for l, spec in enumerate(self.spatial.hidden):
+            _check_like(spec.values, self.Phi0, f"the spectrum of layer {l}")
+            _check_like(spec.weights, self.Phi0, f"the weights of layer {l}")
+        _check_like(self.spatial.output.eigvals, self.Phi0, "the output kernel")
+        _check_like(self.spatial.output.eigvecs, self.Phi0, "the output kernel's eigenvectors")
         if self.spatial.output.eigvals.numel() != self.Y.shape[1]:
             raise ValueError(
                 f"spatial kernels: the output kernel is {self.spatial.output.eigvals.numel()} × "
@@ -350,10 +406,14 @@ class Point:
     """The kernels Φ = Φ(Φ̂) of the iterate's tilts Φ̂, and the saddle-point candidate
     (Φ, G(Φ)) with its residual per layer: inf in a layer whose density at G(Φ) does not
     exist, where `margin` (the smallest λ_min(I + S T S) of those layers, else +inf) says
-    how far from normalisable it is."""
+    how far from normalisable it is.
+
+    With spatial kernels (`LinearProblem.spatial`) `Phi` is the K-weighted kernel
+    C_l = (1/N)⟨φᵀ K_l φ⟩, the order parameter, NOT the plain kernel (1/N)⟨φᵀφ⟩: that one, and
+    the per-mode moments, are `spatial_solution`'s."""
 
     Phi_hat: torch.Tensor  # (L, n, n), the iterate
-    Phi: torch.Tensor  # (L, n, n)
+    Phi: torch.Tensor  # (L, n, n); with spatial kernels the K-weighted C_l
     Phi_hat_new: torch.Tensor  # (L, n, n), G(Φ)
     resid: np.ndarray  # (L,)
     margin: float = float("inf")
@@ -371,7 +431,8 @@ class Sweep:
     `solve_linear`, the learned part ||Φ_l - Φ_prior,l|| / ||Φ_l|| against the saddle point
     without data, whether it is above `learned_floor`, whether that Y = 0 solve converged
     (if not, the learned part is NaN and never resolved), and the readout determinant term of
-    the action at the point (`determinant_term`)."""
+    the action at the point (`readout_determinant`). With spatial kernels the residual, the step
+    and the learned part are those of the K-weighted C_l (`Point`)."""
 
     point: Point
     step: np.ndarray  # (L,)
@@ -483,10 +544,10 @@ def layer_kernel(
     prob: LinearProblem, layer: int, Sigma: torch.Tensor, Phi_hat_l: torch.Tensor
 ) -> torch.Tensor:
     """The kernel of `layer` at its prior Σ and tilt Φ̂_l: (a) at T = Φ̂_l + λ_r I, or with
-    spatial kernels the K-weighted C_l of (a_K) (`spatial_layer`). NotNormalisable if the
+    spatial kernels the K-weighted C_l of (a_K) (`spatial_kernel`). NotNormalisable if the
     layer's density does not exist."""
     if prob.spatial is not None:
-        return spatial_layer(prob, layer, Sigma, Phi_hat_l)[0]
+        return spatial_kernel(prob, layer, Sigma, Phi_hat_l)
     T = Phi_hat_l + prob.rate_tilt * prob.eye
     return site_kernel(Sigma, T, layer)
 
@@ -545,14 +606,13 @@ def _per_mode(spec: Spectrum, power: int) -> torch.Tensor:
     return (spec.weights * spec.values**power)[:, None, None]
 
 
-def mode_moments(
-    Sigma: torch.Tensor, Chat: torch.Tensor, spec: Spectrum, rate_tilt: float, layer: int = 0
-) -> torch.Tensor:
-    """⟨h̃_k h̃_kᵀ⟩ = λ_k S(I + λ_k S T_k S)⁻¹S (k, n, n), the second moment of spatial mode k at
-    prior λ_k Σ and tilt T_k = λ_k Ĉ + λ_r I, S = Σ^½, for every distinct λ_k of `spec`. One
-    eigh (for S), then one Cholesky batched over the modes, which decides normalisability:
-    NotNormalisable (naming `layer` and the smallest λ_min(I + λ_k S T_k S) over the modes that
-    fail) unless every mode is normalisable."""
+def _mode_inverses(
+    Sigma: torch.Tensor, Chat: torch.Tensor, spec: Spectrum, rate_tilt: float, layer: int
+) -> tuple[torch.Tensor, torch.Tensor]:
+    """S = Σ^½ and M_k⁻¹ (k, n, n), M_k = I + λ_k S T_k S with T_k = λ_k Ĉ + λ_r I, for every
+    distinct λ_k of `spec`: one eigh (for S), then one Cholesky batched over the modes, which
+    decides normalisability: NotNormalisable (naming `layer` and the smallest λ_min(M_k) over the
+    modes that fail) unless every mode is normalisable."""
     S = _psd_sqrt(Sigma)
     lam = spec.values[:, None, None]
     eye = torch.eye(S.shape[0], dtype=S.dtype, device=S.device)
@@ -562,14 +622,36 @@ def mode_moments(
     failed = info != 0
     if failed.any():
         raise NotNormalisable(layer, torch.linalg.eigvalsh(M[failed])[:, 0].min().item())
-    return _sym(lam * (S @ torch.cholesky_solve(S.expand_as(M), chol)))
+    return S, torch.cholesky_inverse(chol)
+
+
+def mode_moments(
+    Sigma: torch.Tensor, Chat: torch.Tensor, spec: Spectrum, rate_tilt: float, layer: int = 0
+) -> torch.Tensor:
+    """⟨h̃_k h̃_kᵀ⟩ = λ_k S M_k⁻¹ S (k, n, n), the second moment of spatial mode k at prior λ_k Σ
+    and tilt T_k = λ_k Ĉ + λ_r I (`_mode_inverses`). Off the iteration's path: two batched
+    products per mode, which `spatial_kernel` avoids."""
+    S, M_inv = _mode_inverses(Sigma, Chat, spec, rate_tilt, layer)
+    return _sym(spec.values[:, None, None] * (S @ M_inv @ S))
+
+
+def spatial_kernel(
+    prob: LinearProblem, layer: int, Sigma: torch.Tensor, Chat: torch.Tensor
+) -> torch.Tensor:
+    """(a_K) for `layer`, the K-weighted C_l = S (Σ_k w_k λ_k² M_k⁻¹) S: the per-mode inverses
+    are summed first and sandwiched by S once, so a sweep pays no batched product beyond the
+    Cholesky and its inverse."""
+    spec = prob.spatial.hidden[layer]
+    S, M_inv = _mode_inverses(Sigma, Chat, spec, prob.rate_tilt, layer)
+    return _sym(S @ (_per_mode(spec, 2) * M_inv).sum(0) @ S)
 
 
 def spatial_layer(
     prob: LinearProblem, layer: int, Sigma: torch.Tensor, Chat: torch.Tensor
 ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
-    """(a_K) for `layer`: the K-weighted C_l = Σ_k w_k λ_k ⟨h̃_k h̃_kᵀ⟩, the plain
-    Φ_l = Σ_k w_k ⟨h̃_k h̃_kᵀ⟩, and the per-mode moments (`mode_moments`)."""
+    """(a_K) for `layer` with everything `spatial_solution` reports: the K-weighted
+    C_l = Σ_k w_k λ_k ⟨h̃_k h̃_kᵀ⟩, the plain Φ_l = Σ_k w_k ⟨h̃_k h̃_kᵀ⟩, and the per-mode
+    moments (`mode_moments`)."""
     spec = prob.spatial.hidden[layer]
     moments = mode_moments(Sigma, Chat, spec, prob.rate_tilt, layer)
     C = _sym((_per_mode(spec, 1) * moments).sum(0))
@@ -691,7 +773,8 @@ def _isotropic_kernels(L: int, D_out: int, device: torch.device) -> SpatialKerne
 def spatial_solution(prob: LinearProblem, point: Point) -> SpatialSolution:
     """C, the plain Φ and the per-mode moments at the kernels of `point` (`solve_linear`'s
     return): (a_K) layer by layer on the range block at the iterate's tilts `point.Phi_hat`, the
-    tilts `point.Phi` was computed from, so `C` reproduces it. A problem without spatial kernels
+    tilts `point.Phi` was computed from, so `C` reproduces it (to round-off: it is summed from the
+    per-mode moments, not as `spatial_kernel` sums it). A problem without spatial kernels
     is K_l = I: one mode, and C = Φ."""
     reduced, basis = reduce(prob)
     if reduced.spatial is None:
