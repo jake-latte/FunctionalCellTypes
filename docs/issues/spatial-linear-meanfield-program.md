@@ -1,7 +1,7 @@
 ---
 type: data-science
 complexity: complex
-status: awaiting your confirmation
+status: in progress
 ---
 
 <!-- status: todo | in progress | in review | done | blocked |
@@ -47,7 +47,7 @@ The order parameter stays one P × P kernel per layer, the K-weighted C_l = (1/N
 ## Work items
 
 ### W1. Note section: the linear solver iteration for the spatially embedded network
-- type: data-science; complexity: complex; status: awaiting your confirmation.
+- type: data-science; complexity: complex; status: in progress.
 - A new section of latex/notes/linear_meanfield_iteration.tex, after `sec:modes`, containing:
   - the action with spectra;
   - a lemma reducing a layer to its eigenmodes (general symmetric K);
@@ -70,7 +70,7 @@ The order parameter stays one P × P kernel per layer, the K-weighted C_l = (1/N
   - The note compiles, and tests/test_linear_meanfield_note_checks.py passes.
 
 ### W2. First solver slice: a spectral LinearProblem
-- type: data-science; complexity: complex; status: awaiting your confirmation.
+- type: data-science; complexity: complex; status: in progress.
 - In fct/linear_meanfield.py:
   - add optional per-layer hidden spectra and input/output kernels to `LinearProblem`;
   - implement (a_K), (b_K), (c_K), the residual, the range-block reduction and the lift.
@@ -103,3 +103,13 @@ The order parameter stays one P × P kernel per layer, the K-weighted C_l = (1/N
 3. The scope of the first slice: the PM recommends all L and keeping the readout term γ.
 4. Under the "penalty" prior, which spectrum should the solve use: the floored prior the run actually samples (the PM's recommendation, matching `linear_theory`), or K itself?
 5. (Later, W4/W5) What should be saved: C, Φ and/or the per-mode blocks? And should ensembles be handled in the exp solve stage or in the view?
+
+## PI decisions (2026-11-23)
+1. Any symmetric K, not only the ring.
+2. General input and output kernels K_in and K_out.
+3. First slice: all L, keeping the readout term γ.
+4. Under "penalty", use the floored spectrum the run samples (the `linear_theory` rule).
+5. (W4/W5: saving and ensembles) still open.
+
+The plan is confirmed. W1 and W2 run in parallel, both branched from this commit. W2 checks the code
+against its own oracles; W1's check rows are pointed at the code after both merge.
