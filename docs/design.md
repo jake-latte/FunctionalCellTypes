@@ -897,13 +897,16 @@ EXACT_HISTORY_KEYS = ("outer_step", "time", "exact_resid", "exact_step", "exact_
     # and at round-off). Under "anderson" the residuals fall at the accelerated rate, not at rho, so the estimate is
     # residual / min |mu| (linear_meanfield.picard_amplification), mu the Ritz values of J - I, J the Picard map's
     # Jacobian, on the span of the extrapolation memory's iterate differences (Delta F ~ (J - I) Delta X): about
-    # residual * ||(I - J)^-1||, 1 / (1 - rho) for one real slow mode; NaN at the first sweep.
+    # residual * ||(I - J)^-1||, 1 / (1 - rho) for one real slow mode. A diagnostic, not a bound: it can
+    # understate for a non-normal J and after a restart.
     # exact_learned = ||Phi - Phi_prior|| / ||Phi|| per layer, Phi_prior the saddle point without data (the same
     # iteration at Y = 0, linear_meanfield.reference_saddle, solved first and logged, before history["time"] starts;
     # not the kernels at Phi_hat = 0, which (b) moves under a rate tilt). It relies on the two solves' errors
     # cancelling (they stop along the same slow direction; tested against a per-mode oracle), and is resolved
-    # (exact_learned_resolved) above its round-off, linear_meanfield.learned_floor = 100 eps. Below it solve_linear
-    # warns (PriorToWorkingPrecisionWarning): the answer is the prior to working precision. If the Y = 0 solve does
+    # (exact_learned_resolved) only above linear_meanfield.learned_floor(error) = max(100 eps, 10 * error), error the
+    # error estimates of the data and Y = 0 solves added (solver_error: the estimate, or the residual where it is not
+    # yet defined). At or below it solve_linear warns (PriorToWorkingPrecisionWarning): the answer is the prior to
+    # the precision of the solves. If the Y = 0 solve does
     # not converge, ReferenceSolveFailedWarning (with the reason), exact_prior_converged False and exact_learned NaN;
     # the data solve still returns or raises as usual
 def solve(X, Y, L, lambda_w, lambda_r, phi, g, cfg: MeanFieldConfig, net=None, log=print,
@@ -1194,13 +1197,14 @@ def solve_ansatz(prob, U, settings: IterationSettings) -> AnsatzResult
 def predictor(prob, Phi_last) -> Tensor     # f = Phi_L (alpha I + Phi_L)^-1 Y; train_mse(prob, Phi_last) its mean square error
 @dataclass(frozen=True)
 class AnsatzDistance: kernel (L,); predictor; mse_general; mse_ansatz; of_learned (L,) | None; learned_resolved (L,) | None
-def ansatz_distance(general (L, P, P), ansatz, prior=None) -> AnsatzDistance
+def ansatz_distance(general (L, P, P), ansatz, prior=None, solver_error=0.0) -> AnsatzDistance
     # ||Phi_a - Phi_g|| / ||Phi_g|| per layer (Frobenius), the same of f, both train MSEs, and with the saddle point
     # without data (linear_meanfield.reference_saddle) ||Phi_a - Phi_g|| / ||Phi_g - Phi_prior||
     # (NaN, flagged by learned_resolved and a PriorToWorkingPrecisionWarning, where ||Phi_g - Phi_prior|| / ||Phi_g||
-    # is at or below linear_meanfield.learned_floor)
+    # is at or below linear_meanfield.learned_floor(solver_error), solver_error the two solves' error estimates added)
 def compare_bases(prob, settings, bases=BASES) -> Comparison   # general solve (+ its Y = 0 reference; prior None and
-    # reference_failure set if that failed) and each basis
+    # reference_failure set if that failed) and each basis; both general solves run accel "none", like the ansatz solve,
+    # so that where the two agree the distance is round-off, not an Anderson solve's error
 ```
 
 `scripts/ansatz_meanfield_table.py [--preset P] [--dtype D]` prints the distances on every setting of a preset as a

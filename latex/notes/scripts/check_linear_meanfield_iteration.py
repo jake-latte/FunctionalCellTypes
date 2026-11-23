@@ -467,7 +467,14 @@ def check_large_data_L1() -> list[Row]:
     alpha = consts["alpha"]
     assert abs(alpha - lam * P * D / beta) < 1e-12
     prob = lin.LinearProblem(
-        X @ X.T / D, Y, 1, consts["prior_scale"], 1.0, alpha, 0.0, consts["learning_prefactor"],
+        X @ X.T / D,
+        Y,
+        1,
+        consts["prior_scale"],
+        1.0,
+        alpha,
+        0.0,
+        consts["learning_prefactor"],
         gamma=0.0,
     )
     pt = solve_quietly(prob)
@@ -550,6 +557,71 @@ def check_error_estimate_and_learned(ysc: float, abs_tol: float) -> list[Row]:
     ]
 
 
+# ----------------------------------------------------------------------------- Anderson
+def anderson_reference(xs, fs, beta: float) -> np.ndarray:
+    """eq. anderson written from the note: x+ = x + beta f - (dX + beta dF) theta with
+    theta = argmin ||f - dF theta||, by numpy least squares (not the truncated SVD of the code)."""
+    X, F = np.stack(xs, axis=1), np.stack(fs, axis=1)
+    dX, dF = np.diff(X, axis=1), np.diff(F, axis=1)
+    theta = np.linalg.lstsq(dF, F[:, -1], rcond=None)[0]
+    return X[:, -1] + beta * F[:, -1] - (dX + beta * dF) @ theta
+
+
+def check_anderson() -> list[Row]:
+    """eq. anderson against its numpy reference on a random memory of m + 1 = 6 symmetric steps
+    (m = 5, the default depth), the constants the note quotes (ANDERSON_RCOND 1e-10, depth 5),
+    and the accelerated solve of the weak-data problem (learned part 1e-7, L = 3, s0 = 50)
+    against the tight damped solve: its learned part's relative error is below 1e-5 (the note
+    quotes 8.4e-7 against the per-mode oracle, which depends on the BLAS thread count; against this
+    tight solve it is 3.6e-6; 1e-5 is the guarantee) and its kernel
+    error is far below the damped one's, 1e-9."""
+    gen = torch.Generator().manual_seed(11)
+    n, m = 4, 5
+
+    def symmetric() -> torch.Tensor:
+        A = torch.randn(2, n, n, generator=gen, dtype=F64)
+        return 0.5 * (A + A.mT)
+
+    steps = [(symmetric(), 0.1 * symmetric()) for _ in range(m + 1)]
+    rows = []
+    for beta in (1.0, 0.3):
+        got = lin.anderson_extrapolate(steps, beta).reshape(-1).numpy()
+        want = anderson_reference(
+            [x.reshape(-1).numpy() for x, _ in steps],
+            [f.reshape(-1).numpy() for _, f in steps],
+            beta,
+        )
+        rows.append((f"eq. anderson: x+ against numpy least squares (beta {beta:g}, m {m})",
+                     np.abs(got - want).max() / np.abs(want).max(), 1e-9))  # fmt: skip
+    default = lin.IterationSettings(1e-10, 1.0, 1e-6, 10_000)
+    rows.append(("ANDERSON_RCOND = 1e-10 and default depth 5 (the note's numbers)",
+                 abs(lin.ANDERSON_RCOND / 1e-10 - 1) + abs(default.depth - 5), 0.0))  # fmt: skip
+
+    P, D_in = 10, 6  # the weak-data problem of tests/test_linear_anderson.py
+    gen = torch.Generator().manual_seed(3)
+    U, _ = torch.linalg.qr(torch.randn(P, P, generator=gen, dtype=F64))
+    x_eig = torch.tensor([0.4, 0.7, 1.0, 1.3, 1.6, 2.0], dtype=F64)
+    y_eig = 1e-6 * torch.tensor([0.5, 1.0, 2.0, 0.0, 0.3, 1.5, 1.0, 0.7, 0.0, 2.0], dtype=F64)
+    X = U[:, :D_in] * (x_eig * D_in).sqrt()
+    Y = U * y_eig.sqrt()
+    prob = lin.LinearProblem(X @ X.T / D_in, Y, 3, 50.0, 1.0, 0.4, 0.2, 0.5, gamma=0.0)
+    tight = lin.IterationSettings(1e-14, 1.0, 1e-6, 200000, accel="none")
+    fast = lin.IterationSettings(1e-10, 1.0, 1e-6, 20000)
+    norm = torch.linalg.matrix_norm
+    ref_tight = lin.reference_saddle(prob, tight)
+    exact = solve_quietly(prob, tight, ref_tight).Phi
+    sweeps = []
+    got = solve_quietly(prob, fast, None, lambda k, sw: sweeps.append(sw))
+    learned_exact = (norm(exact - ref_tight.Phi) / norm(exact)).numpy()
+    learned_err = np.abs(sweeps[-1].learned / learned_exact - 1).max()
+    kernel_err = (norm(got.Phi - exact) / norm(exact)).max().item()
+    rows += [
+        ("Anderson, weak data (learned part 1e-7): learned part relative error", learned_err, 1e-5),
+        ("Anderson, weak data: kernel error below 1e-9", kernel_err, 1e-9),
+    ]
+    return rows
+
+
 def run_all() -> list[Row]:
     rows = check_single_site() + check_abc()
     for L in (1, 2, 3):
@@ -562,6 +634,7 @@ def run_all() -> list[Row]:
     rows += check_L1()
     rows += check_error_estimate_and_learned(1.0, 1e-7)
     rows += check_error_estimate_and_learned(1e-3, 1e-9)
+    rows += check_anderson()
     return rows
 
 

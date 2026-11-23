@@ -1,7 +1,7 @@
 ---
 type: infrastructure
 complexity: complex
-status: in progress
+status: in review
 ---
 
 <!-- status: todo | in progress | in review | done | blocked |
@@ -82,15 +82,30 @@ means under Anderson or estimate it from a final plain Picard step, and explain.
   on the explored subspace, and r / (1 − ρ) for one real slow eigenvalue ρ (the "none"
   definition). It needs no extra Picard sweep. Measured on the slow L = 3 oracle problem
   (contraction 0.91): estimate 9.6e-10 against the oracle error 8.3e-10 (under "none":
-  1.11e-9 against 1.11e-9). Test: within a factor 3 below and 30 above.
+  1.11e-9 against 1.11e-9). Test: within a factor 3 below and 5 above (the ratio is 1.15 there, and
+  0.85 to 5.4 over the agreement problems). The estimate is diagnostic only (it is read by
+  history["exact_error_estimate"] and by the learned part's resolution below); it is not a bound: min|Ritz| can
+  understate for a non-normal J and after a restart. It is not NaN at the first sweep under Anderson (the memory
+  already holds two steps then); only the damped estimate is NaN before three sweeps.
 - **The learned part.** Its cancellation (data and Y = 0 solves stopping at the same point of a
   common geometric convergence) is no longer guaranteed. With weak data the two accelerated
   solves take nearly the same path and much of it survives: on the weak-data oracle problem
-  (learned part 1e-7) the learned part's relative error is 4.5e-6 under Anderson (kernel
-  error 1.4e-11, 31 sweeps) against 3.4e-8 under "none" (kernel error 1.1e-9, 232 sweeps).
-  The "none" tests of the cancellation in tests/test_linear_meanfield.py now pin
-  linear_accel "none"; the Anderson test bounds the relative error by 1e-5 and the absolute
-  one by the kernels' error.
+  (learned part 1e-7) the learned part's relative error was measured in the review round at 8.4e-7
+  under Anderson (1, 8, 16 and 32 BLAS threads; 1.9e-6 at 4 and 4.5e-6 at 2, the reduction order moves where
+  the two solves stop; kernel error 1.4e-11, 31 sweeps) against 3.4e-8 under "none" (kernel error 1.1e-9,
+  232 sweeps). The first session's 4.5e-6 was a 2-thread value, quoted as if it were the value. The "none" tests of
+  the cancellation in tests/test_linear_meanfield.py pin linear_accel "none"; the Anderson test bounds the relative
+  error by 1e-5 (more than twice the largest value over thread counts) and the absolute one by the kernels' error.
+  Since the cancellation is not guaranteed, whether a learned part is resolved no longer rests on round-off alone
+  (PI decision, option (a)): `learned_floor(error)` = max(100 eps, k * error) with error = the error estimates of the
+  data and Y = 0 solves added (`solver_error`; the residual where the damped estimate is still NaN) and
+  k = `LEARNED_ERROR_FACTOR` = 10. The estimate is 0.85 to 5.4 times the true error on the agreement
+  problems, so k = 10 leaves a resolved learned part known to about 10 % (1/k) even at the worst understatement seen.
+  Unresolved still warns (PriorToWorkingPrecisionWarning). Test: weak data (true learned part ~1e-13, solver noise
+  2e-13 to 2e-12, error estimate 4e-11) passes the old floor of 2.2e-14 and is now flagged; it is resolved at
+  Y x 1e-3. `ansatz_distance` takes the same error (`solver_error`), and `compare_bases` runs both general
+  solves with accel "none" (like the ansatz solve), so that its distance on commuting data is round-off (< 1e-13;
+  under an Anderson general solve it was ~1e-10).
 - **History.** New key `exact_accel` (bool per sweep): False for a damped sweep, i.e. always
   under "none", and under "anderson" the first sweep and every sweep after a refusal. An
   extrapolated sweep has n_halved 0 and eta = its mixing β. The log line says "(Anderson)".
@@ -141,7 +156,8 @@ Also measured and not shipped: a weighted least squares (tilt differences mapped
 ended at the damping floor); requiring 2 or 5 differences before extrapolating after a restart
 made tiny-like L = 1 take 271-317 sweeps; depth 2 was no better than 5. The tiny-like L = 3
 case (797 data sweeps, 763 for its Y = 0 reference solve) is the weakest: converged and far
-below the cap, but slow. CT would take it to 157 at the cost of the L = 2 rows; left for the PI.
+below the cap, but slow. CT would take it to 157 at the cost of the L = 2 rows. PI decision: slow convergence on deep networks (tiny-like
+L = 3, ~800 sweeps) is ACCEPTED; no CT variant.
 
 The acceptance test `test_the_slow_regime_reaches_the_cap_without_acceleration_and_converges_with_it`
 uses tiny-like L = 2, r = 1e-3: "none" hits a 2000-sweep cap (it needs 7472), Anderson converges
@@ -317,3 +333,26 @@ hash fe855a4620cd -> 5471d05bfc66, kernels moved by 1.1e-10 (relative Frobenius,
 | linear_variants_extensive_tiny | linear_teacher/s0003_gauss+unit+center+latent_min-1_-1_-1+latent_max1_1_1_N16+lr0.003125 | 96f0738b6f8a | abb159cf48c4 |
 | linear_variants_extensive_tiny | linear_teacher/s0004_ortho+vm+center+latent_min-1_-0.7_-0.4+latent_max1_0.7_0.4_N8+lr0.00625 | 0a0ff843e0fa | fadade25fdf1 |
 | linear_variants_extensive_tiny | linear_teacher/s0005_ortho+vm+center+latent_min-1_-0.7_-0.4+latent_max1_0.7_0.4_N16+lr0.003125 | e42e8c5f24d6 | de87dde4aa66 |
+
+### Review round 2 (worker, 2026-11-23; branch linear-meanfield-convergence-2 from 7b79c40)
+PI decisions recorded:
+- MED-1: option (a). The learned part is resolved only above max(100 eps, 10 x the two solves' error estimates
+  added) (Design, "The learned part"). k = 10: the estimate is 0.85 to 5.4 times the true error, so a resolved
+  learned part is known to about 10 %.
+- Slow convergence on deep networks (tiny-like L = 3, ~800 sweeps) is accepted; no CT variant.
+What the no-regression evidence is, stated plainly:
+- It is counted in sweeps, not in wall time. The seconds in the preset table are single runs on a machine at load
+  130-200; several rows are within that noise and one (P = 2048, linear_variants_extensive s0014) is slower
+  with Anderson (611 s against 530 s).
+- A refused extrapolation costs an extra `evaluate()` (the trial point is evaluated before it is refused), which the
+  sweep counts do not show: the refused sweeps are counted once, as the damped sweep that follows.
+- The finite, phase_transition and spatial_exp presets were not measured (linear_variants_finite(_tiny),
+  phase_transition, spatial_exp's id axis); nor were the linear_ring presets, which the solve stage refuses.
+Other findings fixed: compare_bases compares like with like (both general solves accel "none"; the distance on
+commuting data is round-off, < 1e-13); the weak-data learned-part value (8.4e-7, thread-dependent) corrected in the
+module docstring (which now states behaviour only), the note and Design, and checked by a new row
+(eq. anderson and its numbers) of latex/notes/scripts/check_linear_meanfield_iteration.py; the "NaN at the first
+sweep" claim removed (false under Anderson; the damped-estimate test pins accel "none"); a non-finite step is
+refused before it enters the Anderson memory (LinearIterationError, so `reference_saddle` warns instead of
+crashing); exact_step of an extrapolated sweep documented (the jump divided by its mixing, not comparable with a
+damped sweep's).
