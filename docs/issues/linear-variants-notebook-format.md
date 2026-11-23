@@ -1,7 +1,7 @@
 ---
 type: infrastructure
 complexity: simple
-status: in review
+status: done
 ---
 
 # Format the linear_variants notebooks through the shared cell formatter
@@ -16,3 +16,9 @@ Acceptance criteria:
 5. `ruff check .` and `ruff format --check .` are clean on the whole repo.
 
 Ran: tests/test_notebook_format.py (failed for the new builder before the change, 11 passed after), the linear_variants tests, and `ruff check .` / `ruff format --check .` on the whole repo.
+
+Review (PM, 2026-11-23): the builder diff is two lines. The code cells match the builder. Saved
+outputs are kept, except that re-serialising the JSON changed the last digit of some floats in
+the summary table of the extensive and finite notebooks (e.g. 2.1960461276784827e-07 to ...24e-07);
+no value changed beyond round-trip precision. Full suite on 9c4bf94 (linear-variants-view-3 with
+main 7c3c68e merged in, plus this item): 3674 passed, EXIT 0.

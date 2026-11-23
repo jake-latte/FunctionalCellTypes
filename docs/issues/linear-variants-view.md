@@ -1,7 +1,7 @@
 ---
 type: data-science
 complexity: complex
-status: in review
+status: done
 ---
 
 <!-- status: todo | in progress | in review | done | blocked |
@@ -251,3 +251,8 @@ the CSVs are unchanged. Commits:
 tests again: 10 passed. ruff check and format --check are clean on every changed Python file. No line
 of the changed files is over 100 characters. The full suite was not rerun: the only `fct/`
 change is a line wrap.
+
+Merge (PM, 2026-11-23): PM-approved after review round 2 (trace offsets combined over chains).
+main 7c3c68e (preset-points-and-lint) was merged in; the one conflict, tests/conftest.py, was
+resolved by keeping both sides' fixtures. The notebooks were formatted through the shared builder
+formatter (linear-variants-notebook-format). Full suite 3674 passed.
