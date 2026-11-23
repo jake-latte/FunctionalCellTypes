@@ -50,13 +50,29 @@ The code and the reference agree everywhere; no tolerance was loosened.
 
 ## Finding
 At L = 3 the default eta = 1 is refused (LinearIterationError, damping below linear_eta_min) on both the
-stationarity and the shared-basis problems (spectra span 3-4 decades; the limit is documented in docs/design.md).
-eta = 0.5 is refused on the stationarity problem too, while eta = 0.7 and eta = 0.3 converge; the rows use eta = 0.3
-(`CODE_SETTINGS`). L = 1, 2 converge at eta = 1. The reference's own iteration (no acceptance rule) converges at eta = 1.
-The saddle point is the same; the default damping is the thing a later item may want to improve.
+stationarity and the shared-basis problems; eta = 0.5 is refused on the stationarity problem too, while eta = 0.7
+and eta = 0.3 converge. L = 1, 2 converge at eta = 1. The order is non-monotonic in eta, which suggests fragility in
+the acceptance rule; depth is possibly the driver. The width of the spectrum is not the cause: lambda_max/lambda_min
+of the hidden kernels is 3.4e4 at L = 1 (converges), 4.2e3 and 5.4e2 at L = 2 (converges), 1.1e3, 1.6e2 and 1.0e2 at
+L = 3 (refused). The L = 3 rows use eta = 0.3 (`CODE_SETTINGS`); the saddle point is the same. The PI wants 1-2
+hidden layers first, so the default path is exercised by separate rows at L = 1, 2 (default settings, eta = 1).
+
+Scope note: the scalar-oracle rows hand the code the pre-rotated Y with K_out = diag(mu), so the output rotation is
+exercised only by the stationarity rows (general K_out).
+
+## Review round 1 (6711140; mutations A-E all caught)
+Fixes: the wrong causal claim above; the stale "to be re-measured" sentence in the note (now the measured
+error-estimate / true-error ratio: 0.89-2.65 on spatial problems under Anderson per W2's review, 1.09-2.99 on this
+note's stationarity problems, inside the 0.85-5.4 band; LEARNED_FLOOR_EPS not re-measured on spatial problems); the
+plain-kernel dictionary entry (1/N)<H H^T>; the script comment scoping; `code_problem` fails loudly when Y or K_out is
+missing; `tt` renamed `as_f64`; `ring_problem` returns a `RingProblem` NamedTuple; the repeated sentence in the
+note's spatial intro.
+New rows (10): default settings (eta = 1) C and Chat at L = 1, 2: 4.0e-14, 5.9e-15 (L=1), 5.3e-14, 1.2e-14 (L=2);
+scalar oracle, off-diagonal part of C, Chat, plain Phi in the U basis (normalised by the oracle): 7.0e-16, 6.9e-16,
+4.6e-15 (L=1,2,3); plain Phi of the x_k = 0 mode: 9.2e-18, 1.6e-17, 1.4e-17.
 
 ## What was run
-- `PYTHONPATH=$PWD .venv/bin/python latex/notes/scripts/check_linear_meanfield_iteration.py`: 142/142 agree (23 new rows).
+- `PYTHONPATH=$PWD .venv/bin/python latex/notes/scripts/check_linear_meanfield_iteration.py`: 152/152 agree (33 new rows).
 - `pytest tests/test_linear_meanfield_note_checks.py`: 2 passed.
 - `latexmk -pdf -outdir=build linear_meanfield_iteration.tex` in latex/notes: compiles, 0 undefined references.
 - `ruff check` and `ruff format` on the script and the test: clean. fct/ unchanged.

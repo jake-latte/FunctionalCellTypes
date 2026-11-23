@@ -68,6 +68,10 @@ def test_the_note_checks_cover_every_section(rows):
         "code: scalar oracle c_(l,k) = spatial_solution C, L=2",
         "code: scalar oracle h_(l,k) = Phi_hat_new, live modes, L=3",
         "code: scalar oracle mean_q phi_(l,q,k) = spatial_solution plain Phi, L=1",
+        "code: default settings (eta=1) C = reference C, stationarity problem, L=2",
+        "code: default settings (eta=1) Phi_hat_new = reference Chat, L=1",
+        "code: scalar oracle off-diagonal of C, Chat, plain Phi in the U basis = 0, L=3",
+        "code: scalar oracle plain Phi of the x_k = 0 mode is 0, L=1",
         "ring spatial_solution = ansatz_free_kernel (eq:master), penalty",
         "ring spatial_solution = ansatz_free_kernel (eq:master), whitened",
     ]:
