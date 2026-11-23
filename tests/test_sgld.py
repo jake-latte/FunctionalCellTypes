@@ -34,7 +34,10 @@ CPU, F64 = torch.device("cpu"), torch.float64
 # pins it). The meanfield one is that of MEANFIELD_ACTION_VERSION 2 (the readout determinant
 # term, n_points None).
 DEFAULT_TRAIN_HASH = "629c7b68d953"
-DEFAULT_TRAIN_MEANFIELD_HASH = "a53b8eae5d01"
+# It hashes an unset `meanfield.n_points` as SAMPLED_DEFAULT_POINTS; as None it was
+# DEFAULT_TRAIN_MEANFIELD_HASH_UNSET_NONE.
+DEFAULT_TRAIN_MEANFIELD_HASH = "2acf66908e37"
+DEFAULT_TRAIN_MEANFIELD_HASH_UNSET_NONE = "a53b8eae5d01"
 
 
 # ---------------------------------------------------------------- the optimiser itself
@@ -143,6 +146,12 @@ def test_default_optimiser_is_adam_and_hashes_are_unchanged():
     assert cfg.train.optimizer == "adam"
     assert cfg.section_hash("data", "net", "train") == DEFAULT_TRAIN_HASH
     assert cfg.section_hash("data", "net", "train", "meanfield") == DEFAULT_TRAIN_MEANFIELD_HASH
+
+
+def test_default_meanfield_hash_moved_only_by_the_unset_points(unset_points_hashed_as_none):
+    cfg = default_config()
+    meanfield_hash = cfg.section_hash("data", "net", "train", "meanfield")
+    assert meanfield_hash == DEFAULT_TRAIN_MEANFIELD_HASH_UNSET_NONE
 
 
 def test_beta_is_ignored_and_not_hashed_for_adam():

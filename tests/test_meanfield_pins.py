@@ -58,10 +58,21 @@ def _pinned_hashes() -> dict:
     return json.loads(HASHES_FILE.read_text())
 
 
+# The "default" pins in the fixture file hash the config's unset `meanfield.n_points` as
+# SAMPLED_DEFAULT_POINTS (100); before that they hashed it as None, as below.
+UNSET_POINTS_AS_NONE_DEFAULT = {"meanfield": "dabdc87d34c8", "result": "a53b8eae5d01"}
+
+
 def test_default_meanfield_hashes_are_unchanged():
     cfg, pins = default_config(), _pinned_hashes()["default"]
     assert cfg.section_hash("meanfield") == pins["meanfield"]
     assert cfg.section_hash(*MEANFIELD_RESULT_SECTIONS) == pins["result"]
+
+
+def test_default_meanfield_hashes_moved_only_by_the_unset_points(unset_points_hashed_as_none):
+    cfg = default_config()
+    assert cfg.section_hash("meanfield") == UNSET_POINTS_AS_NONE_DEFAULT["meanfield"]
+    assert cfg.section_hash(*MEANFIELD_RESULT_SECTIONS) == UNSET_POINTS_AS_NONE_DEFAULT["result"]
 
 
 def test_legacy_config_file_loads_and_keeps_its_hashes():

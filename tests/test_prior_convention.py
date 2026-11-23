@@ -199,20 +199,25 @@ RATE_FREE = {
 # an Adam hash as it is): the loss version is what these pins guard. The RESULT pins were
 # recomputed when MEANFIELD_ACTION_VERSION 2 (the readout determinant term, n_points None)
 # moved every hash holding the meanfield section; the TRAIN pins are the original ones.
+# The RESULT pins hash an unset `meanfield.n_points` as SAMPLED_DEFAULT_POINTS; the
+# `_UNSET_NONE` ones are those from before, when it hashed as None.
 RATE_FREE_PINS = {
-    "adam": {TRAIN: "bfb7ec92fda0", RESULT: "e73a1ecc33fd"},
-    "sgld": {TRAIN: "91f4d1cbc870", RESULT: "4cd9e0f595a6"},
+    "adam": {TRAIN: "bfb7ec92fda0", RESULT: "87746f265e42"},
+    "sgld": {TRAIN: "91f4d1cbc870", RESULT: "7f35407b5ebd"},
 }
+RATE_FREE_RESULT_UNSET_NONE = {"adam": "e73a1ecc33fd", "sgld": "4cd9e0f595a6"}
 WITH_RATE = {
     "adam": Config(),  # rate_lambda = 1e-3
     "sgld": Config(train=TrainConfig(optimizer="sgld", beta=4.0)),
 }
 # Hashes of the configs above from that same LOSS_VERSION 4 code: their loss changed, so must they.
 # The RESULT pins were recomputed for MEANFIELD_ACTION_VERSION 2, as above.
+# Unset `meanfield.n_points` hashes as SAMPLED_DEFAULT_POINTS in the RESULT pins.
 WITH_RATE_VERSION_4 = {
-    "adam": {TRAIN: "97e1aa717ba3", RESULT: "213a1133b73c"},
-    "sgld": {TRAIN: "94520fc857f8", RESULT: "323bab448353"},
+    "adam": {TRAIN: "97e1aa717ba3", RESULT: "0fa284226af1"},
+    "sgld": {TRAIN: "94520fc857f8", RESULT: "af6e2a92d6d4"},
 }
+WITH_RATE_RESULT_UNSET_NONE = {"adam": "213a1133b73c", "sgld": "323bab448353"}
 
 
 @pytest.mark.parametrize("name", RATE_FREE)
@@ -220,6 +225,23 @@ def test_a_config_without_a_rate_penalty_keeps_its_hashes(name):
     cfg = RATE_FREE[name]
     hashes = {s: cfg.section_hash(*s, sgld_step_version=1) for s in RATE_FREE_PINS[name]}
     assert hashes == RATE_FREE_PINS[name]
+
+
+@pytest.mark.parametrize("name", RATE_FREE)
+def test_the_rate_free_result_pins_moved_only_by_the_unset_points(
+    name, unset_points_hashed_as_none
+):
+    cfg = RATE_FREE[name]
+    assert cfg.section_hash(*RESULT, sgld_step_version=1) == RATE_FREE_RESULT_UNSET_NONE[name]
+
+
+@pytest.mark.parametrize("name", WITH_RATE)
+def test_the_version_4_result_pins_moved_only_by_the_unset_points(
+    name, unset_points_hashed_as_none, monkeypatch
+):
+    monkeypatch.setattr(fct.config, "LOSS_VERSION", 4)
+    cfg = WITH_RATE[name]
+    assert cfg.section_hash(*RESULT, sgld_step_version=1) == WITH_RATE_RESULT_UNSET_NONE[name]
 
 
 @pytest.mark.parametrize("name", WITH_RATE)
