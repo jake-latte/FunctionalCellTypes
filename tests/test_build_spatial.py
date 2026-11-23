@@ -702,6 +702,23 @@ def test_set_parameters_replaces_the_value_and_keeps_the_comment():
     assert "OPTIMIZER = 'adam'  # " in code
 
 
+def test_set_parameters_replaces_an_assignment_the_formatter_wrapped():
+    """A value over several lines (a long dict, a parenthesised value) is replaced whole, and a
+    comment after its closing bracket is kept; an assignment inside a function is not one."""
+    from nbformat.v4 import new_code_cell, new_notebook
+
+    source = (
+        "A = {\n    'x': 1,\n    'y': 2,\n}  # kept\n"
+        "B = (\n    None  # inside the brackets\n)\n"
+        "def f():\n    C = 1\n    return C\n"
+    )
+    nb = new_notebook(cells=[new_code_cell(source)])
+    out = set_parameters(nb, {"A": {"x": 3}, "B": 7})
+    assert out.cells[0].source.startswith("A = {'x': 3}  # kept\nB = 7\ndef f():")
+    with pytest.raises(ValueError, match="C.*0 times"):
+        set_parameters(nb, {"C": 2})
+
+
 def test_set_parameters_fails_on_a_name_the_notebook_does_not_set():
     with pytest.raises(ValueError, match="NOT_A_PARAMETER"):
         set_parameters(build_notebook(), {"NOT_A_PARAMETER": 1})

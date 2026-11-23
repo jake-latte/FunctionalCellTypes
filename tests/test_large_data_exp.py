@@ -12,10 +12,8 @@ import pytest
 import torch
 from pydantic import ValidationError
 
-from fct.cli import main
 from fct.cache import cache_paths, read_field
-from fct.samples import sample_epochs
-from fct.train import load_samples
+from fct.cli import main
 from fct.exp import (
     ExpConfig,
     LargeData,
@@ -27,6 +25,8 @@ from fct.exp import (
     setting_statuses,
     with_axes,
 )
+from fct.samples import sample_epochs
+from fct.train import load_samples
 
 NU, ALPHA = 2.5, 3.0
 N_VALUES = [8, 12, 16, 21]

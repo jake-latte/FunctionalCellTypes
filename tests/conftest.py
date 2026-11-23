@@ -88,3 +88,21 @@ def linear_variants_extensive_tiny_root(tmp_path_factory) -> Path:
     return _train_preset(
         tmp_path_factory.mktemp("lv_extensive") / "lv", "linear_variants_extensive_tiny"
     )
+
+
+@pytest.fixture
+def unset_points_hashed_as_none(monkeypatch):
+    """Hash a sampled solve's unset `meanfield.n_points` as None, as before it resolved to
+    SAMPLED_DEFAULT_POINTS: the hashes pinned before that rule are then reproduced, which shows
+    the rule is the only thing that moved them."""
+    from fct.config import MeanFieldConfig
+
+    hash_payload = MeanFieldConfig.hash_payload
+
+    def as_none(self, phi):
+        payload = hash_payload(self, phi)
+        if self.n_points is None and not self.is_exact_linear(phi):
+            payload["n_points"] = None
+        return payload
+
+    monkeypatch.setattr(MeanFieldConfig, "hash_payload", as_none)

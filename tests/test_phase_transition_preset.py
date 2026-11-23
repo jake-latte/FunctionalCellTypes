@@ -80,6 +80,11 @@ INTENSIVE_LR_LINES = {
     "spatial_n_scan": ('"lr": 0.00015625,', '"lr": 0.01,'),
 }
 STEP_RULE_LINE = '  "sgld_step_version": 2,\n'
+# The presets that pinned `meanfield.n_points: 100` and now leave it to the default (sampled
+# settings: SAMPLED_DEFAULT_POINTS = 100; phi = id settings: every point):
+# the pinned text has the pin put back in the line pydantic writes for the default.
+DROPPED_N_POINTS = {"tiny", "full", "modularity", "lambda_exp", "spatial_n_scan", "spatial_exp"}
+N_POINTS_LINES = ('"n_points": null,', '"n_points": 100,')
 
 
 def _sha(text: str) -> str:
@@ -87,11 +92,16 @@ def _sha(text: str) -> str:
 
 
 def _text_with_the_old_lr(name: str) -> str:
+    """The preset's exp.json text with the old lr and the old n_points put back."""
     text = exp_text(preset(name))
     if name in INTENSIVE_LR_LINES:
         new, old = INTENSIVE_LR_LINES[name]
         assert text.count(new) == 1 and text.count(STEP_RULE_LINE) == 1
         text = text.replace(new, old).replace(STEP_RULE_LINE, "")
+    if name in DROPPED_N_POINTS:
+        default, pinned = N_POINTS_LINES
+        assert text.count(default) == 1
+        text = text.replace(default, pinned)
     return text
 
 

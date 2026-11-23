@@ -250,10 +250,11 @@ class TrainConfig(BaseModel):
     # samples_on (property): sample_int > 0. sample_start > 0 with sample_int = 0 is refused (it would be ignored)
 class MeanFieldConfig(BaseModel):      # the problem: the equations being solved
     n_points: int | None = None         # solve on the first n_points training points (X=x[:n_points]); None: all of them
-                                        # for the exact linear solve, SAMPLED_DEFAULT_POINTS = 100 (its earlier default) for
-                                        # the sampled one (MeanFieldConfig.points(P, phi); ValueError above P).
-                                        # Unset and an explicit value equal to P hash differently: the hash
-                                        # holds the field as given, not the points it resolves to
+                                        # for the exact linear solve only; the sampled solve takes SAMPLED_DEFAULT_POINTS = 100
+                                        # (MeanFieldConfig.points(P, phi); ValueError above P).
+                                        # Hash: the exact solve hashes the field as given (unset and an explicit value equal to P
+                                        # differ); a sampled solve hashes an unset field as SAMPLED_DEFAULT_POINTS (unclamped, so
+                                        # hashing never raises), equal to the explicit value, and moves with the constant
     beta: float | None = None   # None: train.beta for SGLD, 1 for Adam (meanfield.resolve_beta)
     prior_scale: float | None = None; alpha: float | None = None   # None: follow the network (meanfield.network_constants)
     learning_prefactor: float | None = None; rate_tilt: float | None = None
@@ -979,7 +980,8 @@ def run_meanfield(cfg: Config, dataset: Dataset, net: MLP, cache_dir: Path, log=
     # `python -m fct solve` and `python -m fct exp run` (with or without --index) report it as a one-line error
     # constants of the action: prior_scale, alpha, rate_tilt (= rate_lambda) and learning_prefactor follow the network
     # (`network_constants`, beta = meanfield.beta or train.beta for SGLD / 1 for Adam); an explicit meanfield field overrides it.
-    # X, Y = every training point by default (meanfield.n_points None), so alpha = lambda_w P D_out / (beta c_r^2) is the
+    # X, Y = every training point by default for the exact linear solve (meanfield.n_points None; a sampled solve
+    # takes SAMPLED_DEFAULT_POINTS and hashes it), so alpha = lambda_w P D_out / (beta c_r^2) is the
     # network's; an explicit smaller n_points solves the first n (a subset problem, alpha from those n), and logs one
     # line saying so. gamma = D_out / net.N. The readout gain, beta, gamma and the points are derived once, by
     # solve_settings(cfg, P, D_out), which _config_provenance uses too. lambda_w/lambda_r from cfg.train; phi/g/L from cfg.net

@@ -33,6 +33,7 @@ from nbformat.v4 import new_code_cell, new_markdown_cell, new_notebook
 
 from notebooks import build_spatial as sp
 from notebooks.build_spatial_exp import SETTINGS_TABLE, SETTINGS_TEXT, when_trained
+from notebooks.formatting import format_code_cells
 
 SOURCE_OUT = Path(__file__).with_name("phase_transition_exp.ipynb")
 EXECUTED_OUT = Path(__file__).parents[1] / "tmp" / "phase_transition_exp.ipynb"
@@ -121,6 +122,7 @@ from IPython.display import Markdown, display
 
 from fct import draw
 from fct.analyse import pick_examples, r_squared
+from fct.config import lr_text
 from fct.exp_view import tuning_view
 from fct.phase_view import (
     average_views,
@@ -132,7 +134,6 @@ from fct.phase_view import (
     random_test_set,
     unit_order,
 )
-from fct.config import lr_text
 from fct.report import exp_root_from_env
 from fct.spatial import latent_kernel
 from fct.spatial_exp import settings_table
@@ -857,7 +858,7 @@ def build_notebook() -> NotebookNode:
     for i, cell in enumerate(cells, start=1):
         cell.id = f"cell-{i:03d}"
     nb.cells = cells
-    return nb
+    return format_code_cells(nb)
 
 
 def main(argv: list[str] | None = None) -> int:

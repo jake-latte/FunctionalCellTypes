@@ -474,7 +474,10 @@ def _validate_large_data_axes(exp: ExpConfig) -> None:
             raise ValueError(f"axis {owned!r} is derived from net.N by large_data; do not vary it")
     for N in axis_values(axes, "net.N") or []:
         if isinstance(N, bool) or not isinstance(N, int):
-            raise ValueError(f"axis 'net.N' must hold integers under large_data, got {N!r}")
+            # ValueError, not TypeError: pydantic reports only ValueError from a validator.
+            raise ValueError(  # noqa: TRY004
+                f"axis 'net.N' must hold integers under large_data, got {N!r}"
+            )
 
 
 def large_data_run_Ns(exp: ExpConfig) -> list[int]:
