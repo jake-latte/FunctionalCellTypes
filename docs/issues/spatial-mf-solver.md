@@ -167,6 +167,36 @@ Measured errors are shown against the tolerance each test asserts.
 - Full suite, serial (tmp/full.log, on 7287326): `3755 passed, 16 warnings in 1138.65s (0:18:58)`. The
   later device fix in `_isotropic_kernels` was rerun with tests/test_linear_spatial.py: 30 passed.
 
+## Review round 1 (reviewed f8a049c: no correctness bug; merge after small fixes)
+Done on the same branch, after merging main (fabaf9b, which includes the merged note section;
+there was no conflict).
+1. Wide spectra: pinned and recorded under Open; the step control was not redesigned.
+2. Cost: C is sandwiched once on the iteration's path, and the plain Φ and the per-mode moments
+   are computed only in `spatial_solution`. The gain is about 18% on GPU at k = 1024 and r = 256,
+   and peak memory is unchanged; the scaling is recorded under "Cost". Chunking is left for later.
+3. Round-off: |λ| ≤ SPECTRUM_RTOL λ_max is zero on both sides of zero, the comment is fixed, and
+   both are tested.
+4. The Point and Sweep docstrings now say that with spatial kernels Phi is the K-weighted C, and
+   that `s_det` comes from `readout_determinant`.
+5. Boundary validation:
+   - device and dtype of the spectra against Phi0;
+   - `Spectrum` and `OutputKernel` validate in `__post_init__`;
+   - `input_kernel` refuses a K_in that is not symmetric or not PSD.
+   All are tested.
+6. Tests: a CUDA regression test (it ran on this host's GPU), and a singular K_1 in the dense
+   oracle.
+7. Docs: a docs/design.md section for the interface and C vs Φ. The `# fmt: skip` wrap is
+   replaced by `_check_symmetric`.
+
+Run on 92bf40d:
+- tests/test_linear_spatial.py, test_linear_meanfield.py, test_linear_anderson.py,
+  test_ansatz_meanfield.py, test_exp_hashes.py and test_linear_meanfield_note_checks.py: 258
+  passed.
+- The check script: 119/119 checks agree.
+- ruff: clean.
+- The mutation check (9 mutations): all caught.
+- Full suite, serial (tmp/full2.log): `3766 passed, 16 warnings in 959.78s (0:15:59)`.
+
 ## Open (for the reviewer and the later items)
 - **Wide spectra defeat the default damping (for W4/W7; MED).** Penalty-floored spectra span about
   six decades.
