@@ -356,3 +356,9 @@ sweep" claim removed (false under Anderson; the damped-estimate test pins accel 
 refused before it enters the Anderson memory (LinearIterationError, so `reference_saddle` warns instead of
 crashing); exact_step of an extrapolated sweep documented (the jump divided by its mixing, not comparable with a
 damped sweep's).
+Final checks (head of linear-meanfield-convergence-2 before this line): full suite, run serially, `3619 passed, 16 warnings
+in 3481.56s (0:58:01)`; no exact-solve pin moved (no hash or fixture re-pinned in this round). `ruff check .` and
+`ruff format --check .` report only the pre-existing findings in files this branch does not touch (fct/exp.py TRY004,
+tests/test_large_data_exp.py and a notebook I001, latex/notes/scripts/{check_a1_test_gaussian,check_large_data_saddle_point,
+check_rg_linear_soln,large_data_realised_teacher}.py, scripts/large_data_step_bias.py, the notebooks' formatting); every
+file this branch changes is clean. Status stays `in review`.
