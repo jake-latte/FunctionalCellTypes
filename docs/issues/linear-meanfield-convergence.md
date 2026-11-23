@@ -1,7 +1,7 @@
 ---
 type: infrastructure
 complexity: complex
-status: in review
+status: done
 ---
 
 <!-- status: todo | in progress | in review | done | blocked |
@@ -378,3 +378,16 @@ was removed.
 Tests of this round: test_linear_anderson, test_linear_meanfield, test_ansatz_meanfield, test_linear_meanfield_note_checks,
 test_exp_hashes, test_meanfield_pins, test_config, test_config_constraints: `396 passed in 32.97s`; ruff clean on the changed
 files. Status stays `in review`.
+
+## Merge (PM, 2026-11-23)
+Reviews:
+- First review: MED-1 (learned floor), MED-2 (Ritz estimate), LOW-1 to LOW-3.
+- Second review: MED-A (compare_bases floor), MED-B (the 4.5e-6 figure and the eq. anderson check), MED-C (the NaN claim), LOWs.
+- Confirmation review: the NaN floor path, the config comment, wording.
+All were fixed on linear-meanfield-convergence-2. Item 4 of the confirmation review (under "none" the rule discards a real cancellation) is documented and left for the PI. The PI chose MED-1 option (a) and accepts slow deep-L convergence (no CT variant).
+
+main 17548d8 was merged in:
+- fct/config.py: both rules kept.
+- preset_hashes.json: the solve lists were regenerated, so 119 exact-linear solve hashes move, including the linear_variants presets. No experiment, train or directory hash moved. Cached exact solves read stale and are re-solved on the next `exp run --stage solve`.
+
+Full suite on the merge: 3725 passed, EXIT 0.
