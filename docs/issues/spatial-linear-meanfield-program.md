@@ -47,7 +47,7 @@ The order parameter stays one P × P kernel per layer, the K-weighted C_l = (1/N
 ## Work items
 
 ### W1. Note section: the linear solver iteration for the spatially embedded network
-- type: data-science; complexity: complex; status: in progress.
+- type: data-science; complexity: complex; status: done (merged 2026-11-23).
 - A new section of latex/notes/linear_meanfield_iteration.tex, after `sec:modes`, containing:
   - the action with spectra;
   - a lemma reducing a layer to its eigenmodes (general symmetric K);
@@ -70,7 +70,7 @@ The order parameter stays one P × P kernel per layer, the K-weighted C_l = (1/N
   - The note compiles, and tests/test_linear_meanfield_note_checks.py passes.
 
 ### W2. First solver slice: a spectral LinearProblem
-- type: data-science; complexity: complex; status: in progress.
+- type: data-science; complexity: complex; status: done (merged 2026-11-23).
 - In fct/linear_meanfield.py:
   - add optional per-layer hidden spectra and input/output kernels to `LinearProblem`;
   - implement (a_K), (b_K), (c_K), the residual, the range-block reduction and the lift.
@@ -85,6 +85,11 @@ The order parameter stays one P × P kernel per layer, the K-weighted C_l = (1/N
   - A dense NP × NP oracle on a random embedding matched to 1e-10.
   - W1's rows extended to check the code.
   - No hash moves.
+
+### W1b. Check the note's spatial section against the solver code
+- type: infrastructure; complexity: simple; status: in review (branch `spatial-mf-note-code`).
+- Rows of the note's check script compare fct.linear_meanfield's spatial solve with the numpy reference
+  (stationarity problem, scalar oracle, ring eq:master). See docs/issues/spatial-mf-note-code.md.
 
 ### Later (each becomes its own item; listed for scope)
 - **W3** (infrastructure, simple): `spatial_meanfield_inputs(cfg)`, the spectra from `build_spaces`. It uses the floored-or-exact spectrum rule shared with `linear_theory` (linear_theory.py:36-45).

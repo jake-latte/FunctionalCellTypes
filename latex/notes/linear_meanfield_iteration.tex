@@ -47,7 +47,7 @@ the kernels, which is about residual$/(1-\rho)$; we say how \code{exact_error_es
 $\Phi_0$ and $YY^\T$ share an eigenbasis the problem decouples into $2L$ scalar equations per mode, which are the test oracle; for
 $L=1$ they are the existing equations of \code{linear_solution_limits.tex} (same equation, other notation) and of
 \code{large_data_saddle_point.tex} (the same equation, with that note's log-determinant term). Section~\ref{sec:spatial} extends all of this to the spatially embedded network (any symmetric PSD hidden kernels, general input and output kernels, any depth, with $\gamma$): each hidden layer splits into $N$ independent Gaussians, one per eigenmode of its kernel, the order parameter stays one $P\times P$ kernel per layer, and the iteration is unchanged. Every displayed equation has been evaluated on random
-problems and compared with the code (Section~\ref{sec:checks}), except those of Section~\ref{sec:spatial}, which no solver in \code{fct} implements yet: they are compared with an independent numpy reference of that section, with autograd, with dense Gaussians and with the existing \code{fct} functions they reduce to.
+problems and compared with the code (Section~\ref{sec:checks}). The equations of Section~\ref{sec:spatial} are compared with an independent numpy reference of that section, with autograd, with dense Gaussians and with the existing \code{fct} functions they reduce to, and the same problems are solved by the spatial solver of \code{fct/linear_meanfield.py} (\code{LinearProblem} with \code{SpatialKernels}, \code{spatial_solution}) and compared with that reference.
 \end{abstract}
 
 \tableofcontents
@@ -383,7 +383,7 @@ The log-determinant term $\frac D{2N}\ln\det(I+\kappa\Phi/\lambda)$ of the note 
 
 \section{The spatially embedded linear network}
 \label{sec:spatial}
-Everything above is the action with an unstructured prior. This section derives the finite-data equations when the weights carry the spatial prior of \code{fct/spatial.py}, in the notation of the code and for any depth, with the readout determinant term kept. Finite data means $P$ and $D_{\rm in},D_{\rm out}$ fixed while $N$ grows, as before. The equations are checked against independent references in Section~\ref{sec:checks}; the solver that implements them is not part of this section.
+Everything above is the action with an unstructured prior. This section derives the finite-data equations when the weights carry the spatial prior of \code{fct/spatial.py}, in the notation of the code and for any depth, with the readout determinant term kept. Finite data means $P$ and $D_{\rm in},D_{\rm out}$ fixed while $N$ grows, as before. The equations are checked against independent references in Section~\ref{sec:checks}; the solver that implements them is \code{fct/linear_meanfield.py} (\code{LinearProblem(spatial=SpatialKernels(...))}, \code{spatial_solution}), compared with the references of this section in Section~\ref{sec:checks}.
 
 \subsection{The prior, the readout and the action}
 \paragraph{Populations and kernels.} Every weight matrix has the prior $\mathrm{Cov}(\mathrm{vec}\,W^{(l)})=(K^{\rm post}\otimes K^{\rm pre})/\lambda_w$ (\path{latex/sections/01_setup.tex}, the factorised $K^{(l)}$). The populations are the input ($D_{\rm in}$ units, kernel $K_{\rm in}$), the hidden layers $l=1,\dots,L$ ($N$ units each, kernel $K_l$) and the output ($D_{\rm out}$ units, $K_{\rm out}$). \code{build_spaces} gives consecutive layers the \emph{same} \code{Population} object, so $K_l$ is both the post-synaptic factor of the weights into layer $l$ and the pre-synaptic factor of the weights out of it; the reduction below needs exactly this. Different hidden layers may have different kernels (a random embedding is seeded per population), so the spectra carry the layer index. All kernels are symmetric positive semi-definite; translation invariance is not assumed. Write
@@ -595,7 +595,9 @@ $\sigma_l,\varphi_l,h_l,t_l$ & per-mode prior variance, kernel, tilt, $h_l+\lamb
 $K_{\rm in}$, $K_l$, $K_{\rm out}$ & population kernels (input, hidden $l$, output), as sampled \eqref{eq:spectrum-source} & \code{Population.K}, \code{S}, \code{S_floored} of \code{spatial.build_spaces}\\
 $\lambda_{l,q}$, $E_l$ & eigenvalues, eigenvectors of $K_l$ & \code{lams[l-1]} in \code{SpatialProblem}\\
 $\mu_o$, $e_o$, $\tilde y_o$ & eigenvalues, eigenvectors of $K_{\rm out}$; $Ye_o$ & \code{mu}; \code{Yt[:, o]}\\
-$C_0$ & $XK_{\rm in}X^\T/D_{\rm in}$ & \code{spatial.data_kernel}; \code{input_kernel}\\
+$C_0$ & $XK_{\rm in}X^\T/D_{\rm in}$ & \code{spatial.data_kernel}; \code{input_kernel} (both the reference's and \code{linear_meanfield.input_kernel}, which gives \code{LinearProblem.Phi0})\\
+$K_l$, $K_{\rm out}$ in the solver & spectra, eigendecomposition & \code{Spectrum.of(lams[l-1])}, \code{OutputKernel.of(K_out)} in \code{SpatialKernels}\\
+$C_l$, $\hat C_l$, plain $\Phi_l$ in the solver & kernel, tilt, $\frac1N\langle H_l^\T H_l\rangle$ & \code{Point.Phi}, \code{Point.Phi_hat_new}; \code{spatial_solution(prob, pt).Phi}\\
 $C_l$, $\hat C_l$ & $K$-weighted kernel $\frac1N\langle H_lK_lH_l^\T\rangle$ and its conjugate & \code{sp_kernels}; \code{sp_tilts}\\
 $\Sigma_{l,q}$, $T_{l,q}$, $S_{l,q}$ & per-mode prior $\lambda_{l,q}\Sigma_l$, tilt $\lambda_{l,q}\hat C_l+\lambda_rI$, $\Sigma_{l,q}^{1/2}$ & \code{mode_sites}\\
 $\Phi_{l,q}$ & covariance of spatial mode $q$ of layer $l$ & \code{mode_sites}\\
@@ -635,7 +637,7 @@ learned part, same problem, full data (solves stop at sweeps 176 and 182) & a $1
 \end{tabular}
 \end{center}
 
-\paragraph{The spatial section.} The rows of Section~\ref{sec:spatial} use a numpy reference written from that section alone (\code{SpatialProblem}, \code{mode_sites}, \code{sp_kernels}, \code{sp_tilts}, a damped Picard iteration on the range block and the lift of \eqref{eq:cK-blocks}, \eqref{eq:bK-blocks}); it calls no solver of \code{fct}. When the spatial solver lands, these rows are to be pointed at it, with this reference as the oracle. Problems: random symmetric PSD kernels that are not circulant, a different $K_l$ for each layer, $K_{\rm out}$ not a multiple of $I$; $P=6$, $D_{\rm in}=4$ ($C_0$ singular), $D_{\rm out}=3$, $N=7$, $s_0=1$, $g=1.1$, $\alpha=0.5$, $c=0.5$, $\lambda_r=0.2$, $\gamma=0.3$, unless stated. Agreement (relative, unless stated):
+\paragraph{The spatial section.} The rows of Section~\ref{sec:spatial} use a numpy reference written from that section alone (\code{SpatialProblem}, \code{mode_sites}, \code{sp_kernels}, \code{sp_tilts}, a damped Picard iteration on the range block and the lift of \eqref{eq:cK-blocks}, \eqref{eq:bK-blocks}); it calls no solver of \code{fct} and is the oracle. The last three rows of the table solve the same problems with \code{fct.linear_meanfield} (the constants mapped as in the dictionary above: $K_l\to$ \code{Spectrum.of}, $K_{\rm out}\to$ \code{OutputKernel.of}, $K_{\rm in}\to$ \code{input_kernel}, $C_l=$ \code{Point.Phi}, $\hat C_l=$ \code{Point.Phi_hat_new}, the plain $\Phi_l$ from \code{spatial_solution}; each ring run with the \code{Spectrum.of} of its own sampled spectrum). The spectra span three to four decades, and at $L=3$ the default $\eta=1$ is refused by the acceptance rule (as documented in \code{docs/design.md}), so these rows solve with $\eta=0.3$; the saddle point is the same. Problems: random symmetric PSD kernels that are not circulant, a different $K_l$ for each layer, $K_{\rm out}$ not a multiple of $I$; $P=6$, $D_{\rm in}=4$ ($C_0$ singular), $D_{\rm out}=3$, $N=7$, $s_0=1$, $g=1.1$, $\alpha=0.5$, $c=0.5$, $\lambda_r=0.2$, $\gamma=0.3$, unless stated. Agreement (relative, unless stated):
 \begin{center}\small
 \begin{tabular}{p{0.42\linewidth}p{0.24\linewidth}p{0.26\linewidth}}
 \toprule
@@ -654,6 +656,9 @@ the $x_k=0$ tilts of \eqref{eq:scalar-K} (closed form and oracle) & lifted matri
 \eqref{eq:scalar-K} at $L=1$, $\gamma=0$, $K_{\rm out}=0.8I$ & \code{solve_mode} of \code{linear_theory} ($c$, $d_q$) & $4.7\times10^{-16}$\\
 \eqref{eq:reference-K}, $L=3$; every tilt $0$; the plain kernel (close to definitional: at zero tilt (a$_K$) is the prior itself; the independent content is the dense-prior row \eqref{eq:prior-K} above) & matrix solve at $Y=0$, $\lambda_r=\gamma=0$ & $8.4\times10^{-16}$; exact; $1.4\times10^{-15}$\\
 $Y=0$, $\lambda_r=0.3$, $\gamma=0.4$: $[C_l,C_0]=0$, and \eqref{eq:scalar-K} at $y=0$ & matrix solve & $2.2\times10^{-15}$; $1.2\times10^{-14}$\\
+stationarity problem ($L=1,2,3$; general $K_{\rm in},K_l,K_{\rm out}$, singular $C_0$, $\gamma=0.3$): $C_l$ (\code{spatial_solution} and \code{Point.Phi}), $\hat C_l$, and the plain $\Phi_l=\frac1N\sum_q\Phi_{l,q}$ & \code{fct.linear_meanfield} vs the numpy reference & $C\le1.2\times10^{-13}$, $\hat C\le2.5\times10^{-14}$, $\Phi\le8.2\times10^{-14}$\\
+\eqref{eq:scalar-K}, $L=1,2,3$ shared-basis problems with one $x_k=0$ mode, $\gamma=0.3$: $c_{l,k}$, $h_{l,k}$ (live modes) and $\frac1N\sum_q\varphi_{l,q,k}$ & \code{fct.linear_meanfield} vs the scipy-root scalar oracle & $\le9.8\times10^{-14}$; $\le7.4\times10^{-14}$; $\le9.2\times10^{-14}$\\
+\texttt{eq:master}, ring as above (penalty and whitened, each with its own spectrum) & \code{fct.linear_meanfield} vs \code{ansatz_free_kernel} & $1.7\times10^{-16}$ both (tolerance $10^{-12}$)\\
 \bottomrule
 \end{tabular}
 \end{center}

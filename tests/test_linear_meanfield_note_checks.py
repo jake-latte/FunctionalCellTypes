@@ -61,6 +61,15 @@ def test_the_note_checks_cover_every_section(rows):
         "scalar oracle (scipy root) = matrix solve",
         "linear_theory.solve_mode",
         "closed form",
+        "code: spatial_solution C = reference C, stationarity problem, L=1",
+        "code: solve_linear Phi (the C order parameter) = reference C, L=3",
+        "code: Phi_hat_new = reference Chat, stationarity problem, L=2",
+        "code: spatial_solution plain Phi = reference (1/N) sum_q Phi_q, L=3",
+        "code: scalar oracle c_(l,k) = spatial_solution C, L=2",
+        "code: scalar oracle h_(l,k) = Phi_hat_new, live modes, L=3",
+        "code: scalar oracle mean_q phi_(l,q,k) = spatial_solution plain Phi, L=1",
+        "ring spatial_solution = ansatz_free_kernel (eq:master), penalty",
+        "ring spatial_solution = ansatz_free_kernel (eq:master), whitened",
     ]:
         assert expected in names
 
