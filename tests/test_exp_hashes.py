@@ -27,9 +27,10 @@ other pin moved: a sampled solve of a phi = id setting cached before then reads 
 made n_points default to every point) every solve pin was recomputed, by
 scripts/regenerate_meanfield_fixtures.py, which rewrites the solve lists only and refuses if
 anything else of a pin moved. Dropping the `meanfield.n_points: 100` pins from the presets that
-had them (the solve takes every point) moved the solve hashes of those presets alone, by the same
-rewrite. A renamed or restructured experiment must not move any of them, or
-finished runs would be taken for stale.
+had them moved only the solve hashes of their phi = id (exact linear) settings, which take every
+point, by the same rewrite; their sampled settings still take SAMPLED_DEFAULT_POINTS (100), and an
+unset n_points hashes as that value, so those hashes did not move. A renamed or
+restructured experiment must not move any of them, or finished runs would be taken for stale.
 """
 
 import hashlib
@@ -130,8 +131,8 @@ def test_hashing_a_sampled_config_does_not_resolve_the_points_against_P():
 
 @pytest.mark.parametrize("name", preset_names())
 def test_a_preset_pins_the_solve_subset_only_with_its_reason(name):
-    """The solve takes every point by default; a preset that restricts it to n_points says why
-    in its description, naming the value it pins."""
+    """An exact linear solve takes every point by default and a sampled one SAMPLED_DEFAULT_POINTS;
+    a preset that pins n_points says why in its description, naming the value it pins."""
     exp = preset(name)
     n = exp.meanfield.n_points
     if n is not None:

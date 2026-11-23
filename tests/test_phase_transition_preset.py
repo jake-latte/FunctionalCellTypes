@@ -80,7 +80,8 @@ INTENSIVE_LR_LINES = {
     "spatial_n_scan": ('"lr": 0.00015625,', '"lr": 0.01,'),
 }
 STEP_RULE_LINE = '  "sgld_step_version": 2,\n'
-# The presets that pinned `meanfield.n_points: 100` and now leave it to the default (every point):
+# The presets that pinned `meanfield.n_points: 100` and now leave it to the default (sampled
+# settings: SAMPLED_DEFAULT_POINTS = 100; phi = id settings: every point):
 # the pinned text has the pin put back in the line pydantic writes for the default.
 DROPPED_N_POINTS = {"tiny", "full", "modularity", "lambda_exp", "spatial_n_scan", "spatial_exp"}
 N_POINTS_LINES = ('"n_points": null,', '"n_points": 100,')

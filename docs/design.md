@@ -978,7 +978,8 @@ def run_meanfield(cfg: Config, dataset: Dataset, net: MLP, cache_dir: Path, log=
     # `python -m fct solve` and `python -m fct exp run` (with or without --index) report it as a one-line error
     # constants of the action: prior_scale, alpha, rate_tilt (= rate_lambda) and learning_prefactor follow the network
     # (`network_constants`, beta = meanfield.beta or train.beta for SGLD / 1 for Adam); an explicit meanfield field overrides it.
-    # X, Y = every training point by default (meanfield.n_points None), so alpha = lambda_w P D_out / (beta c_r^2) is the
+    # X, Y = every training point by default for the exact linear solve (meanfield.n_points None; a sampled solve
+    # takes SAMPLED_DEFAULT_POINTS and hashes it), so alpha = lambda_w P D_out / (beta c_r^2) is the
     # network's; an explicit smaller n_points solves the first n (a subset problem, alpha from those n), and logs one
     # line saying so. gamma = D_out / net.N. The readout gain, beta, gamma and the points are derived once, by
     # solve_settings(cfg, P, D_out), which _config_provenance uses too. lambda_w/lambda_r from cfg.train; phi/g/L from cfg.net
