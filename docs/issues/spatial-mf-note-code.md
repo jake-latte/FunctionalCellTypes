@@ -1,7 +1,7 @@
 ---
 type: infrastructure
 complexity: simple
-status: in review
+status: done
 ---
 
 <!-- status: todo | in progress | in review | done | blocked |
@@ -76,3 +76,13 @@ scalar oracle, off-diagonal part of C, Chat, plain Phi in the U basis (normalise
 - `pytest tests/test_linear_meanfield_note_checks.py`: 2 passed.
 - `latexmk -pdf -outdir=build linear_meanfield_iteration.tex` in latex/notes: compiles, 0 undefined references.
 - `ruff check` and `ruff format` on the script and the test: clean. fct/ unchanged.
+
+## Merge (PM, 2026-11-23)
+Review: a fresh reviewer found the code rows a genuine, independent comparison; five
+mutations of the solver were each caught by 2–21 rows. Fixed in round 1 (7afc7b0):
+- the η = 1 failure is stated as fact (the spectrum's width is not the cause);
+- the stale re-measure sentence is replaced with the measured error-estimate ratios;
+- the dictionary typo (⟨H_l H_lᵀ⟩/N) and a stale comment are fixed;
+- code_problem now fails loudly when a raw input is missing;
+- rows added: the default settings (η = 1) at L = 1, 2, and the off-diagonal and x_k = 0 checks.
+PM reran the check script: 152/152 agree.

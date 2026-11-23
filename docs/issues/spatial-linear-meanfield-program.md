@@ -87,7 +87,7 @@ The order parameter stays one P × P kernel per layer, the K-weighted C_l = (1/N
   - No hash moves.
 
 ### W1b. Check the note's spatial section against the solver code
-- type: infrastructure; complexity: simple; status: in review (branch `spatial-mf-note-code`).
+- type: infrastructure; complexity: simple; status: done (merged 2026-11-23).
 - Rows of the note's check script compare fct.linear_meanfield's spatial solve with the numpy reference
   (stationarity problem, scalar oracle, ring eq:master). See docs/issues/spatial-mf-note-code.md.
 
@@ -118,3 +118,8 @@ The order parameter stays one P × P kernel per layer, the K-weighted C_l = (1/N
 
 The plan is confirmed. W1 and W2 run in parallel, both branched from this commit. W2 checks the code
 against its own oracles; W1's check rows are pointed at the code after both merge.
+
+## PI direction (2026-11-23, later)
+Do not optimise the solver for depth: get it working with one or two hidden layers first. W4 is
+scoped to L ≤ 2, but it must still converge at L = 1 on wide (penalty) spectra, because W2 pinned an
+η = 1 failure there. A step control for deeper networks (W4a) comes last.
