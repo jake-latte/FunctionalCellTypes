@@ -11,6 +11,7 @@ BUILDERS = [
     "notebooks.build_exemplar",
     "notebooks.build_large_data",
     "notebooks.build_linear_ring",
+    "notebooks.build_linear_variants",
     "notebooks.build_modularity",
     "notebooks.build_phase_transition",
     "notebooks.build_phase_transition_exp",
