@@ -288,16 +288,30 @@ def test_an_unhealthy_solve_is_one_line_without_a_traceback(tmp_path, capsys, mo
     assert not (tmp_path / "meanfield" / "final.pt").exists()
 
 
-def test_solve_on_a_spatial_cache_fails_with_one_line_and_writes_nothing(tmp_path, capsys):
+def test_solve_and_plot_a_spatial_cache_of_a_linear_net(tmp_path):
+    """The exact linear solve has the spatial prior: `solve` writes final.pt and `plot` draws the
+    solved (plain) kernels beside the net's."""
     cache = tmp_path / "cache"
     assert _init(cache) == 0
     cfg = load_config(cache / "config.json")
     save_config(cfg.model_copy(update={"spatial": SpatialConfig()}), cache / "config.json")
     assert main(["train", str(cache)]) == 0
+    assert main(["solve", str(cache)]) == 0
+    assert (cache / "meanfield" / "final.pt").exists()
+    assert main(["plot", str(cache), "--which", "kernels"]) == 0
+
+
+def test_solve_on_a_nonlinear_spatial_cache_fails_with_one_line_and_writes_nothing(
+    tmp_path, capsys
+):
+    cache = tmp_path / "cache"
+    assert _init(cache, "net.phi=tanh") == 0
+    cfg = load_config(cache / "config.json")
+    save_config(cfg.model_copy(update={"spatial": SpatialConfig()}), cache / "config.json")
     capsys.readouterr()
     assert main(["solve", str(cache)]) == 1
     err = capsys.readouterr().err.strip()
-    assert err.startswith("error:") and "no spatial prior" in err and "\n" not in err
+    assert err.startswith("error:") and "deferred" in err and "\n" not in err
     assert not (cache / "meanfield").exists()
 
 
@@ -307,7 +321,7 @@ def test_exp_run_stage_solve_maps_the_spatial_error_to_a_cli_error(tmp_path, mon
     from fct import cli
 
     def refuse(*args, **kwargs):
-        raise SpatialPriorUnsupportedError("the solver has no spatial prior; unset `spatial`")
+        raise SpatialPriorUnsupportedError("the sampled solver has no spatial prior")
 
     monkeypatch.setattr(cli, "run_setting", refuse)
     monkeypatch.setattr(cli, "_load_exp", lambda root: None)
@@ -325,7 +339,7 @@ def test_exp_run_all_settings_reports_the_spatial_error_without_a_traceback(
     from fct import cli
 
     def refuse(*args, **kwargs):
-        raise SpatialPriorUnsupportedError("the solver has no spatial prior; unset `spatial`")
+        raise SpatialPriorUnsupportedError("the sampled solver has no spatial prior")
 
     monkeypatch.setattr(cli, "run_setting", refuse)
     monkeypatch.setattr(cli, "_load_exp", lambda root: None)

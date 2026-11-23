@@ -285,7 +285,8 @@ class ExpConfig(StrictModel):
 
     `spatial` is the spatial weight prior (`fct.spatial.SpatialConfig`) shared by every setting;
     a `spatial.<path>` axis varies one of its fields and needs the section to be set. The solve
-    stage refuses a spatial setting (the solver knows only the iid prior).
+    stage solves a spatial setting of a linear network (net.phi = "id") with its spatial kernels
+    (`fct.meanfield.run_meanfield`); a nonlinear one is refused, as without the section.
     """
 
     description: str | None = None

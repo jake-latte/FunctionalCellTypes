@@ -27,9 +27,8 @@ import torch
 
 import fct.linear_meanfield as lin
 from fct.config import Config
-from fct.data import task_dims
+from fct.data import check_dataset_sizes, task_dims
 from fct.linear_meanfield import OutputKernel, SpatialKernels, Spectrum
-from fct.meanfield import _check_dataset_sizes
 from fct.spatial import LayerSpace, Population, build_spaces, sampled_spectrum
 from fct.tasks import Dataset
 
@@ -78,7 +77,7 @@ def spatial_meanfield_inputs(
         raise ValueError("the spatial mean-field inputs need a spatial prior; cfg.spatial is None")
     if cfg.net.phi != "id":
         raise ValueError(f"the exact linear mean field needs net.phi = 'id', got {cfg.net.phi!r}")
-    _check_dataset_sizes(cfg, dataset)
+    check_dataset_sizes(cfg, dataset)
     n_points = cfg.data.P if n_points is None else n_points
     if not 1 <= n_points <= cfg.data.P:
         raise ValueError(f"n_points must lie in 1..{cfg.data.P} (data.P), got {n_points}")

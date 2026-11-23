@@ -195,8 +195,9 @@ def test_l1_solve_from_the_inputs_is_the_ansatz_free_kernel(index):
     at the config's own settings. C~ = C + delta I in the ring dictionary."""
     cfg = tiny_ring(index)
     ds = dataset_of(cfg)
-    # The isotropic constants come from the config without its spatial section, which
-    # `config_linear_problem` does not yet accept.
+    # The isotropic constants come from the config without its spatial section and the inputs
+    # are put in by hand, so this tests the inputs alone, not `config_linear_problem`'s wiring
+    # (tests/test_meanfield_spatial.py).
     prob, settings = config_linear_problem(cfg.model_copy(update={"spatial": None}), ds)
     inputs = sm.spatial_meanfield_inputs(cfg, ds)
     prob = dataclasses.replace(prob, Phi0=inputs.Phi0, spatial=inputs.kernels, gamma=0.0)

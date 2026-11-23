@@ -683,6 +683,17 @@ def spatial_last_tilt(prob: LinearProblem, C_last: torch.Tensor) -> torch.Tensor
     return _sym(-2.0 * prob.learning_prefactor * (a * mu) @ a.mT + (V * det) @ V.mT)
 
 
+def readout_predictor(prob: LinearProblem, C_last: torch.Tensor) -> torch.Tensor:
+    """The theory's prediction on the solved points (P, D_out), the posterior mean of a readout
+    of covariance K_out ⊗ C_L and ridge α: output o of the rotated targets is
+    μ_o C_L A_o ỹ_o, rotated back by U_out. Without spatial kernels it is Φ_L (αI + Φ_L)⁻¹ Y."""
+    if prob.spatial is None:
+        return C_last @ torch.linalg.solve(prob.alpha * prob.eye + C_last, prob.Y)
+    out = prob.spatial.output
+    a, _, _ = _readout_columns(C_last, prob.Y @ out.eigvecs, out.eigvals, prob.alpha)
+    return (C_last @ a * out.eigvals) @ out.eigvecs.mT
+
+
 def spatial_inner_tilt(
     prob: LinearProblem, layer: int, C_l: torch.Tensor, Chat_next: torch.Tensor
 ) -> torch.Tensor:

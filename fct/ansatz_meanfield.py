@@ -103,6 +103,16 @@ def eigenbasis(A: torch.Tensor, tiebreak: torch.Tensor) -> torch.Tensor:
     return torch.cat(columns, dim=1)
 
 
+def refuse_spatial(prob: lin.LinearProblem) -> None:
+    """ValueError for a problem with spatial kernels: the ansatz action, its predictor and
+    train MSE are the isotropic ones (K_l = I, K_out = I), and would silently ignore them."""
+    if prob.spatial is not None:
+        raise ValueError(
+            "the ansatz solve has no spatial kernels (LinearProblem.spatial is set); solve a "
+            "spatial problem with fct.linear_meanfield.solve_linear"
+        )
+
+
 def ansatz_basis(prob: lin.LinearProblem, name: str) -> torch.Tensor:
     """U (P, P) of the named basis: "xx", the eigenbasis of Φ0 = XXᵀ/D_in with ties broken by
     YYᵀ, or "yy", that of YYᵀ with ties broken by Φ0 (`eigenbasis`). ValueError otherwise."""
@@ -397,7 +407,9 @@ def solve_ansatz(
     in U (P × P, orthonormal: ValueError otherwise), by the damped iteration from the prior (see
     the module docstring) with `settings` (`fct.meanfield.config_linear_problem` gives a config's).
     LinearIterationError if the prior is not normalisable, at the damping floor, at the sweep cap,
-    or when the tilts keep failing to be normalisable."""
+    or when the tilts keep failing to be normalisable. ValueError for spatial kernels
+    (`refuse_spatial`)."""
+    refuse_spatial(prob)
     mp = mode_problem(prob, U)
     point, history = _iterate(mp, U.shape[0], settings)
     return AnsatzResult(prob, U, point.phi, point.h_new, mp.sigma1 is not None, history)
@@ -405,7 +417,9 @@ def solve_ansatz(
 
 # ----------------------------------------------------------------------------- the distance
 def predictor(prob: lin.LinearProblem, Phi_last: torch.Tensor) -> torch.Tensor:
-    """The kernel predictor on the training points, f = Φ_L (αI + Φ_L)⁻¹ Y (P, D_out)."""
+    """The kernel predictor on the training points, f = Φ_L (αI + Φ_L)⁻¹ Y (P, D_out).
+    ValueError for a problem with spatial kernels (`refuse_spatial`)."""
+    refuse_spatial(prob)
     return Phi_last @ torch.linalg.solve(prob.alpha * prob.eye + Phi_last, prob.Y)
 
 
@@ -510,6 +524,7 @@ def compare_bases(
     an Anderson solve stops at a different point of its convergence and would put its own error
     (about 1e-10 at linear_tol 1e-10) into a distance that is round-off where the kernels
     agree."""
+    refuse_spatial(prob)
     n_sweeps, solver_error = 0, 0.0
     picard = replace(settings, accel="none")
 

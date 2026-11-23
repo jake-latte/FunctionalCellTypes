@@ -131,6 +131,19 @@ def task_dims(cfg: DataConfig) -> tuple[int, int]:
     return spec.input_dim(cfg), spec.output_dim(cfg)
 
 
+def check_dataset_sizes(cfg: Config, dataset: Dataset) -> int:
+    """D_out of `dataset`; ValueError unless its P and D_out are those cfg.data describes (a
+    solve is cached under the config's hash, which describes the config's dataset only)."""
+    _, d_out = task_dims(cfg.data)
+    P, D = dataset.x.shape[0], dataset.y.shape[1]
+    if (P, D) != (cfg.data.P, d_out):
+        raise ValueError(
+            f"the dataset has P={P} points with D_out={D} outputs, but the config describes "
+            f"data.P={cfg.data.P} and D_out={d_out}: solve the config's own dataset"
+        )
+    return D
+
+
 def make_dataset(cfg: DataConfig, device: torch.device, dtype: torch.dtype) -> Dataset:
     """Generate the configured task (see `TASKS`); the output does not depend on the device."""
     return TASKS[cfg.task].generate(cfg, device, dtype)

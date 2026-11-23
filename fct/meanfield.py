@@ -51,7 +51,7 @@ import sys
 import time
 import warnings
 from collections.abc import Callable
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any, Literal, NamedTuple
 
@@ -70,13 +70,14 @@ from fct.cache import (
 )
 from fct.config import (
     MEANFIELD_ACTION_VERSION,
+    SPATIAL_MEANFIELD_VERSION,
     Config,
     MeanFieldConfig,
     SolverConfig,
     law_beta,
     resolve_dtype,
 )
-from fct.data import Dataset, task_dims
+from fct.data import Dataset, check_dataset_sizes, task_dims
 from fct.hmc import (
     SingleSiteHMC,
     kernel_alignment,
@@ -88,6 +89,7 @@ from fct.hmc import (
 )
 from fct.importance import ImportanceSampler
 from fct.model import MLP, EnsembleMLP, readout_gain
+from fct.spatial_meanfield import SpatialMeanfieldInputs, spatial_meanfield_inputs
 
 F64 = torch.float64
 CKPT_PREFIX, CKPT_WIDTH, FINAL_NAME = "ckpt_", 5, "final.pt"
@@ -160,7 +162,9 @@ OnOuter = Callable[[OuterSnapshot], Any]
 
 
 class SpatialPriorUnsupportedError(ValueError):
-    """The config sets `spatial`, which the solver (iid weight prior only) cannot honour."""
+    """The config sets `spatial` for a solve that is not the exact linear one: only that solve
+    has the spatial prior (`fct.spatial_meanfield`); the sampled solver knows the iid prior
+    alone."""
 
 
 class ReadoutUnsupportedError(ValueError):
@@ -440,12 +444,72 @@ def net_kernels(net: MLP, dataset: Dataset, cfg: Config) -> torch.Tensor:
     return Phi.to(F64)
 
 
+@dataclass(frozen=True)
+class SpatialRecord:
+    """What a spatial solve saves beside its plain kernels (final.pt's "spatial" entry):
+    - `C`, the K-weighted kernels C_l = (1/N)<phi^T K_l phi> (L, P, P), the order parameter the
+      iteration solves for. The history's residual, error estimate and learned part (with its
+      resolved flag) are measured on C, not on the plain Phi (`learned_part_of`);
+    - `hidden`, each hidden layer's spectrum (distinct eigenvalues and weights multiplicity / N),
+      and `output_eigvals`, the eigenvalues mu_o of K_out: the spectra the solve used;
+    - `eta`, the linear_eta the data solve converged from (the config's, or the first of its
+      halvings that converged, `_solve_spatial`), and `reference_eta`, the Y = 0 reference
+      solve's (None if it failed at every damping tried);
+    - `version`, the SPATIAL_MEANFIELD_VERSION it was solved under.
+    The per-mode second moments are not saved (`fct.linear_meanfield.spatial_solution` gives
+    them from a problem and a point)."""
+
+    C: torch.Tensor
+    hidden: tuple[lin.Spectrum, ...]
+    output_eigvals: torch.Tensor
+    eta: float
+    reference_eta: float | None
+    learned_part_of: str = "C"
+    version: int = SPATIAL_MEANFIELD_VERSION
+
+    def to_payload(self) -> dict:
+        """A dict of tensors, lists, numbers and strings, which `torch.load(weights_only=True)`
+        reads."""
+        return {
+            "C": self.C,
+            "hidden_values": [spec.values for spec in self.hidden],
+            "hidden_weights": [spec.weights for spec in self.hidden],
+            "output_eigvals": self.output_eigvals,
+            "eta": self.eta,
+            "reference_eta": self.reference_eta,
+            "learned_part_of": self.learned_part_of,
+            "version": self.version,
+        }
+
+    @classmethod
+    def from_payload(cls, saved: dict) -> "SpatialRecord":
+        hidden = tuple(
+            lin.Spectrum(values.to(F64), weights.to(F64))
+            for values, weights in zip(saved["hidden_values"], saved["hidden_weights"], strict=True)
+        )
+        return cls(
+            C=saved["C"].to(F64),
+            hidden=hidden,
+            output_eigvals=saved["output_eigvals"].to(F64),
+            eta=saved["eta"],
+            reference_eta=saved["reference_eta"],
+            learned_part_of=saved["learned_part_of"],
+            version=saved["version"],
+        )
+
+
 @dataclass
 class SolveResult:
+    """The solved kernels and tilts, the history and the samplers. With a spatial prior `Phi` is
+    the plain kernel (1/N)<phi^T phi>, comparable with the net's (`net_kernels`), `Phi_hat` the
+    tilt conjugate to the K-weighted C, and `spatial` holds C, the spectra and the damping used
+    (`SpatialRecord`); without one, Phi is that kernel and C = Phi, and `spatial` is None."""
+
     Phi: torch.Tensor  # (L, P, P)
     Phi_hat: torch.Tensor  # (L, P, P)
     history: History  # HISTORY_KEYS -> one entry per outer step
     samplers: list[Sampler]  # live samplers at the end of the run, for inspection
+    spatial: SpatialRecord | None = None
 
 
 # ----------------------------------------------------------------------------- problem constants
@@ -468,6 +532,8 @@ class _Problem:
     sample_dtype: torch.dtype
     readout_gain: float  # c_r of the network's output; alpha and lp above already carry it
     gamma: float  # D_out / N, the weight of the readout determinant term (γ/2) ln det(αI + Φ_L)
+    # The spatial kernels (exact linear solve only); with them Phi0 is X K_in Xᵀ / D_in
+    spatial: lin.SpatialKernels | None = None
 
     @property
     def P(self) -> int:
@@ -494,7 +560,10 @@ def _make_problem(
     readout_gain: float = 1.0,
     *,
     gamma: float,
+    spatial: SpatialMeanfieldInputs | None = None,
 ) -> _Problem:
+    """The problem's constants. With `spatial` (the exact linear solve of a spatial prior) Phi0
+    is its input kernel and its kernels are the problem's, on X's device."""
     if X.ndim != 2 or Y.ndim != 2 or X.shape[0] != Y.shape[0]:
         raise ValueError(f"X (P, D_in) and Y (P, D_out) must share P; got {X.shape}, {Y.shape}")
     if L < 1:
@@ -511,7 +580,7 @@ def _make_problem(
         phi=phi,
         g=g,
         cfg=cfg,
-        Phi0=X @ X.T / D_in,
+        Phi0=X @ X.T / D_in if spatial is None else spatial.Phi0.to(X.device, F64),
         eye=torch.eye(P, device=X.device, dtype=F64),
         alpha=k["alpha"],
         prior_scale=k["prior_scale"],
@@ -520,7 +589,20 @@ def _make_problem(
         sample_dtype=resolve_dtype(cfg.solver.sample_dtype),
         readout_gain=float(readout_gain),
         gamma=_checked_gamma(gamma),
+        spatial=None if spatial is None else _kernels_on(spatial.kernels, X.device),
     )
+
+
+def _kernels_on(kernels: lin.SpatialKernels, device: torch.device) -> lin.SpatialKernels:
+    """`kernels` on `device` (float64): the spectra are built on the CPU, the solve runs where X
+    is, and `LinearProblem` refuses kernels on another device."""
+
+    def on(t: torch.Tensor) -> torch.Tensor:
+        return t.to(device, F64)
+
+    hidden = tuple(lin.Spectrum(on(spec.values), on(spec.weights)) for spec in kernels.hidden)
+    output = lin.OutputKernel(on(kernels.output.eigvals), on(kernels.output.eigvecs))
+    return lin.SpatialKernels(hidden, output)
 
 
 def _effective_constants(
@@ -1769,6 +1851,7 @@ def solve(
     allow_unhealthy: bool = False,
     *,
     gamma: float,
+    spatial: SpatialMeanfieldInputs | None = None,
 ) -> SolveResult:
     """Solve the saddle point of S(Φ, Φ̂) for a linear network, exactly.
 
@@ -1817,24 +1900,50 @@ def solve(
     so it need not cover the inputs, the readout or gamma at all (`run_meanfield` passes
     `meanfield_hash`, which covers the config, but not the dataset's values; it checks the
     dataset's sizes against the config).
+
+    `spatial` (keyword, `fct.spatial_meanfield.spatial_meanfield_inputs` of the config on these
+    points) solves the network of a spatial weight prior: Phi0 is its input kernel X K_in Xᵀ/D_in
+    and the hidden spectra and the output kernel enter the action (`fct.linear_meanfield`). The
+    result's Phi is then the plain kernel (1/N)<φᵀφ>, comparable with the net's, Phi_hat the tilt
+    conjugate to the K-weighted C, and `result.spatial` holds C, the spectra and the dampings
+    used (`SpatialRecord`, saved in final.pt). Its damping backs off: a failure is retried at
+    linear_eta halved, down to linear_eta / 16 (`_solve_spatial`). StaleCacheError for a final.pt
+    solved with spatial kernels when `spatial` is None, or the other way round.
     """
     require_exact_linear(phi, cfg)
     _check_single_net(net)
     if checkpoint_dir is not None and not config_hash:
         raise ValueError("checkpoint_dir needs a non-empty config_hash to guard against reuse")
-    prob = _make_problem(X, Y, L, lambda_w, lambda_r, phi, g, cfg, readout_gain, gamma=gamma)
+    prob = _make_problem(
+        X, Y, L, lambda_w, lambda_r, phi, g, cfg, readout_gain, gamma=gamma, spatial=spatial
+    )
     final = None if checkpoint_dir is None else Path(checkpoint_dir) / FINAL_NAME
     if final is not None and final.exists():
         payload = load_artefact(final, config_hash, prob.dev)
         _check_provenance(payload, prob, final)
+        _check_spatial_matches(payload, spatial is not None, final)
         history = _payload_history(payload, final)
         check_cache_health(history, cfg.solver, final, allow_unhealthy, log)
         log(f"loaded finished solve from {final} ({len(history['outer_step'])} sweeps)")
-        return SolveResult(payload["Phi"].to(F64), payload["Phi_hat"].to(F64), history, [])
+        saved = payload.get("spatial")
+        record = None if saved is None else SpatialRecord.from_payload(saved)
+        Phi, Phi_hat = payload["Phi"].to(F64), payload["Phi_hat"].to(F64)
+        return SolveResult(Phi, Phi_hat, history, [], spatial=record)
     result, net_Phi = _solve_exact(prob, net, log, on_outer)
     if final is not None:
         save_artefact(final, _exact_payload(result, net_Phi, prob), config_hash)
     return result
+
+
+def _check_spatial_matches(payload: dict, spatial: bool, path: Path) -> None:
+    """StaleCacheError unless the saved solve at `path` was solved with spatial kernels exactly
+    when this call has them: its Phi would otherwise be read as the other kind of kernel."""
+    if ("spatial" in payload) != spatial:
+        solved = "with" if "spatial" in payload else "without"
+        raise StaleCacheError(
+            f"{path} was solved {solved} spatial kernels, but this call "
+            f"{'has' if spatial else 'has none'}; use a fresh cache directory or delete this file."
+        )
 
 
 def _check_single_net(net: MLP | None) -> None:
@@ -1867,6 +1976,7 @@ def _linear_problem(prob: _Problem) -> lin.LinearProblem:
         rate_tilt=prob.rate_tilt,
         learning_prefactor=prob.lp,
         gamma=prob.gamma,
+        spatial=prob.spatial,
     )
 
 
@@ -1881,16 +1991,36 @@ def _iteration_settings(c: SolverConfig) -> lin.IterationSettings:
     )
 
 
+def _theory_mse(prob: _Problem, problem: lin.LinearProblem, C_last: torch.Tensor) -> float:
+    """The train MSE of the theory's predictor at the last layer's order parameter: the kernel
+    predictor Φ_L A Y (`_learning_pieces`), or with spatial kernels the readout of covariance
+    K_out ⊗ C_L (`fct.linear_meanfield.readout_predictor`)."""
+    if problem.spatial is None:
+        return _learning_pieces(prob, C_last)[3]
+    return ((prob.Y - lin.readout_predictor(problem, C_last)) ** 2).mean().item()
+
+
+def _plain_kernels(problem: lin.LinearProblem, point: lin.Point) -> torch.Tensor:
+    """The plain kernels (1/N)<φᵀφ> at `point`, the ones the net's kernels estimate: point.Phi
+    itself without spatial kernels (C = Φ), else `spatial_solution`'s Phi."""
+    if problem.spatial is None:
+        return point.Phi
+    return lin.spatial_solution(problem, point).Phi
+
+
 def _exact_record(
     prob: _Problem,
+    problem: lin.LinearProblem,
     k: int,
     elapsed: float,
     sweep: lin.Sweep,
     net_Phi: torch.Tensor | None,
     mse_net: float | None,
+    plain: torch.Tensor | None,
 ) -> dict:
-    """The history entry of sweep k (per-layer quantities as numpy arrays)."""
-    Phi = sweep.point.Phi
+    """The history entry of sweep k (per-layer quantities as numpy arrays). The residual, step,
+    error estimate and learned part are those of the iterated order parameter (C with spatial
+    kernels); the comparison with the net is of the plain kernels `plain` (given with a net)."""
     rec = {
         "outer_step": k,
         "time": elapsed,
@@ -1904,30 +2034,35 @@ def _exact_record(
         "exact_n_halved": sweep.n_halved,
         "exact_accel": sweep.accelerated,
         "s_det": sweep.s_det,
-        "train_mse_theory": _learning_pieces(prob, Phi[-1])[3],
+        "train_mse_theory": _theory_mse(prob, problem, sweep.point.Phi[-1]),
         "train_mse_net": mse_net,
     }
     if net_Phi is not None:
-        rec["align_net"] = np.array([kernel_alignment(Phi[l], net_Phi[l]) for l in range(prob.L)])
-        rec["dist_net"] = np.array([relative_fro(Phi[l], net_Phi[l]) for l in range(prob.L)])
+        rec["align_net"] = np.array([kernel_alignment(plain[l], net_Phi[l]) for l in range(prob.L)])
+        rec["dist_net"] = np.array([relative_fro(plain[l], net_Phi[l]) for l in range(prob.L)])
     return rec
 
 
-def _solve_exact(
-    prob: _Problem, net: MLP | None, log: Log, on_outer: OnOuter | None
-) -> tuple[SolveResult, torch.Tensor | None]:
-    """Run the exact linear iteration, recording the history; also returns the net's kernels
-    (None without a net) for the payload. The Y = 0 reference solve runs first and is logged;
-    history["time"] counts from its end, so it times the data solve alone."""
-    net_Phi, mse_net = _net_reference(prob, net)
-    keys = [k for k in EXACT_HISTORY_KEYS if net is not None or k not in NET_KEYS]
+def _recorder(
+    prob: _Problem,
+    problem: lin.LinearProblem,
+    net_Phi: torch.Tensor | None,
+    mse_net: float | None,
+    log: Log,
+    on_outer: OnOuter | None,
+) -> tuple[History, Callable[[int, lin.Sweep], None]]:
+    """An empty history and the `on_sweep` callback of one solve that fills it, logs and calls
+    `on_outer` (whose snapshot holds the plain kernels and the tilts G(Φ)); history["time"]
+    counts from this call."""
+    keys = [k for k in EXACT_HISTORY_KEYS if net_Phi is not None or k not in NET_KEYS]
     history: History = {k: [] for k in keys}
-    problem, settings = _linear_problem(prob), _iteration_settings(prob.solver)
-    reference = lin.reference_saddle(problem, settings, log)
     t_start = time.time()
+    # With spatial kernels the plain kernels cost a pass over the modes: formed only when used
+    needs_plain = net_Phi is not None or on_outer is not None
 
     def on_sweep(k: int, sweep: lin.Sweep) -> None:
-        rec = _exact_record(prob, k, time.time() - t_start, sweep, net_Phi, mse_net)
+        plain = _plain_kernels(problem, sweep.point) if needs_plain else None
+        rec = _exact_record(prob, problem, k, time.time() - t_start, sweep, net_Phi, mse_net, plain)
         for key in keys:
             history[key].append(rec[key])
         if k % prob.solver.log_int == 0:
@@ -1937,16 +2072,108 @@ def _solve_exact(
                 + (" (Anderson)" if sweep.accelerated else "")
             )
         if on_outer is not None:
-            p = sweep.point
             snapshot = {key: list(v) for key, v in history.items()}
-            on_outer(OuterSnapshot(k, snapshot, p.Phi.clone(), p.Phi_hat_new.clone()))
+            on_outer(OuterSnapshot(k, snapshot, plain.clone(), sweep.point.Phi_hat_new.clone()))
 
+    return history, on_sweep
+
+
+def _solve_exact(
+    prob: _Problem, net: MLP | None, log: Log, on_outer: OnOuter | None
+) -> tuple[SolveResult, torch.Tensor | None]:
+    """Run the exact linear iteration, recording the history; also returns the net's kernels
+    (None without a net) for the payload. The Y = 0 reference solve runs first and is logged;
+    history["time"] counts from its end, so it times the data solve alone. With spatial kernels
+    the solve backs off its damping (`_solve_spatial`)."""
+    net_Phi, mse_net = _net_reference(prob, net)
+    problem, settings = _linear_problem(prob), _iteration_settings(prob.solver)
+    if problem.spatial is not None:
+        return _solve_spatial(prob, problem, settings, net_Phi, mse_net, log, on_outer), net_Phi
+    reference = lin.reference_saddle(problem, settings, log)
+    history, on_sweep = _recorder(prob, problem, net_Phi, mse_net, log, on_outer)
     try:
         last = lin.solve_linear(problem, settings, on_sweep, reference)
     except lin.LinearIterationError as err:
         raise UnconvergedSolveError(str(err)) from err
     log(f"exact linear solve converged in {len(history['outer_step'])} sweeps")
     return SolveResult(last.Phi, last.Phi_hat_new, history, []), net_Phi
+
+
+# A spatial solve that fails (LinearIterationError) is retried with linear_eta halved, at most
+# this many times (down to eta / 16): a spectrum spanning many decades, as a penalty-floored prior
+# has, can defeat the damping the config starts from although a normalisable saddle point exists
+# (tests/test_linear_spatial.py pins one at L = 1 that eta = 1 fails and a smaller eta solves).
+SPATIAL_ETA_HALVINGS = 4
+
+
+def spatial_dampings(settings: lin.IterationSettings) -> list[float]:
+    """The dampings a spatial solve tries, in order: linear_eta and its halvings down to
+    linear_eta / 2**SPATIAL_ETA_HALVINGS, leaving out those below linear_eta_min (linear_eta
+    itself is always tried)."""
+    etas = [settings.eta / 2**k for k in range(SPATIAL_ETA_HALVINGS + 1)]
+    return [etas[0]] + [eta for eta in etas[1:] if eta >= settings.eta_min]
+
+
+def _spatial_reference(
+    problem: lin.LinearProblem, settings: lin.IterationSettings, log: Log
+) -> tuple[lin.Reference, float | None]:
+    """The Y = 0 reference solve at the first damping of `spatial_dampings` that converges, and
+    that damping; if none does, the last failure (ReferenceSolveFailedWarning, the learned part
+    undefined) and None. The failures before the last are logged, not warned about."""
+    etas = spatial_dampings(settings)
+    for i, eta in enumerate(etas):
+        last_try = i == len(etas) - 1
+        with warnings.catch_warnings():
+            if not last_try:
+                warnings.simplefilter("ignore", lin.ReferenceSolveFailedWarning)
+            reference = lin.reference_saddle(problem, replace(settings, eta=eta), log)
+        if reference.Phi is not None:
+            return reference, eta
+        if not last_try:
+            log(f"Y = 0 reference solve failed at linear_eta={eta:g}; retrying at {etas[i + 1]:g}")
+    return reference, None
+
+
+def _solve_spatial(
+    prob: _Problem,
+    problem: lin.LinearProblem,
+    settings: lin.IterationSettings,
+    net_Phi: torch.Tensor | None,
+    mse_net: float | None,
+    log: Log,
+    on_outer: OnOuter | None,
+) -> SolveResult:
+    """The exact solve with spatial kernels, its damping backed off: the data solve is tried at
+    each of `spatial_dampings` in turn until one converges, every failure logged (the history
+    is that of the converged attempt); UnconvergedSolveError from the last failure if none
+    does. The Y = 0 reference backs off on its own (`_spatial_reference`). The result's Phi is
+    the plain kernel; its `spatial` record holds C, the spectra and the dampings used."""
+    reference, reference_eta = _spatial_reference(problem, settings, log)
+    etas = spatial_dampings(settings)
+    for i, eta in enumerate(etas):
+        history, on_sweep = _recorder(prob, problem, net_Phi, mse_net, log, on_outer)
+        try:
+            last = lin.solve_linear(problem, replace(settings, eta=eta), on_sweep, reference)
+            break
+        except lin.LinearIterationError as err:
+            if i == len(etas) - 1:
+                tried = ", ".join(f"{e:g}" for e in etas)
+                raise UnconvergedSolveError(f"{err} (tried linear_eta {tried})") from err
+            log(
+                f"exact linear solve failed at linear_eta={eta:g} ({err}); halving linear_eta "
+                f"to {etas[i + 1]:g}"
+            )
+    n_sweeps = len(history["outer_step"])
+    log(f"exact linear solve converged in {n_sweeps} sweeps at linear_eta={eta:g}")
+    solution = lin.spatial_solution(problem, last)
+    record = SpatialRecord(
+        C=solution.C,
+        hidden=problem.spatial.hidden,
+        output_eigvals=problem.spatial.output.eigvals,
+        eta=eta,
+        reference_eta=reference_eta,
+    )
+    return SolveResult(solution.Phi, last.Phi_hat_new, history, [], spatial=record)
 
 
 def _solve_record(
@@ -2060,8 +2287,9 @@ def _exact_payload(result: SolveResult, net_Phi: torch.Tensor | None, prob: _Pro
     """final.pt of an exact solve. `net_Phi` is what `fct.exp` reads to tell a solve made
     without the net; `meanfield_config` records the full section for provenance and
     `_provenance` the record (action version, points, gamma, constants), which `solve` and
-    `load_meanfield` check on loading."""
-    return {
+    `load_meanfield` check on loading. A spatial solve adds "spatial" (`SpatialRecord`, read by
+    `load_spatial_meanfield`); its "Phi" is the plain kernel."""
+    payload = {
         "single_site": "exact",
         "meanfield_config": prob.cfg.model_dump(),
         **_provenance(prob),
@@ -2070,6 +2298,9 @@ def _exact_payload(result: SolveResult, net_Phi: torch.Tensor | None, prob: _Pro
         "history": _history_to_lists(result.history),
         "net_Phi": net_Phi,
     }
+    if result.spatial is not None:
+        payload["spatial"] = result.spatial.to_payload()
+    return payload
 
 
 def _solve_sampled(
@@ -2242,13 +2473,16 @@ def run_meanfield(
     logs the findings instead).
     The constants of the action follow the network (`network_constants`, beta from
     `resolve_beta`) unless `meanfield` sets them; the readout determinant term has
-    gamma = D_out / net.N. `on_outer` is passed to `solve`.
+    gamma = D_out / net.N. `on_outer` is passed to `solve`. A config with a spatial prior is
+    solved with its spatial kernels (`spatial_meanfield_inputs` on the points solved), so the
+    result's Phi is the plain kernel and `result.spatial` holds C and the spectra (`solve`).
     Raises, before any file access: NonlinearMeanFieldDeferred unless cfg.net.phi is "id",
     SampledLinearSingleSiteDisabled for a linear one solved "sampled"
-    (`require_exact_linear`), ReadoutUnsupportedError if cfg.net.readout is neither "N" nor
-    "sqrt_D_over_N" (the gain enters the constants, `network_constants`),
-    SpatialPriorUnsupportedError if cfg.spatial is set, and ValueError if the dataset's P or
-    D_out is not the config's (the cache hash describes the config) or n_points exceeds P."""
+    (`require_exact_linear`), ValueError if the dataset's P or D_out is not the config's (the
+    cache hash describes the config), ReadoutUnsupportedError if cfg.net.readout is neither "N"
+    nor "sqrt_D_over_N" (the gain enters the constants, `network_constants`), ValueError if
+    n_points exceeds P, and SpatialPriorUnsupportedError for a spatial prior on a solve that is
+    not the exact linear one (`_run_settings`)."""
     settings = _run_settings(cfg, dataset)
     P, n = dataset.x.shape[0], settings.n_points
     if n < P:
@@ -2273,6 +2507,7 @@ def run_meanfield(
         readout_gain=settings.readout_gain,
         allow_unhealthy=allow_unhealthy,
         gamma=settings.gamma,
+        spatial=_spatial_inputs(cfg, dataset, n),
     )
 
 
@@ -2280,15 +2515,29 @@ def _run_settings(cfg: Config, dataset: Dataset) -> SolveSettings:
     """`solve_settings` of cfg for its own dataset, after the refusals `run_meanfield` makes
     before any file access, in its order: a phi or single site that is not solved exactly
     (`require_exact_linear`), a dataset of other sizes than the config's, a readout the action
-    does not describe or n_points above P (`solve_settings`), and a spatial prior."""
+    does not describe or n_points above P (`solve_settings`), and a spatial prior on a solve
+    that is not the exact linear one. That last refusal is not reached while
+    `require_exact_linear` refuses every other solve; it keeps the sampled solver, which knows
+    only the iid prior, from a spatial config once nonlinear solves are enabled."""
     require_exact_linear(cfg.net.phi, cfg.meanfield)
-    D_out = _check_dataset_sizes(cfg, dataset)
+    D_out = check_dataset_sizes(cfg, dataset)
     settings = solve_settings(cfg, dataset.x.shape[0], D_out)
-    if cfg.spatial is not None:
+    if cfg.spatial is not None and not cfg.meanfield.is_exact_linear(cfg.net.phi):
         raise SpatialPriorUnsupportedError(
-            "the mean-field solver has no spatial prior; unset `spatial` in the config"
+            "the spatial prior is solved by the exact linear solve only (net.phi = 'id', "
+            "meanfield.linear_single_site = 'exact'); the sampled solver has the iid prior alone"
         )
     return settings
+
+
+def _spatial_inputs(cfg: Config, dataset: Dataset, n_points: int) -> SpatialMeanfieldInputs | None:
+    """`spatial_meanfield_inputs` of cfg on its first n_points points, None without a spatial
+    prior. Built on the CPU, where the populations' kernels are (`_make_problem` moves them to
+    the solve's device)."""
+    if cfg.spatial is None:
+        return None
+    on_cpu = replace(dataset, x=dataset.x.cpu(), y=dataset.y.cpu())
+    return spatial_meanfield_inputs(cfg, on_cpu, n_points)
 
 
 def linear_problem(
@@ -2302,6 +2551,7 @@ def linear_problem(
     readout_gain: float = 1.0,
     *,
     gamma: float,
+    spatial: SpatialMeanfieldInputs | None = None,
 ) -> lin.LinearProblem:
     """The `fct.linear_meanfield.LinearProblem` that `solve` iterates for these arguments (phi =
     id): the same constants, built by the same code, for solvers of the same action that are not
@@ -2309,8 +2559,11 @@ def linear_problem(
     a cfg that is not solved exactly (linear_single_site "sampled") first."""
     require_exact_linear(identity, cfg)
     return _linear_problem(
-        _make_problem(X, Y, L, lambda_w, lambda_r, identity, g, cfg, readout_gain, gamma=gamma)
-    )
+        _make_problem(
+            X, Y, L, lambda_w, lambda_r, identity, g, cfg, readout_gain, gamma=gamma,
+            spatial=spatial,
+        )
+    )  # fmt: skip
 
 
 def config_linear_problem(
@@ -2318,7 +2571,10 @@ def config_linear_problem(
 ) -> tuple[lin.LinearProblem, lin.IterationSettings]:
     """The problem `run_meanfield` solves for cfg and its dataset (on its first n_points
     points), with the iteration settings of cfg.meanfield.solver, after the same refusals
-    (`_run_settings`). No file access."""
+    (`_run_settings`). With a spatial prior it carries the spatial kernels and Phi0 is the
+    input kernel X K_in Xᵀ / D_in (`spatial_meanfield_inputs`); `solve_linear` of it gives the
+    K-weighted C as Point.Phi (`spatial_solution` gives the plain kernel), and it iterates at
+    linear_eta alone (the back-off is `run_meanfield`'s, `spatial_dampings`). No file access."""
     settings = _run_settings(cfg, dataset)
     n = settings.n_points
     problem = linear_problem(
@@ -2331,20 +2587,24 @@ def config_linear_problem(
         settings.meanfield,
         settings.readout_gain,
         gamma=settings.gamma,
+        spatial=_spatial_inputs(cfg, dataset, n),
     )
     return problem, _iteration_settings(settings.meanfield.solver)
 
 
-def _check_dataset_sizes(cfg: Config, dataset: Dataset) -> int:
-    """D_out of `dataset`; ValueError unless its P and D_out are those cfg.data describes."""
-    _, d_out = task_dims(cfg.data)
-    P, D = dataset.x.shape[0], dataset.y.shape[1]
-    if (P, D) != (cfg.data.P, d_out):
-        raise ValueError(
-            f"the dataset has P={P} points with D_out={D} outputs, but the config describes "
-            f"data.P={cfg.data.P} and D_out={d_out}: solve the config's own dataset"
-        )
-    return D
+def _checked_payload(
+    cache_dir: Path, cfg: Config, device: torch.device | str, allow_unhealthy: bool, log: Log
+) -> tuple[dict, History]:
+    """final.pt of cfg's solve and its history, after the checks of `load_meanfield`."""
+    path = cache_paths(cache_dir).meanfield / FINAL_NAME
+    if not path.exists():
+        raise FileNotFoundError(f"{path} does not exist; run `python -m fct solve` first")
+    payload = load_artefact(path, meanfield_hash(cfg), device)
+    _check_record(payload, _config_provenance(cfg), path)
+    _check_spatial_matches(payload, cfg.spatial is not None, path)
+    history = _payload_history(payload, path)
+    check_cache_health(history, cfg.meanfield.solver, path, allow_unhealthy, log)
+    return payload, history
 
 
 def load_meanfield(
@@ -2354,20 +2614,30 @@ def load_meanfield(
     allow_unhealthy: bool = False,
     log: Log = print,
 ) -> tuple[torch.Tensor, torch.Tensor, History]:
-    """(Φ, Φ̂, history) of a finished solve; history entries are numpy arrays again.
+    """(Φ, Φ̂, history) of a finished solve; history entries are numpy arrays again. With a
+    spatial prior Φ is the plain kernel (`solve`; C and the spectra: `load_spatial_meanfield`).
     Raises FileNotFoundError if there is no result, StaleCacheError if the config changed or the
     solve's record is not the one `run_meanfield` writes for cfg (`_config_provenance`),
     UnhealthyCacheError (a StaleCacheError) if `audit_history` finds the solve fails the
     current health checks; `allow_unhealthy` returns it anyway, logging the findings. A sampled
     history lacking columns gets NaN in them (`complete_history`). The checks run in that
     order: hash, record, audit, then the completion."""
-    path = cache_paths(cache_dir).meanfield / FINAL_NAME
-    if not path.exists():
-        raise FileNotFoundError(f"{path} does not exist; run `python -m fct solve` first")
-    payload = load_artefact(path, meanfield_hash(cfg), device)
-    _check_record(payload, _config_provenance(cfg), path)
-    history = _payload_history(payload, path)
-    check_cache_health(history, cfg.meanfield.solver, path, allow_unhealthy, log)
+    payload, history = _checked_payload(cache_dir, cfg, device, allow_unhealthy, log)
     if _is_sampled(history):  # the same columns as a restored checkpoint has
         history = complete_history(history, payload["Phi"].shape[0])
     return payload["Phi"], payload["Phi_hat"], history
+
+
+def load_spatial_meanfield(
+    cache_dir: Path,
+    cfg: Config,
+    device: torch.device | str,
+    allow_unhealthy: bool = False,
+    log: Log = print,
+) -> SpatialRecord:
+    """The `SpatialRecord` of a finished spatial solve (C, the spectra, the dampings used), after
+    the checks of `load_meanfield`. ValueError for a config without a spatial prior."""
+    if cfg.spatial is None:
+        raise ValueError("a solve without a spatial prior has no spatial record (cfg.spatial)")
+    payload, _ = _checked_payload(cache_dir, cfg, device, allow_unhealthy, log)
+    return SpatialRecord.from_payload(payload["spatial"])

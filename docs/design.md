@@ -359,6 +359,7 @@ class Dataset:      # defined in tasks.py, re-exported by data.py
 def fourier_embedding(y, D, period) -> tuple[Tensor, Tensor]      # verbatim from the notebook
 TASKS: dict[str, TaskSpec]     # the one registry: "position" (defined in data.py) plus tasks.TASK_SPECS
 def task_dims(cfg: DataConfig) -> tuple[int, int]                 # (TASKS[cfg.task].input_dim(cfg), .output_dim(cfg)); position: (cfg.D_in, cfg.d)
+def check_dataset_sizes(cfg: Config, dataset: Dataset) -> int        # D_out of dataset; ValueError unless its P and D_out are cfg.data's (the solves' guard)
 def make_dataset(cfg: DataConfig, device, dtype) -> Dataset       # TASKS[cfg.task].generate; position = notebook position_task, seeded by torch.Generator(cfg.seed)
 def embed(y_new: Tensor, dataset: Dataset, cfg: DataConfig) -> Tensor   # same embedding as the dataset (linear: y@Q.T; fourier: dataset.period); position task only (ValueError for other tasks)
 def grid_targets(half_width: float, n_grid: int, device, dtype) -> Tensor  # (n_grid**2, 2) meshgrid 'ij' flattened as in notebook cell 13
@@ -918,7 +919,8 @@ EXACT_HISTORY_KEYS = ("outer_step", "time", "exact_resid", "exact_step", "exact_
 def solve(X, Y, L, lambda_w, lambda_r, phi, g, cfg: MeanFieldConfig, net=None, log=print,
           checkpoint_dir: Path | None = None, config_hash: str = "",
           on_outer: Callable[[OuterSnapshot], Any] | None = None,
-          readout_gain: float = 1.0, allow_unhealthy: bool = False, *, gamma: float) -> SolveResult
+          readout_gain: float = 1.0, allow_unhealthy: bool = False, *, gamma: float,
+          spatial: SpatialMeanfieldInputs | None = None) -> SolveResult   # spatial: see "The spatial solve from a config"
     # The action (per N): S = -1/2 sum_l Tr Phi_l Phi_hat_l + c Tr[Y^T (alpha I + Phi_L)^-1 Y]
     #   + (gamma / 2) log det(alpha I + Phi_L) - sum_l log Z_l. The determinant term is what integrating out the
     # D_out readout columns leaves besides the data term (latex/notes/large_data_saddle_point.tex eq. 4.2), with
@@ -1002,8 +1004,11 @@ def _solve_sampled(...same signature...) -> SolveResult
 def run_meanfield(cfg: Config, dataset: Dataset, net: MLP, cache_dir: Path, log=print, on_outer=None, allow_unhealthy=False) -> SolveResult
     # raises require_exact_linear's errors first (net.phi, linear_single_site), then ValueError when the dataset's P or
     # D_out is not the config's (data.P, fct.data.task_dims), then ReadoutUnsupportedError
-    # (net.readout not in {"N", "sqrt_D_over_N"}), then SpatialPriorUnsupportedError (a ValueError) when cfg.spatial is set, before touching the cache: the solver knows only the iid prior;
-    # `python -m fct solve` and `python -m fct exp run` (with or without --index) report it as a one-line error
+    # (net.readout not in {"N", "sqrt_D_over_N"}), then SpatialPriorUnsupportedError (a ValueError) when cfg.spatial is set for a solve
+    # that is not the exact linear one, before touching the cache (unreachable while require_exact_linear refuses every other solve;
+    # it keeps the sampled solver, which knows only the iid prior, from spatial configs once nonlinear solves are enabled);
+    # `python -m fct solve` and `python -m fct exp run` (with or without --index) report each as a one-line error.
+    # A spatial config of a linear net is solved with its spatial kernels (see "The spatial solve from a config" below)
     # constants of the action: prior_scale, alpha, rate_tilt (= rate_lambda) and learning_prefactor follow the network
     # (`network_constants`, beta = meanfield.beta or train.beta for SGLD / 1 for Adam); an explicit meanfield field overrides it.
     # X, Y = every training point by default for the exact linear solve (meanfield.n_points None; a sampled solve
@@ -1013,12 +1018,12 @@ def run_meanfield(cfg: Config, dataset: Dataset, net: MLP, cache_dir: Path, log=
     # solve_settings(cfg, P, D_out), which _config_provenance uses too. lambda_w/lambda_r from cfg.train; phi/g/L from cfg.net
     # hash = section_hash("data","net","train","meanfield") (meanfield as hash_payload); returns final.pt if present, after
     # solve's hash, record and health audit (UnhealthyCacheError unless allow_unhealthy=True logs the findings)
-def linear_problem(X, Y, L, lambda_w, lambda_r, g, cfg: MeanFieldConfig, readout_gain=1.0, *, gamma) -> linear_meanfield.LinearProblem
+def linear_problem(X, Y, L, lambda_w, lambda_r, g, cfg: MeanFieldConfig, readout_gain=1.0, *, gamma, spatial=None) -> linear_meanfield.LinearProblem
     # require_exact_linear(identity, cfg) first; the problem solve iterates for these arguments (phi = id), built by the same code (_make_problem): for other
     # solvers of the same action (ansatz_meanfield), whose constants must be the exact solve's
 def config_linear_problem(cfg: Config, dataset: Dataset) -> tuple[LinearProblem, IterationSettings]
     # the problem run_meanfield solves for cfg and its dataset (first n_points points) and cfg.meanfield.solver's
-    # iteration settings, after run_meanfield's refusals in its order (_run_settings, shared with it); no file access
+    # iteration settings, after run_meanfield's refusals in its order (_run_settings, shared with it); no file access; with a spatial section the spectral problem (Phi0 = X K_in X^T / D_in, the spatial kernels)
 def net_kernels(net: MLP, dataset: Dataset, cfg: Config) -> Tensor   # (L, P, P) float64
     # the trained net's empirical_kernels on exactly the solver's inputs (same slicing code as run_meanfield)
     # the net evaluated in its own dtype; for the theory-vs-net kernels figure
@@ -1165,7 +1170,8 @@ lists of `None`). Both samplers fill every key: under importance sampling `hmc_e
 
 The exact linear solve for a spatially embedded network: hidden layer l's weights have the prior K_l (x) K_{l-1}, the
 input layer K_1 (x) K_in, the readout K_out (x) K_L, with any symmetric PSD K_l (N x N), K_in and K_out. Pure
-computation; not yet wired into `meanfield` / `exp` (docs/issues/spatial-linear-meanfield-program.md, W3-W4). The
+computation; `fct.spatial_meanfield` builds its inputs from a config and `fct.meanfield` solves them (see "The spatial
+solve from a config" below; docs/issues/spatial-linear-meanfield-program.md). The
 equations (a_K), (b_K), (c_K) are in the module docstring and latex/notes/linear_meanfield_iteration.tex.
 
 ```python
@@ -1193,7 +1199,50 @@ kernels C = Phi.
 Cost per sweep and layer: one eigh of Sigma_l, a Cholesky and its inverse batched over the k distinct eigenvalues on
 r x r blocks (memory and time linear in k), one batched solve for (b_K), one eigh of C_L for (c_K). A spectrum spanning
 many decades can defeat the default damping (eta = 1): the iteration raises LinearIterationError although a
-normalisable saddle point exists, and a smaller linear_eta converges (pinned in tests/test_linear_spatial.py).
+normalisable saddle point exists, and a smaller linear_eta converges (pinned in tests/test_linear_spatial.py; the
+solve from a config backs off, below).
+
+def readout_predictor(prob, C_last) -> Tensor   # (P, D_out) the posterior mean of a readout of covariance K_out (x) C_L,
+    # ridge alpha: output o of Y U_out is mu_o C_L A_o y_o, rotated back; without spatial kernels Phi_L (alpha I + Phi_L)^-1 Y
+
+### The spatial solve from a config
+
+`run_meanfield`, `config_linear_problem` and the exp solve stage solve a config with a `spatial` section when the net
+is linear (net.phi = "id", linear_single_site "exact"; B = 1 in exp, whose ensemble gate is unchanged). The inputs are
+`spatial_meanfield.spatial_meanfield_inputs(cfg, dataset, n_points)` on the points solved (built on the CPU, moved to
+the solve's device): Phi0 = X K_in X^T / D_in, the hidden spectra and the output kernel, all of the kernels the run
+samples. `solve(..., spatial=inputs)` and `linear_problem(..., spatial=inputs)` take them as a keyword; the constants
+are the isotropic ones (`network_constants`). `config_linear_problem` returns the spectral `LinearProblem` and the
+config's iteration settings (no back-off: `solve_linear` of it gives C as Point.Phi).
+
+```python
+SolveResult(Phi, Phi_hat, history, samplers, spatial: SpatialRecord | None = None)
+    # spatial solve: Phi is the PLAIN kernel (1/N)<phi^T phi> (what `net_kernels` estimates), Phi_hat the tilt conjugate to C
+@dataclass(frozen=True)
+class SpatialRecord: C (L, P, P); hidden: tuple[Spectrum, ...]; output_eigvals (D_out,); eta: float;
+    reference_eta: float | None; learned_part_of = "C"; version = SPATIAL_MEANFIELD_VERSION
+    # final.pt's "spatial" entry (to_payload / from_payload); per-mode blocks are not saved
+def load_spatial_meanfield(cache_dir, cfg, device, allow_unhealthy=False, log=print) -> SpatialRecord   # load_meanfield's checks
+def spatial_dampings(settings) -> list[float]   # linear_eta, linear_eta / 2, ..., / 2**SPATIAL_ETA_HALVINGS (4), none below eta_min
+```
+
+- What is saved: final.pt's "Phi" is the plain kernel, where an isotropic solve saves its Phi, so every reader that
+  compares with the net (`load_meanfield`, the CLI's kernels figure, the history's align_net / dist_net) gets the
+  quantity the net measures; "spatial" holds C, the spectra, mu and the dampings. C = Phi without spatial kernels.
+- Readers: the history's exact_resid, exact_step, exact_error_estimate, exact_learned and exact_learned_resolved are
+  of C (the iterated order parameter; the learned-part flag stays on C, `SpatialRecord.learned_part_of`); s_det is
+  (gamma / 2 D_out) sum_o ln det(I + mu_o C_L / alpha) (`readout_determinant`, of C); train_mse_theory is that of
+  `readout_predictor` at C_L (the readout sees K_out (x) C_L); align_net / dist_net compare the plain Phi with the
+  net's kernels; the on_outer snapshot carries the plain Phi and G(Phi). `fct.ansatz_meanfield` (isotropic) refuses a
+  spatial problem (`refuse_spatial`), and so does `linear_variants_view.solve_meanfield` through it.
+- Damping back-off (`_solve_spatial`): a data solve that raises LinearIterationError is retried at each of
+  `spatial_dampings` in turn; each failure is logged ("halving linear_eta"), the history is the converged attempt's
+  (its exact_eta shows the damping), and UnconvergedSolveError carries the last failure and the dampings tried. The
+  Y = 0 reference backs off on its own; its failures before the last are logged, the last warned about. Deterministic,
+  so the dampings used are recorded but not hashed. The isotropic solve does not back off (bit-for-bit unchanged).
+- Hash: `fct.config.SPATIAL_MEANFIELD_VERSION` (1) enters the meanfield hash only when `spatial` is set, so a fix to the
+  spatial solve can invalidate spatial solves alone; no hash of a config without a spatial section moved. final.pt of
+  a spatial solve read without spatial kernels (or the reverse) is a StaleCacheError (`_check_spatial_matches`).
 
 ## ansatz_meanfield.py (the ansatz-restricted linear saddle point)
 
@@ -1441,7 +1490,7 @@ class ExpConfig(StrictModel)   # description: str | None = None (what the experi
     # (written to Config.spatial; training hashes change with it, exp_hash does not). A `spatial.<path>` axis varies a field of the section and
     # is rejected at load ("set the experiment's spatial section first") when the experiment has none; `spatial` itself is a valid axis only while the
     # section is None (its values are whole dumps, or None). A dict- or list-valued axis value (or one whose text exceeds MAX_LABEL_VALUE = 24 characters) is labelled in directory names as `<axis>-<6 hex of the
-    # sha256 of its sorted JSON>`, so names stay short; the solve stage raises SpatialPriorUnsupportedError per spatial setting
+    # sha256 of its sorted JSON>`, so names stay short; the solve stage solves a spatial setting of a linear net with its spatial kernels
     # meanfield: the problem fields plus the `solver` group, library defaults (constants None: follow the network). It reaches every setting's
     # Config.meanfield but never enters a training hash or a directory name, so an exp.json without it (legacy) loads with the defaults and keeps both;
     # its n_points must not exceed P, checked when a setting is solved (ExpError), not at load, so a train-only experiment with a small P still loads;
