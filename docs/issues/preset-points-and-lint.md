@@ -130,16 +130,28 @@ the final commit and had not finished when this was written (about 1% per 7 minu
 its log is tmp/full2.log in the worktree, and the reviewer should read its last line. The hash-pin
 tests (tests/test_exp_hashes.py, tests/test_phase_transition_preset.py) are part of that run.
 
-Left undone (session ended): the full suite at 464077e had 7 failures, all pinned hashes of
-unset-n_points sampled configs that moved by this rule (intended): test_meanfield_pins
-`test_default_meanfield_hashes_are_unchanged` (tests/fixtures/meanfield_hashes.json "default"),
-test_prior_convention (the RESULT pins of RATE_FREE_PINS and WITH_RATE_VERSION_4, 4 cases),
-test_readout `test_existing_digests_are_unchanged_and_the_new_readout_has_its_own` (KNOWN, meanfield
-section) and test_sgld `test_default_optimiser_is_adam_and_hashes_are_unchanged`
-(DEFAULT_TRAIN_MEANFIELD_HASH). None of these pins is updated yet. Added so far: the fixture
-`unset_points_hashed_as_none` in tests/conftest.py, which reproduces the old pins and so can guard
-"only n_points moved". To finish: compute the new values (tmp/new.py sketches it), update the pins
-with a comment that unset n_points now hashes as SAMPLED_DEFAULT_POINTS, assert the old pins under
-the fixture, grep tests and docs for other pins of unset-n_points sampled configs, then rerun those
-7 tests, tests/test_exp_hashes.py, tests/test_phase_transition_preset.py and ruff. The targeted tests
-have not been rerun.
+Pins of unset-n_points sampled configs: the full suite at 464077e had 7 failures, all pinned
+hashes of configs whose unset `meanfield.n_points` now hashes as `SAMPLED_DEFAULT_POINTS` (intended;
+the train hashes did not move). Each is re-pinned with a comment saying so:
+
+| pin | old | new |
+|---|---|---|
+| tests/fixtures/meanfield_hashes.json "default" meanfield | dabdc87d34c8 | 2e089106aff7 |
+| same, "default" result | a53b8eae5d01 | 2acf66908e37 |
+| test_prior_convention RATE_FREE_PINS adam RESULT | e73a1ecc33fd | 87746f265e42 |
+| RATE_FREE_PINS sgld RESULT | 4cd9e0f595a6 | 7f35407b5ebd |
+| WITH_RATE_VERSION_4 adam RESULT | 213a1133b73c | 0fa284226af1 |
+| WITH_RATE_VERSION_4 sgld RESULT | 323bab448353 | af6e2a92d6d4 |
+| test_readout KNOWN, meanfield section | a53b8eae5d01 | 2acf66908e37 |
+| test_sgld DEFAULT_TRAIN_MEANFIELD_HASH | a53b8eae5d01 | 2acf66908e37 |
+
+The old values stay asserted in new tests that use the `unset_points_hashed_as_none` fixture
+(tests/conftest.py), so they show that only `n_points` moved them. A grep of tests and docs found no
+other pin of such a config (the remaining mentions of the old values are history in
+docs/issues/meanfield-readout-determinant.md). No preset hash moved.
+
+Rerun after the re-pin, one pytest at a time: the four pin files, `-k` over their hash, digest,
+pin, rate and unset_points tests: 30 passed; tests/test_exp_hashes.py: 64 passed;
+tests/test_phase_transition_preset.py: 25 passed; `ruff check .` clean; `ruff format --check .`
+clean. The full suite was not rerun after the re-pin; the earlier full run's 7 failures are the ones
+above.
