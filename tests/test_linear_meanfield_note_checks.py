@@ -40,6 +40,19 @@ def test_the_note_checks_cover_every_section(rows):
         "error estimate",
         "learned part",
         "eq. anderson",
+        "spatial: prior of h^1",
+        "spatial: readout integral",
+        "modes: ln Z",
+        "modes: margin",
+        "dS/dChat = 0 at the solution of (a_K)-(c_K), L=3",
+        "lifted null blocks",
+        "lambda = 1, scalar K_in, K_out = solve_linear",
+        "ansatz_free_kernel (eq:master), penalty",
+        "ansatz_free_kernel (eq:master), whitened",
+        "max(eig K, floor)",
+        "scalar oracle (scipy root) = matrix solve",
+        "linear_theory.solve_mode",
+        "closed form",
     ]:
         assert expected in names
 

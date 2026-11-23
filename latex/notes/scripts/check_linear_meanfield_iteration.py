@@ -11,6 +11,7 @@ Run from the git root:  uv run python latex/notes/scripts/check_linear_meanfield
 
 import sys
 import warnings
+from dataclasses import dataclass, replace
 
 import numpy as np
 import scipy.integrate
@@ -19,6 +20,10 @@ import torch
 
 import fct.meanfield
 from fct import linear_meanfield as lin
+from fct import linear_theory as lt
+from fct.config import Config, DataConfig, NetConfig, TrainConfig
+from fct.data import make_dataset, task_dims
+from fct.spatial import KernelSpec, PopulationSpec, SpatialConfig, build_spaces
 
 F64 = torch.float64
 Row = tuple[str, float, float]
@@ -624,6 +629,624 @@ def check_anderson() -> list[Row]:
     return rows
 
 
+# ----------------------------------------------------------------------------- the spatial network
+# Section sec:spatial. Everything below is a numpy reference written from the note's text alone
+# (no fct.linear_meanfield function is called except in the lambda = 1 row, where the existing
+# isotropic solver is the thing compared against).
+RANK_RTOL_K = 1e-12  # eigenvalues of C0 at or below this times the largest span its null space
+
+
+@dataclass(frozen=True)
+class SpatialProblem:
+    """The constants of the spatial action (eq. action-K), numpy float64: C0 = X K_in X^T / D_in,
+    the targets rotated into K_out's eigenbasis (Yt[:, o] = Y e_o), K_out's spectrum mu, the hidden
+    spectra lams[l] (N,) of K_1 .. K_L, and the scalars of the isotropic action."""
+
+    C0: np.ndarray
+    Yt: np.ndarray
+    mu: np.ndarray
+    lams: tuple[np.ndarray, ...]
+    s0: float
+    s: float
+    alpha: float
+    lam_r: float
+    c: float
+    gamma: float
+
+    @property
+    def L(self) -> int:
+        return len(self.lams)
+
+
+def psd_eigh(K: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    """Eigenvalues (round-off negatives set to 0) and eigenvectors of a symmetric PSD matrix."""
+    w, E = np.linalg.eigh(0.5 * (K + K.T))
+    if w.min() < -1e-10 * max(abs(w).max(), 1e-300):
+        raise ValueError(f"not PSD: min eigenvalue {w.min():.3g}")
+    return np.maximum(w, 0.0), E
+
+
+def psd_sqrt(A: np.ndarray) -> np.ndarray:
+    w, E = psd_eigh(A)
+    return (E * np.sqrt(w)) @ E.T
+
+
+def input_kernel(X: np.ndarray, K_in: np.ndarray) -> np.ndarray:
+    """C0 = X K_in X^T / D_in (eq. C0-K)."""
+    return X @ K_in @ X.T / X.shape[1]
+
+
+def spatial_problem(X, Y, K_in, K_hidden, K_out, s0, g, alpha, lam_r, c, gamma) -> SpatialProblem:
+    mu, E_out = psd_eigh(K_out)
+    return SpatialProblem(
+        C0=input_kernel(X, K_in),
+        Yt=Y @ E_out,
+        mu=mu,
+        lams=tuple(psd_eigh(K)[0] for K in K_hidden),
+        s0=s0,
+        s=s0 * g**2,
+        alpha=alpha,
+        lam_r=lam_r,
+        c=c,
+        gamma=gamma,
+    )
+
+
+def random_psd(gen: np.random.Generator, n: int, rank: int | None = None, top=1.5) -> np.ndarray:
+    """A random symmetric PSD n x n matrix of the given rank, no translation invariance, scaled to
+    top eigenvalue `top`."""
+    B = gen.standard_normal((n, n if rank is None else rank))
+    K = B @ B.T
+    return top * K / np.linalg.eigvalsh(K)[-1]
+
+
+def mode_sites(Sigma: np.ndarray, lam: np.ndarray, Chat: np.ndarray, lam_r: float):
+    """Per spatial mode q (eq. mode-site): Phi_q = S_q (I + S_q T_q S_q)^-1 S_q with
+    S_q = sqrt(lam_q) Sigma^1/2, T_q = lam_q Chat + lam_r I. Returns (Phi (N, n, n), margin), the
+    margin min_q lambda_min(I + S_q T_q S_q) over the modes with lam_q > 0 (eq. normalisable-K)."""
+    n = Sigma.shape[0]
+    eye = np.eye(n)
+    Sq = np.sqrt(lam)[:, None, None] * psd_sqrt(Sigma)
+    T = lam[:, None, None] * Chat + lam_r * eye
+    M = eye + Sq @ T @ Sq
+    live = lam > 0
+    margin = np.linalg.eigvalsh(0.5 * (M + M.mT))[live].min() if live.any() else np.inf
+    if margin <= 0:
+        return None, margin
+    return Sq @ np.linalg.solve(M, Sq), margin
+
+
+def weighted(lam: np.ndarray, Phi_q: np.ndarray) -> np.ndarray:
+    """C = (1/N) sum_q lam_q Phi_q (eq. aK)."""
+    return np.einsum("q,qij->ij", lam, Phi_q) / lam.size
+
+
+def sp_prior(p: SpatialProblem, l: int, C) -> np.ndarray:
+    """Sigma_1 = s0 C0, Sigma_l = s C_{l-1} (0-based l)."""
+    return p.s0 * p.C0 if l == 0 else p.s * C[l - 1]
+
+
+def sp_kernels(p: SpatialProblem, Chat) -> list[np.ndarray] | None:
+    """(a_K) forward through the layers; None if some layer is not normalisable."""
+    C = []
+    for l in range(p.L):
+        Phi_q, _ = mode_sites(sp_prior(p, l, C), p.lams[l], Chat[l], p.lam_r)
+        if Phi_q is None:
+            return None
+        C.append(weighted(p.lams[l], Phi_q))
+    return C
+
+
+def sp_last_tilt(p: SpatialProblem, CL: np.ndarray) -> np.ndarray:
+    """(c_K): sum_o mu_o [-2c A_o y_o y_o^T A_o + (gamma / D_out) A_o], A_o = (alpha + mu_o CL)^-1."""
+    eye, D_out = np.eye(CL.shape[0]), p.mu.size
+    G = np.zeros_like(CL)
+    for mu, y in zip(p.mu, p.Yt.T):
+        A = np.linalg.inv(p.alpha * eye + mu * CL)
+        a = A @ y
+        G += mu * (-2 * p.c * np.outer(a, a) + p.gamma / D_out * A)
+    return 0.5 * (G + G.T)
+
+
+def sp_inner_tilt(p: SpatialProblem, l: int, C_l: np.ndarray, Chat_next: np.ndarray) -> np.ndarray:
+    """(b_K): (s/N) sum_q lam_q (I + T_q Sigma_q)^-1 T_q, lam_q, T_q, Sigma_q = lam_q s C_l of the
+    next layer (0-based l)."""
+    lam = p.lams[l + 1]
+    eye = np.eye(C_l.shape[0])
+    T = lam[:, None, None] * Chat_next + p.lam_r * eye
+    Sig = lam[:, None, None] * (p.s * C_l)
+    G = p.s * np.einsum("q,qij->ij", lam, np.linalg.solve(eye + T @ Sig, T)) / lam.size
+    return 0.5 * (G + G.T)
+
+
+def sp_tilts(p: SpatialProblem, C) -> list[np.ndarray]:
+    """(c_K) at C_L, then (b_K) backward from the tilt just computed."""
+    G = [None] * p.L
+    G[-1] = sp_last_tilt(p, C[-1])
+    for l in reversed(range(p.L - 1)):
+        G[l] = sp_inner_tilt(p, l, C[l], G[l + 1])
+    return G
+
+
+def sp_residual(p: SpatialProblem, C, G) -> float:
+    """max_l ||C_l^a - C_l|| / ||C_l||, C_l^a from (a_K) at G_l and the given C_{l-1}."""
+    worst = 0.0
+    for l in range(p.L):
+        Phi_q, _ = mode_sites(sp_prior(p, l, C), p.lams[l], G[l], p.lam_r)
+        if Phi_q is None:
+            return np.inf
+        Ca = weighted(p.lams[l], Phi_q)
+        worst = max(worst, np.linalg.norm(Ca - C[l]) / np.linalg.norm(C[l]))
+    return worst
+
+
+def sp_iterate(p: SpatialProblem, tol=1e-13, eta=1.0, max_sweeps=20000):
+    """Damped Picard on the tilts, Chat <- (1 - eta) Chat + eta G(C(Chat)), eta halved while the
+    candidate's kernels are not normalisable. Returns (C, G) at convergence."""
+    Chat = [np.zeros_like(p.C0) for _ in range(p.L)]
+    C = sp_kernels(p, Chat)
+    G = sp_tilts(p, C)
+    for _ in range(max_sweeps):
+        if sp_residual(p, C, G) < tol:
+            return C, G
+        while True:
+            new = [(1 - eta) * a + eta * b for a, b in zip(Chat, G)]
+            C_new = sp_kernels(p, new)
+            if C_new is not None:
+                break
+            eta /= 2
+            if eta < 1e-8:
+                raise RuntimeError("damping floor")
+        Chat, C, G = new, C_new, sp_tilts(p, C_new)
+    raise RuntimeError(f"no convergence: residual {sp_residual(p, C, G):.3g}")
+
+
+def sp_reduce(p: SpatialProblem):
+    """The problem on the range block of C0 (eq. range-K): C0 -> diag(w), Yt -> V_r^T Yt."""
+    w, V = np.linalg.eigh(p.C0)
+    keep = w > RANK_RTOL_K * w.max()
+    V_r, V_n = V[:, keep], V[:, ~keep]
+    return replace(p, C0=np.diag(w[keep]), Yt=V_r.T @ p.Yt), V_r, V_n
+
+
+def sp_lift_tilts(p: SpatialProblem, V_r, V_n, C_r) -> list[np.ndarray]:
+    """The full tilts of the kernels C_r (range blocks), with the null blocks of eq. cK-blocks and
+    eq. bK-blocks, going backward from layer L."""
+    r, D_out = V_r.shape[1], p.mu.size
+    V = np.hstack([V_r, V_n])
+    eye_r, eye_n = np.eye(r), np.eye(V_n.shape[1])
+    blocks = [None] * p.L
+    rr = rn = 0.0
+    nn = 0.0
+    for mu, y in zip(p.mu, p.Yt.T):
+        A_r = np.linalg.inv(p.alpha * eye_r + mu * C_r[-1])
+        a_r, a_n = A_r @ (V_r.T @ y), V_n.T @ y / p.alpha
+        rr = rr + mu * (-2 * p.c * np.outer(a_r, a_r) + p.gamma / D_out * A_r)
+        rn = rn + mu * (-2 * p.c * np.outer(a_r, a_n))
+        nn = nn + mu * (-2 * p.c * np.outer(a_n, a_n) + p.gamma / (D_out * p.alpha) * eye_n)
+    blocks[-1] = (rr, rn, nn)
+    for l in reversed(range(p.L - 1)):
+        Grr, Grn, Gnn = blocks[l + 1]
+        rr = rn = nn = 0.0
+        for lam in p.lams[l + 1]:
+            Trr, Trn, Tnn = lam * Grr + p.lam_r * eye_r, lam * Grn, lam * Gnn + p.lam_r * eye_n
+            Sr = lam * p.s * C_r[l]
+            B = np.linalg.inv(eye_r + Trr @ Sr)
+            rr = rr + lam * B @ Trr
+            rn = rn + lam * B @ Trn
+            nn = nn + lam * (Tnn - Trn.T @ Sr @ B @ Trn)
+        N = p.lams[l + 1].size
+        blocks[l] = (p.s * rr / N, p.s * rn / N, p.s * nn / N)
+    return [V @ np.block([[rr, rn], [rn.T, nn]]) @ V.T for rr, rn, nn in blocks]
+
+
+def sp_solve(p: SpatialProblem, tol=1e-13):
+    """Reduce, iterate, lift: (C, G) on the full P x P space."""
+    p_r, V_r, V_n = sp_reduce(p)
+    C_r, _ = sp_iterate(p_r, tol)
+    C = [V_r @ M @ V_r.T for M in C_r]
+    return C, sp_lift_tilts(p, V_r, V_n, C_r)
+
+
+def spatial_action(p: SpatialProblem, C: torch.Tensor, Chat: torch.Tensor) -> torch.Tensor:
+    """eq. action-K with ln Z_l from eq. lnZ-K, in torch (for autograd)."""
+    n = C.shape[-1]
+    eye = torch.eye(n, dtype=F64)
+    t = lambda a: torch.as_tensor(a, dtype=F64)
+    D_out = p.mu.size
+    out = torch.zeros((), dtype=F64)
+    for mu, y in zip(t(p.mu), t(p.Yt).T):
+        M = p.alpha * eye + mu * C[-1]
+        out = out + p.c * y @ torch.linalg.solve(M, y) + p.gamma / (2 * D_out) * torch.logdet(M)
+    for l in range(p.L):
+        Sigma = p.s0 * t(p.C0) if l == 0 else p.s * C[l - 1]
+        lam = t(p.lams[l])[:, None, None]
+        T = lam * Chat[l] + p.lam_r * eye
+        logdets = torch.logdet(eye + T @ (lam * Sigma))
+        out = out - 0.5 * torch.trace(C[l] @ Chat[l]) + 0.5 * logdets.sum() / lam.shape[0]
+    return out
+
+
+def make_spatial_problem(L, P=6, D_in=4, D_out=3, N=7, gamma=0.3, lam_r=0.2, ysc=0.5, seed=0):
+    """Random non-translation-invariant K_in, K_1..K_L (one per hidden population, different), and
+    K_out; singular C0 for P > D_in; gamma > 0."""
+    gen = np.random.default_rng(seed)
+    X = gen.standard_normal((P, D_in))
+    Y = ysc * gen.standard_normal((P, D_out))
+    K_hidden = [random_psd(gen, N) for _ in range(L)]
+    return spatial_problem(
+        X, Y, random_psd(gen, D_in, top=1.2), K_hidden, random_psd(gen, D_out, top=0.8),
+        s0=1.0, g=1.1, alpha=0.5, lam_r=lam_r, c=0.5, gamma=gamma,
+    )  # fmt: skip
+
+
+def check_spatial_priors() -> list[Row]:
+    """The action's ingredients from the network itself: the prior of h^1 is s0 K_1 (x) C0 and of
+    h^{l+1} is s K_{l+1} (x) C_l (eq. prior-K); the readout's covariance is (c_r^2 s0 / N)
+    K_out (x) C_L and integrating it out gives the two readout terms of eq. action-K."""
+    gen = np.random.default_rng(1)
+    N, D_in, P, D_out, lam_w, g, cr, beta = 4, 3, 3, 2, 1.7, 1.3, 0.8, 2.5
+    s0 = 1 / lam_w
+    K1, K2, K_in, K_out = (random_psd(gen, n) for n in (N, N, D_in, D_out))
+    X, Y = gen.standard_normal((P, D_in)), gen.standard_normal((P, D_out))
+    # h^1_{i mu} = sum_a U_ia x_{mu a} / sqrt(D_in), Cov(vec U) = K_1 (x) K_in / lam_w (row-major)
+    lin_map = np.kron(np.eye(N), X) / np.sqrt(D_in)
+    cov_h = lin_map @ np.kron(K1, K_in) @ lin_map.T / lam_w
+    e1 = np.abs(cov_h - np.kron(K1, s0 * input_kernel(X, K_in))).max() / np.abs(cov_h).max()
+    phi = gen.standard_normal((P, N))  # phi[mu, i] of layer 1
+    lin_map = g * np.kron(np.eye(N), phi) / np.sqrt(N)
+    cov_h2 = lin_map @ np.kron(K2, K1) @ lin_map.T / lam_w
+    C1 = phi @ K1 @ phi.T / N
+    e2 = np.abs(cov_h2 - np.kron(K2, s0 * g**2 * C1)).max() / np.abs(cov_h2).max()
+    # f_{o mu} = c_r sum_i V_io phi_{mu i} / N, Cov(vec V) = K_L (x) K_out / lam_w, V (N, D_out)
+    perm = np.zeros((D_out * N, N * D_out))  # vec V row-major (i, o) -> (o, i)
+    for i in range(N):
+        for o in range(D_out):
+            perm[o * N + i, i * D_out + o] = 1
+    lin_map = cr * np.kron(np.eye(D_out), phi) / N
+    cov_f = lin_map @ perm @ np.kron(K1, K_out) @ perm.T @ lin_map.T / lam_w
+    e3 = np.abs(cov_f - cr**2 * s0 / N * np.kron(K_out, C1)).max() / np.abs(cov_f).max()
+    # -(1/N) ln int N(f; 0, cov_f) exp(-kappa N |f - y|^2 / 2) df, exactly
+    kappa = beta / (P * D_out)
+    a = kappa * N
+    yv = Y.T.reshape(-1)  # (o, mu)
+    M = np.eye(P * D_out) + a * cov_f
+    exact = -(-0.5 * np.linalg.slogdet(M)[1] - 0.5 * a * yv @ np.linalg.solve(M, yv)) / N
+    alpha, c = lam_w / (kappa * cr**2), lam_w / (2 * cr**2)
+    mu, E = psd_eigh(K_out)
+    Yt = Y @ E
+    eye = np.eye(P)
+    terms = sum(
+        c * y @ np.linalg.solve(alpha * eye + m * C1, y)
+        + np.linalg.slogdet(eye + m * C1 / alpha)[1] / (2 * N)
+        for m, y in zip(mu, Yt.T)
+    )
+    return [
+        ("spatial: prior of h^1 = s0 K_1 (x) X K_in X^T / D_in (dense weight prior)", e1, 1e-14),
+        ("spatial: prior of h^(l+1) = s K_(l+1) (x) C_l, C_l = phi K_l phi^T / N", e2, 1e-14),
+        ("spatial: readout covariance = (c_r^2 s0 / N) K_out (x) C_L", e3, 1e-14),
+        (
+            "spatial: readout integral = c sum_o y_o^T A_o y_o + (gamma/2D_out) sum_o ln det",
+            abs(exact - terms) / abs(exact),
+            1e-13,
+        ),
+    ]
+
+
+def check_mode_reduction() -> list[Row]:
+    """Lemma lem:modes against the dense NP x NP Gaussian (prior K (x) Sigma, tilt K (x) Chat +
+    lam_r I) for a random non-circulant K, N = 6, P = 4: ln Z, the per-unit second moments, the
+    K-weighted and plain kernels, and the normalisability margin."""
+    gen = np.random.default_rng(2)
+    N, P, lam_r = 6, 4, 0.2
+    rows = []
+    for tag, K in (("full rank K", random_psd(gen, N)), ("rank-5 K", random_psd(gen, N, rank=5))):
+        lam, E = psd_eigh(K)
+        Sigma = random_psd(gen, P, top=1.0)
+        H = gen.standard_normal((P, P))
+        Chat = -0.4 * (H + H.T) / 2
+        Sf, Tf = np.kron(K, Sigma), np.kron(K, Chat) + lam_r * np.eye(N * P)
+        Sq = psd_sqrt(Sf)
+        Mf = np.eye(N * P) + Sq @ Tf @ Sq
+        cov = Sq @ np.linalg.solve(Mf, Sq)
+        lnZ_dense = -0.5 * np.linalg.slogdet(Mf)[1]
+        Phi_q, margin = mode_sites(Sigma, lam, Chat, lam_r)
+        S = psd_sqrt(Sigma)
+        lnZ_modes = sum(
+            -0.5 * np.linalg.slogdet(np.eye(P) + lq * S @ (lq * Chat + lam_r * np.eye(P)) @ S)[1]
+            for lq in lam
+        )
+        blocks = cov.reshape(N, P, N, P).transpose(0, 2, 1, 3)  # [i, j] = <h_i h_j^T>
+        per_unit = np.einsum("iq,jq,qab->ijab", E, E, Phi_q)
+        C_dense = np.einsum("ij,ijab->ab", K, blocks) / N
+        plain_dense = np.einsum("iiab->ab", blocks) / N
+        rows += [
+            (f"modes: ln Z = sum_q ln Z_q against dense NP x NP ({tag})",
+             abs(lnZ_modes - lnZ_dense) / abs(lnZ_dense), 1e-13),
+            (f"modes: <h_i h_j^T> = sum_q E_iq E_jq Phi_q against dense ({tag})",
+             np.abs(per_unit - blocks).max() / np.abs(blocks).max(), 1e-12),
+            (f"modes: C = (1/N) sum_q lam_q Phi_q = (1/N) <H K H^T> ({tag})",
+             np.abs(weighted(lam, Phi_q) - C_dense).max() / np.abs(C_dense).max(), 1e-12),
+            (f"modes: plain kernel (1/N) sum_q Phi_q = (1/N) <H H^T> ({tag})",
+             np.abs(Phi_q.mean(0) - plain_dense).max() / np.abs(plain_dense).max(), 1e-12),
+            (f"modes: margin min_q lambda_min(I + S_q T_q S_q) = dense lambda_min ({tag})",
+             abs(min(margin, 1.0) - np.linalg.eigvalsh(Mf).min()), 1e-12),
+        ]  # fmt: skip
+    # a tilt that is not normalisable (on the last, rank-5 K): the dense and per-mode margins are
+    # the same negative number
+    Chat_bad = -3.0 * np.eye(P)
+    _, margin = mode_sites(Sigma, lam, Chat_bad, lam_r)
+    Mf = np.eye(N * P) + Sq @ (np.kron(K, Chat_bad) + lam_r * np.eye(N * P)) @ Sq
+    dense_min = np.linalg.eigvalsh(Mf).min()
+    rows.append(
+        (
+            f"modes: non-normalisable tilt, margin {margin:.3f} = dense lambda_min",
+            abs(margin - dense_min) + (0.0 if dense_min < 0 else 1.0),
+            1e-12,
+        )
+    )
+    return rows
+
+
+def check_spatial_stationarity(L: int) -> list[Row]:
+    """The solution of (a_K)-(c_K) (reduced, iterated, lifted) is stationary for eq. action-K
+    (autograd), with gamma > 0, general K_in, K_l, K_out and singular C0; and the lifted tilts are
+    the full-space (b_K), (c_K) at the lifted kernels."""
+    p = make_spatial_problem(L, seed=10 + L)
+    C, G = sp_solve(p)
+    Ct = torch.tensor(np.array(C)).requires_grad_()
+    Gt = torch.tensor(np.array(G)).requires_grad_()
+    gC, gG = torch.autograd.grad(spatial_action(p, Ct, Gt), [Ct, Gt])
+    sym = lambda M: 0.5 * (M + M.mT)
+    nrm = lambda M: torch.linalg.matrix_norm(M).max().item()
+    G_full = sp_tilts(p, C)
+    V_n = sp_reduce(p)[2]
+    lift_err = max(np.linalg.norm(a - b) / np.linalg.norm(b) for a, b in zip(G, G_full))
+    off_range = max(np.linalg.norm(V_n.T @ M) for M in C) / max(np.linalg.norm(M) for M in C)
+    return [
+        (f"spatial: dS/dChat = 0 at the solution of (a_K)-(c_K), L={L}, gamma>0, general K_out",
+         nrm(sym(gG)) / nrm(Ct.detach()), 1e-12),
+        (f"spatial: dS/dC = 0 at the solution (lifted tilts), L={L}",
+         nrm(sym(gC)) / nrm(Gt.detach()), 1e-11),
+        (f"spatial: lifted null blocks (cK-blocks, bK-blocks) = full-space (b_K),(c_K), L={L}",
+         lift_err, 1e-10),
+        (f"spatial: every C_l lives on range(C0), L={L}", off_range, 1e-13),
+    ]  # fmt: skip
+
+
+def check_isotropic_limit() -> list[Row]:
+    """lambda = 1 (K_l = I), K_in = a I, K_out = mu I: (a_K)-(c_K) are (a)-(c) with Phi0 = a X X^T /
+    D_in, alpha -> alpha / mu, c -> c / mu, gamma unchanged; against lin.solve_linear."""
+    gen = np.random.default_rng(4)
+    rows = []
+    for L in (1, 2, 3):
+        P, D_in, D_out, N, a, mu = 6, 4, 3, 5, 1.3, 0.7
+        X, Y = gen.standard_normal((P, D_in)), 0.5 * gen.standard_normal((P, D_out))
+        p = spatial_problem(X, Y, a * np.eye(D_in), [np.eye(N)] * L, mu * np.eye(D_out),
+                            s0=1.0, g=1.1, alpha=0.5, lam_r=0.2, c=0.5, gamma=0.3)  # fmt: skip
+        C, G = sp_solve(p)
+        prob = lin.LinearProblem(
+            torch.tensor(input_kernel(X, a * np.eye(D_in))), torch.tensor(Y), L, 1.0, 1.1,
+            0.5 / mu, 0.2, 0.5 / mu, gamma=0.3,
+        )  # fmt: skip
+        pt = solve_quietly(prob)
+        err_C = max(rel(torch.tensor(C[l]), pt.Phi[l]) for l in range(L))
+        err_G = max(rel(torch.tensor(G[l]), pt.Phi_hat_new[l]) for l in range(L))
+        rows.append((f"spatial: lambda = 1, scalar K_in, K_out = solve_linear (C, Chat), L={L}",
+                     max(err_C, err_G), 1e-10))  # fmt: skip
+    return rows
+
+
+def ring_config(N, P, m, beta, r, lam_w, k0, k1, ell, parametrisation) -> Config:
+    """A one-hidden-layer linear_teacher net on a d = 1 grid ring, Gaussian teacher (the
+    ansatz-free kernel holds for any teacher)."""
+    return Config(
+        data=DataConfig(task="linear_teacher", P=P, D_in=m, n_latents=2, teacher="gaussian"),
+        net=NetConfig(N=N, L=1, phi="id", init="prior"),
+        train=TrainConfig(optimizer="sgld", beta=beta, rate_lambda=r, weight_lambda=lam_w),
+        spatial=SpatialConfig(
+            d=1,
+            box=float(N),
+            input=PopulationSpec(kernel=KernelSpec(length_scale=0.0, amplitude=k0)),
+            hidden=PopulationSpec(kernel=KernelSpec(length_scale=ell, amplitude=1.0)),
+            output=PopulationSpec(kernel=KernelSpec(length_scale=0.0, amplitude=k1)),
+            parametrisation=parametrisation,
+        ),
+        device="cpu",
+        dtype="float64",
+    )
+
+
+def sampled_kernel(pop, parametrisation: str) -> np.ndarray:
+    """The kernel the run samples from (eq. spectrum-source): S_floored^2 under the penalty (the
+    floored M^{-1}), S^2 = K whitened."""
+    S = pop.S_floored if parametrisation == "penalty" else pop.S
+    return (S @ S).numpy()
+
+
+def check_ring_master() -> list[Row]:
+    """L = 1, gamma = 0, ring (N = 16, P = 8): C + (alpha / mu) I against
+    linear_theory.ansatz_free_kernel (eq:master), with the spectrum each parametrisation samples."""
+    rows = []
+    N, P, m, beta, r, lam_w, k0, k1 = 16, 8, 4, 3.0, 0.3, 1.5, 1.2, 0.8
+    for param in ("penalty", "whitened"):
+        cfg = ring_config(N, P, m, beta, r, lam_w, k0, k1, ell=2.0, parametrisation=param)
+        ds = make_dataset(cfg.data, torch.device("cpu"), torch.float64)
+        D_in, D_out = task_dims(cfg.data)
+        spaces = build_spaces(cfg.spatial, m=D_in, N=N, L=1, n_out=D_out)
+        K_in, K_hid = sampled_kernel(spaces[0].pre, param), sampled_kernel(spaces[0].post, param)
+        K_out = sampled_kernel(spaces[1].post, param)
+        alpha = lam_w * P * D_out / beta  # eq. constants
+        X, Y = ds.x.numpy(), ds.y.numpy()
+        p = spatial_problem(X, Y, K_in, [K_hid], K_out, s0=1 / lam_w, g=1.0, alpha=alpha,
+                            lam_r=r, c=lam_w / 2, gamma=0.0)  # fmt: skip
+        C, _ = sp_solve(p)
+        Ct = lt.ansatz_free_kernel(cfg, ds)
+        hidden = spaces[0].post
+        floored = int(hidden.report.n_floored)
+        if param == "penalty":  # the floored spectrum is max(lam_q, floor), linear_theory's rule
+            rule = np.maximum(np.linalg.eigvalsh(hidden.K.numpy()), hidden.report.floor)
+            rows.append(("spatial: penalty samples eig(S_floored^2) = max(eig K, floor)",
+                         np.abs(np.sort(p.lams[0]) - rule).max() / rule.max(), 1e-13))  # fmt: skip
+        rows.append(((f"spatial: L=1, gamma=0 ring = ansatz_free_kernel (eq:master), {param} "
+                      f"({floored} of {N} hidden eigenvalues floored)"),
+                     np.abs(C[0] + alpha / k1 * np.eye(P) - Ct).max() / np.abs(Ct).max(), 1e-9))  # fmt: skip
+    return rows
+
+
+def scalar_oracle(p: SpatialProblem, x: np.ndarray, y: np.ndarray, steps: int = 20):
+    """eq. scalar-K per data mode k: unknowns (c_{l,k}, h_{l,k}); y[o, k] = (u_k^T y_o)^2. Solved
+    with scipy root by continuation from the prior (y, gamma, lam_r scaled by tau = 0 .. 1).
+    Returns c (L, P), h (L, P) and phi (L, N, P), the per-(spatial, data)-mode variances."""
+    L, D_out = p.L, p.mu.size
+
+    def unpack(v, k, tau):
+        cs, hs = v[:L], v[L:]
+        lam_r, gam, yk = tau * p.lam_r, tau * p.gamma, tau * y[:, k]
+        sig = [p.s0 * x[k]] + [p.s * cl for cl in cs[:-1]]
+        return cs, hs, lam_r, gam, yk, sig
+
+    def phi_of(lam, h, sig, lam_r):
+        return lam * sig / (1 + (lam * h + lam_r) * lam * sig)
+
+    def residual(v, k, tau):
+        cs, hs, lam_r, gam, yk, sig = unpack(v, k, tau)
+        ra = [
+            cs[l] - np.mean(p.lams[l] * phi_of(p.lams[l], hs[l], sig[l], lam_r)) for l in range(L)
+        ]
+        rb = []
+        for l in range(L - 1):
+            lam = p.lams[l + 1]
+            t = lam * hs[l + 1] + lam_r
+            rb.append(hs[l] - p.s * np.mean(lam * t / (1 + t * lam * sig[l + 1])))
+        den = p.alpha + p.mu * cs[-1]
+        rc = hs[-1] - np.sum(p.mu * (-2 * p.c * yk / den**2 + gam / D_out / den))
+        return np.array(ra + rb + [rc])
+
+    P = x.size
+    c_out, h_out, phi_out = np.zeros((L, P)), np.zeros((L, P)), np.zeros((L, p.lams[0].size, P))
+    for k in range(P):
+        # tau = 0 (y = gamma = lam_r = 0) is solved exactly by the prior: h = 0,
+        # c_1 = <lam_1^2> s0 x_k, c_l = <lam_l^2> s c_(l-1)
+        v = np.zeros(2 * L)
+        v[0] = np.mean(p.lams[0] ** 2) * p.s0 * x[k]
+        for l in range(1, L):
+            v[l] = np.mean(p.lams[l] ** 2) * p.s * v[l - 1]
+        for tau in np.linspace(0, 1, steps + 1)[1:]:
+            sol = scipy.optimize.root(residual, v, args=(k, tau), method="hybr", tol=1e-15)
+            v = sol.x
+        if np.abs(residual(v, k, 1.0)).max() > 1e-12 * max(1.0, np.abs(v).max()):
+            raise RuntimeError(f"scalar oracle did not converge for mode {k}")
+        cs, hs, lam_r, _, _, sig = unpack(v, k, 1.0)
+        c_out[:, k], h_out[:, k] = cs, hs
+        if x[k] > 0:
+            phi_out[:, :, k] = [phi_of(p.lams[l], hs[l], sig[l], lam_r) for l in range(L)]
+    return c_out, h_out, phi_out
+
+
+def shared_basis_problem(L, gamma, lam_r, y_scale=1.0, seed=5, N=7):
+    """C0 = U diag(x) U^T (one x = 0 mode) and targets whose K_out-rotated columns y_o each lie
+    along one u_k: the case where everything is diagonal in U (eq. scalar-K)."""
+    gen = np.random.default_rng(seed)
+    P, D_out = 5, 3
+    U, _ = np.linalg.qr(gen.standard_normal((P, P)))
+    x = np.array([0.4, 0.9, 1.3, 0.7, 0.0])
+    K_out = random_psd(gen, D_out, top=0.8)
+    mu, _ = psd_eigh(K_out)
+    modes, amps = [1, 2, 4], y_scale * np.array([0.8, 1.1, 0.6])
+    Yt = U[:, modes] * amps
+    p = SpatialProblem(
+        C0=U @ np.diag(x) @ U.T, Yt=Yt, mu=mu, lams=tuple(psd_eigh(random_psd(gen, N))[0]
+                                                         for _ in range(L)),
+        s0=1.0, s=1.0 * 1.1**2, alpha=0.5, lam_r=lam_r, c=0.5, gamma=gamma,
+    )  # fmt: skip
+    y = np.zeros((D_out, P))
+    y[np.arange(D_out), modes] = amps**2
+    return p, U, x, y
+
+
+def check_scalar_oracle() -> list[Row]:
+    """The matrix solve of (a_K)-(c_K) against the per-mode scalar equations (eq. scalar-K),
+    L = 1, 2, 3, gamma > 0, general K_out, different K_l per layer; and at L = 1, gamma = 0 with
+    scalar K_in, K_out, the scalar equations against linear_theory.solve_mode (eq:linear-soln,
+    the core of predicted_spectra)."""
+    rows = []
+    for L in (1, 2, 3):
+        p, U, x, y = shared_basis_problem(L, gamma=0.3, lam_r=0.2)
+        C, G = sp_solve(p)
+        c_or, h_or, _ = scalar_oracle(p, x, y)
+        Cd = np.array([U.T @ M @ U for M in C])
+        Gd = np.array([U.T @ M @ U for M in G])
+        off = max(np.abs(M - np.diag(np.diag(M))).max() for M in Cd) / np.abs(Cd).max()
+        e_c = np.abs(np.diagonal(Cd, axis1=1, axis2=2) - c_or).max() / np.abs(c_or).max()
+        live = x > 0  # the x = 0 mode has c = 0 and the null-block tilt
+        e_h = np.abs(np.diagonal(Gd, axis1=1, axis2=2)[:, live] - h_or[:, live]).max()
+        rows += [
+            (f"spatial: C, Chat diagonal in the shared basis, L={L}", off, 1e-12),
+            (f"spatial: scalar oracle (scipy root) = matrix solve: c_(l,k), L={L}", e_c, 1e-10),
+            (f"spatial: scalar oracle = matrix solve: h_(l,k), L={L}",
+             e_h / np.abs(h_or[:, live]).max(), 1e-9),
+        ]  # fmt: skip
+    # L = 1, gamma = 0, K_out = mu I, K_in scalar: solve_mode with sx2 = s0 x, sY2 = 2c y / mu,
+    # delta = alpha / mu, r = lam_r; c_theory = delta + c_k and d_q = phi_q
+    p, _, x, y = shared_basis_problem(1, gamma=0.0, lam_r=0.2)
+    mu = 0.8
+    p = replace(p, mu=np.full(p.mu.size, mu))
+    c_or, _, phi_or = scalar_oracle(p, x, y)
+    err = 0.0
+    for k in np.flatnonzero(x > 0):
+        mode = lt.solve_mode(p.lams[0], p.s0 * x[k], 2 * p.c * y[:, k].sum() / mu, 0.0,
+                             p.lam_r, p.alpha / mu)  # fmt: skip
+        err = max(err, abs(mode.c - (p.alpha / mu + c_or[0, k])) / mode.c,
+                  np.abs(mode.d - phi_or[0, :, k]).max() / mode.d.max())  # fmt: skip
+    rows.append(("spatial: L=1, gamma=0 scalar oracle = linear_theory.solve_mode (c, d_q)",
+                 err, 1e-10))  # fmt: skip
+    return rows
+
+
+def check_reference_K() -> list[Row]:
+    """The Y = 0 reference: at lam_r = gamma = 0 every tilt vanishes and C_l = s0 s^(l-1)
+    prod_k <lam^2>_k C0, the plain kernel <lam>_l Sigma_l (eq. reference-K); at lam_r, gamma > 0
+    it is diagonal in C0's eigenbasis and equals the scalar oracle at y = 0."""
+    L = 3
+    p = shared_basis_problem(L, gamma=0.0, lam_r=0.0)[0]
+    gen = np.random.default_rng(8)
+    X = gen.standard_normal((6, 4))
+    p = replace(p, C0=input_kernel(X, random_psd(gen, 4)), Yt=np.zeros((6, p.mu.size)))
+    C, G = sp_solve(p)
+    closed, factor = [], p.s0
+    for l in range(L):
+        factor *= np.mean(p.lams[l] ** 2) * (p.s if l else 1.0)
+        closed.append(factor * p.C0)
+    e_C = max(np.linalg.norm(a - b) / np.linalg.norm(b) for a, b in zip(C, closed))
+    e_G = max(np.abs(M).max() for M in G)
+    Phi_q, _ = mode_sites(p.s * C[1], p.lams[2], G[2], 0.0)
+    plain = Phi_q.mean(0)
+    e_plain = np.linalg.norm(plain - np.mean(p.lams[2]) * p.s * C[1]) / np.linalg.norm(plain)
+    p2, U2, x2, y2 = shared_basis_problem(L, gamma=0.4, lam_r=0.3)
+    p2 = replace(p2, Yt=np.zeros_like(p2.Yt))
+    C2, _ = sp_solve(p2)
+    c_or, _, _ = scalar_oracle(p2, x2, np.zeros_like(y2))
+    e_or = np.abs(np.array([np.diag(U2.T @ M @ U2) for M in C2]) - c_or).max() / np.abs(c_or).max()
+    e_comm = max(np.linalg.norm(M @ p2.C0 - p2.C0 @ M) for M in C2) / np.linalg.norm(C2[-1])
+    return [
+        ("spatial: Y=0, lam_r=gamma=0: C_l = s0 s^(l-1) prod <lam^2> C0 (closed form), L=3",
+         e_C, 1e-13),
+        ("spatial: Y=0, lam_r=gamma=0: every tilt is 0", e_G, 1e-14),
+        ("spatial: Y=0, lam_r=gamma=0: plain kernel = <lam>_l Sigma_l", e_plain, 1e-13),
+        ("spatial: Y=0, lam_r, gamma > 0: [C_l, C0] = 0", e_comm, 1e-12),
+        ("spatial: Y=0, lam_r, gamma > 0: = scalar oracle at y = 0", e_or, 1e-10),
+    ]  # fmt: skip
+
+
+def run_spatial() -> list[Row]:
+    rows = check_spatial_priors() + check_mode_reduction()
+    for L in (1, 2, 3):
+        rows += check_spatial_stationarity(L)
+    rows += check_isotropic_limit() + check_ring_master() + check_scalar_oracle()
+    return rows + check_reference_K()
+
+
 def run_all() -> list[Row]:
     rows = check_single_site() + check_abc()
     for L in (1, 2, 3):
@@ -637,6 +1260,7 @@ def run_all() -> list[Row]:
     rows += check_error_estimate_and_learned(1.0, 1e-7)
     rows += check_error_estimate_and_learned(1e-3, 1e-9)
     rows += check_anderson()
+    rows += run_spatial()
     return rows
 
 
