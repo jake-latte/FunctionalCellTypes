@@ -23,7 +23,7 @@ from fct import linear_meanfield as lin
 from fct import linear_theory as lt
 from fct.config import Config, DataConfig, NetConfig, TrainConfig
 from fct.data import make_dataset, task_dims
-from fct.spatial import KernelSpec, PopulationSpec, SpatialConfig, build_spaces
+from fct.spatial import KernelSpec, PopulationSpec, SpatialConfig, build_spaces, penalty_matrix
 
 F64 = torch.float64
 Row = tuple[str, float, float]
@@ -785,6 +785,8 @@ def sp_iterate(p: SpatialProblem, tol=1e-13, eta=1.0, max_sweeps=20000):
     candidate's kernels are not normalisable. Returns (C, G) at convergence."""
     Chat = [np.zeros_like(p.C0) for _ in range(p.L)]
     C = sp_kernels(p, Chat)
+    if C is None:
+        raise RuntimeError("the prior (Chat = 0) is not normalisable")
     G = sp_tilts(p, C)
     for _ in range(max_sweeps):
         if sp_residual(p, C, G) < tol:
@@ -811,7 +813,9 @@ def sp_reduce(p: SpatialProblem):
 
 def sp_lift_tilts(p: SpatialProblem, V_r, V_n, C_r) -> list[np.ndarray]:
     """The full tilts of the kernels C_r (range blocks), with the null blocks of eq. cK-blocks and
-    eq. bK-blocks, going backward from layer L."""
+    eq. bK-blocks, going backward from layer L. The blocks are written out again mode by mode in a
+    loop, rather than through `sp_inner_tilt`, on purpose: the lift row compares them with the
+    full-space (b_K), (c_K), so the two must not share code."""
     r, D_out = V_r.shape[1], p.mu.size
     V = np.hstack([V_r, V_n])
     eye_r, eye_n = np.eye(r), np.eye(V_n.shape[1])
@@ -837,7 +841,7 @@ def sp_lift_tilts(p: SpatialProblem, V_r, V_n, C_r) -> list[np.ndarray]:
             nn = nn + lam * (Tnn - Trn.T @ Sr @ B @ Trn)
         N = p.lams[l + 1].size
         blocks[l] = (p.s * rr / N, p.s * rn / N, p.s * nn / N)
-    return [V @ np.block([[rr, rn], [rn.T, nn]]) @ V.T for rr, rn, nn in blocks]
+    return [V @ np.block([[b_rr, b_rn], [b_rn.T, b_nn]]) @ V.T for b_rr, b_rn, b_nn in blocks]
 
 
 def sp_solve(p: SpatialProblem, tol=1e-13):
@@ -852,7 +856,10 @@ def spatial_action(p: SpatialProblem, C: torch.Tensor, Chat: torch.Tensor) -> to
     """eq. action-K with ln Z_l from eq. lnZ-K, in torch (for autograd)."""
     n = C.shape[-1]
     eye = torch.eye(n, dtype=F64)
-    t = lambda a: torch.as_tensor(a, dtype=F64)
+
+    def t(a):
+        return torch.as_tensor(a, dtype=F64)
+
     D_out = p.mu.size
     out = torch.zeros((), dtype=F64)
     for mu, y in zip(t(p.mu), t(p.Yt).T):
@@ -899,10 +906,8 @@ def check_spatial_priors() -> list[Row]:
     C1 = phi @ K1 @ phi.T / N
     e2 = np.abs(cov_h2 - np.kron(K2, s0 * g**2 * C1)).max() / np.abs(cov_h2).max()
     # f_{o mu} = c_r sum_i V_io phi_{mu i} / N, Cov(vec V) = K_L (x) K_out / lam_w, V (N, D_out)
-    perm = np.zeros((D_out * N, N * D_out))  # vec V row-major (i, o) -> (o, i)
-    for i in range(N):
-        for o in range(D_out):
-            perm[o * N + i, i * D_out + o] = 1
+    # vec V row-major (i, o) -> (o, i): row o N + i of the permutation picks entry i D_out + o
+    perm = np.eye(N * D_out)[np.arange(N * D_out).reshape(N, D_out).T.reshape(-1)]
     lin_map = cr * np.kron(np.eye(D_out), phi) / N
     cov_f = lin_map @ perm @ np.kron(K1, K_out) @ perm.T @ lin_map.T / lam_w
     e3 = np.abs(cov_f - cr**2 * s0 / N * np.kron(K_out, C1)).max() / np.abs(cov_f).max()
@@ -997,8 +1002,13 @@ def check_spatial_stationarity(L: int) -> list[Row]:
     Ct = torch.tensor(np.array(C)).requires_grad_()
     Gt = torch.tensor(np.array(G)).requires_grad_()
     gC, gG = torch.autograd.grad(spatial_action(p, Ct, Gt), [Ct, Gt])
-    sym = lambda M: 0.5 * (M + M.mT)
-    nrm = lambda M: torch.linalg.matrix_norm(M).max().item()
+
+    def sym(M):
+        return 0.5 * (M + M.mT)
+
+    def nrm(M):
+        return torch.linalg.matrix_norm(M).max().item()
+
     G_full = sp_tilts(p, C)
     V_n = sp_reduce(p)[2]
     lift_err = max(np.linalg.norm(a - b) / np.linalg.norm(b) for a, b in zip(G, G_full))
@@ -1037,19 +1047,34 @@ def check_isotropic_limit() -> list[Row]:
     return rows
 
 
-def ring_config(N, P, m, beta, r, lam_w, k0, k1, ell, parametrisation) -> Config:
-    """A one-hidden-layer linear_teacher net on a d = 1 grid ring, Gaussian teacher (the
-    ansatz-free kernel holds for any teacher)."""
+# The ring of the eq:master rows. A smooth hidden kernel (ell = 3 sites) with a coarse floor
+# (min_rel_eig = 0.05) floors 11 of the 16 eigenvalues and moves C by about 3.5e-3, so the two
+# spectra of eq. spectrum-source give answers far apart and a swapped rule fails its row.
+RING = {"N": 16, "P": 8, "D_in": 4, "beta": 3.0, "r": 0.3, "lam_w": 1.5, "a_in": 1.2, "a_out": 0.8}
+RING_ELL, RING_MIN_REL_EIG = 3.0, 0.05
+RING_TOL = 1e-12
+SWAP_MIN_ERROR = 1e-6  # the swapped rule must miss by at least this (it misses by ~1e-3)
+
+
+def ring_config(parametrisation: str) -> Config:
+    """A one-hidden-layer linear_teacher net on a d = 1 grid ring (`RING`), Gaussian teacher (the
+    ansatz-free kernel holds for any teacher); a_in, a_out are the input and output kernel
+    amplitudes (the theory's k0 = a_in / lam_w, k1 = a_out / lam_w)."""
     return Config(
-        data=DataConfig(task="linear_teacher", P=P, D_in=m, n_latents=2, teacher="gaussian"),
-        net=NetConfig(N=N, L=1, phi="id", init="prior"),
-        train=TrainConfig(optimizer="sgld", beta=beta, rate_lambda=r, weight_lambda=lam_w),
+        data=DataConfig(
+            task="linear_teacher", P=RING["P"], D_in=RING["D_in"], n_latents=2, teacher="gaussian"
+        ),
+        net=NetConfig(N=RING["N"], L=1, phi="id", init="prior"),
+        train=TrainConfig(
+            optimizer="sgld", beta=RING["beta"], rate_lambda=RING["r"], weight_lambda=RING["lam_w"]
+        ),
         spatial=SpatialConfig(
             d=1,
-            box=float(N),
-            input=PopulationSpec(kernel=KernelSpec(length_scale=0.0, amplitude=k0)),
-            hidden=PopulationSpec(kernel=KernelSpec(length_scale=ell, amplitude=1.0)),
-            output=PopulationSpec(kernel=KernelSpec(length_scale=0.0, amplitude=k1)),
+            box=float(RING["N"]),
+            input=PopulationSpec(kernel=KernelSpec(length_scale=0.0, amplitude=RING["a_in"])),
+            hidden=PopulationSpec(kernel=KernelSpec(length_scale=RING_ELL, amplitude=1.0)),
+            output=PopulationSpec(kernel=KernelSpec(length_scale=0.0, amplitude=RING["a_out"])),
+            min_rel_eig=RING_MIN_REL_EIG,
             parametrisation=parametrisation,
         ),
         device="cpu",
@@ -1064,33 +1089,65 @@ def sampled_kernel(pop, parametrisation: str) -> np.ndarray:
     return (S @ S).numpy()
 
 
+def ring_master_error(parametrisation: str, rule: str) -> tuple[float, int]:
+    """max |C + delta I - ansatz_free_kernel| / max |.| for a run with `parametrisation`, the
+    spatial solve using the spectrum of `rule` (eq. spectrum-source: the right rule is
+    rule = parametrisation); also the number of hidden eigenvalues the rule floors."""
+    cfg = ring_config(parametrisation)
+    ds = make_dataset(cfg.data, torch.device("cpu"), torch.float64)
+    D_in, D_out = task_dims(cfg.data)
+    spaces = build_spaces(cfg.spatial, m=D_in, N=RING["N"], L=1, n_out=D_out)
+    consts = fct.meanfield.network_constants(
+        RING["beta"], RING["lam_w"], RING["r"], RING["P"], D_out
+    )
+    kernels = [sampled_kernel(pop, rule) for pop in (spaces[0].pre, spaces[0].post, spaces[1].post)]
+    p = spatial_problem(
+        ds.x.numpy(), ds.y.numpy(), kernels[0], [kernels[1]], kernels[2],
+        s0=consts["prior_scale"], g=1.0, alpha=consts["alpha"], lam_r=consts["rate_tilt"],
+        c=consts["learning_prefactor"], gamma=0.0,
+    )  # fmt: skip
+    C, _ = sp_solve(p)
+    Ct = lt.ansatz_free_kernel(cfg, ds)
+    delta = consts["alpha"] / RING["a_out"]
+    floored = int(spaces[0].post.report.n_floored) if rule == "penalty" else 0
+    return np.abs(C[0] + delta * np.eye(RING["P"]) - Ct).max() / np.abs(Ct).max(), floored
+
+
 def check_ring_master() -> list[Row]:
-    """L = 1, gamma = 0, ring (N = 16, P = 8): C + (alpha / mu) I against
-    linear_theory.ansatz_free_kernel (eq:master), with the spectrum each parametrisation samples."""
+    """L = 1, gamma = 0, ring (N = 16, P = 8): C + (alpha / a_out) I against
+    linear_theory.ansatz_free_kernel (eq:master), with the spectrum each parametrisation samples;
+    the swapped rule must fail; and the penalty's law is N(0, M^-1) with M from
+    fct.spatial.penalty_matrix, i.e. M S_floored^2 = I."""
     rows = []
-    N, P, m, beta, r, lam_w, k0, k1 = 16, 8, 4, 3.0, 0.3, 1.5, 1.2, 0.8
+    N = RING["N"]
     for param in ("penalty", "whitened"):
-        cfg = ring_config(N, P, m, beta, r, lam_w, k0, k1, ell=2.0, parametrisation=param)
-        ds = make_dataset(cfg.data, torch.device("cpu"), torch.float64)
-        D_in, D_out = task_dims(cfg.data)
-        spaces = build_spaces(cfg.spatial, m=D_in, N=N, L=1, n_out=D_out)
-        K_in, K_hid = sampled_kernel(spaces[0].pre, param), sampled_kernel(spaces[0].post, param)
-        K_out = sampled_kernel(spaces[1].post, param)
-        alpha = lam_w * P * D_out / beta  # eq. constants
-        X, Y = ds.x.numpy(), ds.y.numpy()
-        p = spatial_problem(X, Y, K_in, [K_hid], K_out, s0=1 / lam_w, g=1.0, alpha=alpha,
-                            lam_r=r, c=lam_w / 2, gamma=0.0)  # fmt: skip
-        C, _ = sp_solve(p)
-        Ct = lt.ansatz_free_kernel(cfg, ds)
-        hidden = spaces[0].post
-        floored = int(hidden.report.n_floored)
-        if param == "penalty":  # the floored spectrum is max(lam_q, floor), linear_theory's rule
-            rule = np.maximum(np.linalg.eigvalsh(hidden.K.numpy()), hidden.report.floor)
-            rows.append(("spatial: penalty samples eig(S_floored^2) = max(eig K, floor)",
-                         np.abs(np.sort(p.lams[0]) - rule).max() / rule.max(), 1e-13))  # fmt: skip
-        rows.append(((f"spatial: L=1, gamma=0 ring = ansatz_free_kernel (eq:master), {param} "
-                      f"({floored} of {N} hidden eigenvalues floored)"),
-                     np.abs(C[0] + alpha / k1 * np.eye(P) - Ct).max() / np.abs(Ct).max(), 1e-9))  # fmt: skip
+        err, floored = ring_master_error(param, param)
+        name = (
+            f"spatial: L=1, gamma=0 ring = ansatz_free_kernel (eq:master), {param} "
+            f"({floored} of {N} hidden eigenvalues floored)"
+        )
+        rows.append((name, err, RING_TOL))
+    for param, swapped in (("penalty", "whitened"), ("whitened", "penalty")):
+        err, _ = ring_master_error(param, swapped)
+        name = (
+            f"spatial: a {param} run solved with the {swapped} spectrum misses "
+            f"ansatz_free_kernel by {err:.1e} (must exceed {SWAP_MIN_ERROR:g})"
+        )
+        rows.append((name, 0.0 if err > SWAP_MIN_ERROR else 1.0, 0.0))
+    cfg = ring_config("penalty")
+    D_in, D_out = task_dims(cfg.data)
+    hidden = build_spaces(cfg.spatial, m=D_in, N=N, L=1, n_out=D_out)[0].post
+    M, report = penalty_matrix(hidden.K, RING_MIN_REL_EIG)
+    S2 = hidden.S_floored @ hidden.S_floored
+    eye = torch.eye(N, dtype=F64)
+    rows.append(("spatial: penalty law N(0, M^-1): penalty_matrix(K) S_floored^2 = I",
+                 torch.linalg.matrix_norm(M @ S2 - eye).item(), 1e-10))  # fmt: skip
+    rows.append(("spatial: Population.M is penalty_matrix(K) (the law the run trains with)",
+                 (torch.linalg.matrix_norm(hidden.M - M) / torch.linalg.matrix_norm(M)).item(),
+                 1e-14))  # fmt: skip
+    rule = np.maximum(np.linalg.eigvalsh(hidden.K.numpy()), report.floor)
+    rows.append(("spatial: penalty samples eig(S_floored^2) = max(eig K, floor)",
+                 np.abs(np.linalg.eigvalsh(S2.numpy()) - rule).max() / rule.max(), 1e-13))  # fmt: skip
     return rows
 
 
@@ -1165,6 +1222,17 @@ def shared_basis_problem(L, gamma, lam_r, y_scale=1.0, seed=5, N=7):
     return p, U, x, y
 
 
+def null_mode_tilts(p: SpatialProblem, y_dead: np.ndarray) -> np.ndarray:
+    """h_(l,k) of the x_k = 0 modes (eq. scalar-K): h_L = sum_o mu_o (-2c y_ok / alpha^2 +
+    gamma / (D_out alpha)), h_l = s <lam_(l+1) (lam_(l+1) h_(l+1) + lam_r)>; (L, n_dead)."""
+    h = np.zeros((p.L, y_dead.shape[1]))
+    h[-1] = p.mu @ (-2 * p.c * y_dead / p.alpha**2 + p.gamma / (p.mu.size * p.alpha))
+    for l in reversed(range(p.L - 1)):
+        lam = p.lams[l + 1][:, None]
+        h[l] = p.s * np.mean(lam * (lam * h[l + 1] + p.lam_r), axis=0)
+    return h
+
+
 def check_scalar_oracle() -> list[Row]:
     """The matrix solve of (a_K)-(c_K) against the per-mode scalar equations (eq. scalar-K),
     L = 1, 2, 3, gamma > 0, general K_out, different K_l per layer; and at L = 1, gamma = 0 with
@@ -1181,8 +1249,14 @@ def check_scalar_oracle() -> list[Row]:
         e_c = np.abs(np.diagonal(Cd, axis1=1, axis2=2) - c_or).max() / np.abs(c_or).max()
         live = x > 0  # the x = 0 mode has c = 0 and the null-block tilt
         e_h = np.abs(np.diagonal(Gd, axis1=1, axis2=2)[:, live] - h_or[:, live]).max()
+        dead = ~live
+        h_null = null_mode_tilts(p, y[:, dead])  # the closed-form recursion of eq. scalar-K
+        h_mat = np.diagonal(Gd, axis1=1, axis2=2)[:, dead]
+        e_null = max(np.abs(h_null - h_mat).max(), np.abs(h_or[:, dead] - h_mat).max())
         rows += [
             (f"spatial: C, Chat diagonal in the shared basis, L={L}", off, 1e-12),
+            (f"spatial: x_k = 0 null-mode tilts (closed form, oracle) = lifted matrix solve, L={L}",
+             e_null / np.abs(h_mat).max(), 1e-12),
             (f"spatial: scalar oracle (scipy root) = matrix solve: c_(l,k), L={L}", e_c, 1e-10),
             (f"spatial: scalar oracle = matrix solve: h_(l,k), L={L}",
              e_h / np.abs(h_or[:, live]).max(), 1e-9),

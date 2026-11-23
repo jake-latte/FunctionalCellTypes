@@ -51,13 +51,16 @@ the readout determinant term gamma = D_out/N, and the spectrum the run samples.
    eigenbasis (any lambda_r, gamma) and is the scalar oracle at y = 0. The closed form is
    C_l = s0 s^(l-1) prod_k <lambda^2>_k C0, i.e. the K-weighted kernel grows by
    <lambda^2> = Tr K^2 / N per layer, not <lambda>^2.
-4. The shared-basis (oracle) condition with a general K_out is stronger than "YY^T diagonal":
-   each rotated column y_o must lie along a single data mode u_k.
+4. With a general K_out the shared-basis (oracle) condition is stronger than "YY^T diagonal".
+   A sufficient condition, the one the rows use, is that each rotated column y_o lies along a
+   single data mode u_k. It is not necessary: within each group of equal mu_o the A_o coincide,
+   so it is enough that sum_{o in group} y_o y_o^T is diagonal in {u_k}.
 5. range(C0) = range(X K_in X^T), smaller than range X if K_in is singular (possible under
    "whitened", never under "penalty", whose floored kernels are positive definite).
 6. The relation to eq:master holds for scalar K_out only (eq:master has k1 I), with
    delta = alpha / a_out, B = -Chat_1, Ctilde = C_1 + delta I. Its uniqueness proposition needs
-   every lambda_q > 0 on the range block.
+   every lambda_q > 0 on the range block, and gives uniqueness among the normalisable fixed points
+   (all Sigma_q > 0) only.
 7. predicted_spectra is the L = 1, gamma = 0, shared-basis solution at the run's finite P and N;
    "N -> infinity" enters only through gamma = D_out/N -> 0 (and the validity of mean field).
 
@@ -88,3 +91,37 @@ lambda = 1 limit, iteration and Anderson unchanged) holds as written.
 The rows compare the note with its own numpy reference. When W2's spectral `LinearProblem` lands,
 point `check_spatial_stationarity`, `check_scalar_oracle` and `check_ring_master` at the code
 (the numpy reference then becomes the oracle), as the program says.
+
+## Review round 1 (review of 9910dc7: no errors in the equations; these fixes)
+1. eq:spectrum-source was effectively untested: on the old ring (ell = 2, min_rel_eig = 1e-6)
+   the floor moved C by about 3e-13, so a swapped rule passed at tol 1e-9. Now:
+   - the ring has ell = 3 sites and min_rel_eig = 0.05 (11 of 16 hidden eigenvalues floored
+     under the penalty), where the two spectra differ by 3.5e-3, and the tolerance is 1e-12;
+   - two new rows solve each run with the other parametrisation's spectrum and require a miss
+     above 1e-6 (they miss by 1.7e-3);
+   - a new row checks that the penalty law is N(0, M^-1): `penalty_matrix(K)` times S_floored^2
+     is I (1.4e-14), and another that Population.M is that matrix (exact);
+   - the whitened row's label now reports 0 floored eigenvalues.
+   Mutation (`sampled_kernel` with the rule swapped, `tmp/swapped_rule.txt`): both
+   ansatz_free_kernel rows FAIL at 1.70e-3 (tol 1e-12), and both swap rows FAIL (the "swapped"
+   solve then matches to 2e-15); the M and spectrum rows are unaffected, as they should be.
+2. "The iteration": the error estimates and the learned part carry over as algorithms, but their
+   constants (estimate/error ratio 0.85-5.4 behind LEARNED_ERROR_FACTOR, round-off behind
+   LEARNED_FLOOR_EPS) were measured at lambda = 1; the note now says to re-measure them on
+   spatial problems (W2).
+3. New row: the x_k = 0 null-mode tilts of eq:scalar-K (closed-form recursion and oracle) against
+   the lifted matrix solve, L = 1, 2, 3: <= 1.3e-15.
+4. The table says the Y = 0, lambda_r = gamma = 0 closed-form rows are close to definitional (at
+   zero tilt (a_K) is the prior), the independent content being the dense-prior row.
+5. Wording: the abstract says the spatial rows compare with an independent numpy reference, not
+   the code; prop:unique gives uniqueness among normalisable fixed points; item 4 above.
+6. Naming: the ring's amplitudes are a_in, a_out (the theory's k0, k1 are these over lambda_w);
+   alpha, c, s0 and the rate tilt come from fct.meanfield.network_constants.
+7. Style: vectorised permutation; a comment on why sp_lift_tilts keeps its own looped (b_K);
+   b_rr/b_rn/b_nn in the comprehension; sp_iterate raises if the prior is not normalisable; defs
+   instead of assigned lambdas in the spatial code; the coverage list names the dS/dC, range(C0),
+   swap, M, null-mode and Y = 0 (gamma > 0) rows.
+
+Rerun: check script 119/119 (55 spatial rows); pytest tests/test_linear_meanfield_note_checks.py
+2 passed (18 s); latexmk compiles, no undefined references, only the two older overfull boxes;
+ruff check and ruff format --check clean; no change under fct/.
