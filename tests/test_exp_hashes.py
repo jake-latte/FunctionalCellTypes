@@ -29,7 +29,11 @@ scripts/regenerate_meanfield_fixtures.py, which rewrites the solve lists only an
 anything else of a pin moved. Dropping the `meanfield.n_points: 100` pins from the presets that
 had them moved only the solve hashes of their phi = id (exact linear) settings, which take every
 point, by the same rewrite; their sampled settings still take SAMPLED_DEFAULT_POINTS (100), and an
-unset n_points hashes as that value, so those hashes did not move. A renamed or
+unset n_points hashes as that value, so those hashes did not move. When the exact linear solve
+took the spatial prior, `fct.config.SPATIAL_MEANFIELD_VERSION` entered the solve hash of every
+config with a spatial section: the solve pins of the seven spatial presets (linear_ring*,
+phase_transition, spatial_*) moved, and no other pin and no train hash did (no spatial solve had
+ever been cached: the solver refused them before writing). A renamed or
 restructured experiment must not move any of them, or finished runs would be taken for stale.
 """
 

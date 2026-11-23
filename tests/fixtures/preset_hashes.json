@@ -959,8 +959,8 @@
    "e1c358665490"
   ],
   "solve": [
-   "64686d6c03f8",
-   "f620aeed600d"
+   "58b96d168eba",
+   "c4d0edab3e2e"
   ],
   "relpaths": [
    "linear_teacher/s0000_N4",
@@ -978,11 +978,11 @@
    "734fad77c647"
   ],
   "solve": [
-   "1301be6d860c",
-   "111fc6086836",
-   "a6db60e6aea6",
-   "4a1428ac15d1",
-   "95942d4101eb"
+   "fb9ccb33c675",
+   "eaa198f8ff49",
+   "f269168a13bc",
+   "fcef8d4b8acb",
+   "c6af0785cccb"
   ],
   "relpaths": [
    "linear_teacher/s0000_N64",
@@ -1022,30 +1022,30 @@
    "c0ad9bc29031"
   ],
   "solve": [
-   "df3159deaeba",
-   "39a9ec6606b7",
-   "ee4ce542f33d",
-   "bff27625f983",
-   "8249670f18ab",
-   "102796aedbb9",
-   "0fab06ce939f",
-   "751a4baf65b2",
-   "278e87024433",
-   "fff64916bc7e",
-   "2a727affeb7d",
-   "44a5ad732209",
-   "0bb46c0d2baa",
-   "c98f5ddff437",
-   "1e1ce52886ef",
-   "0279fc66a855",
-   "bed4dd66f467",
-   "5f061540fb6e",
-   "5315c595e8e5",
-   "b70bbb7340d3",
-   "2876658b9366",
-   "d995bfac72ee",
-   "f8ddd1ffe48e",
-   "34f90bd06a0c"
+   "68d207dafd10",
+   "7559bba50261",
+   "e6b6e8f41eb5",
+   "5083cd3d5c34",
+   "befcb703f3c9",
+   "9d18081f3526",
+   "58d70b6463ea",
+   "d9a5e9edf20d",
+   "b127fc83be42",
+   "794a849ed3ac",
+   "af049684c211",
+   "eff584233145",
+   "e2c66c0e2b81",
+   "4340daea3eaf",
+   "d0c010db6a78",
+   "8b082eb49b98",
+   "f6694587681f",
+   "584cde1017b0",
+   "ded9a35727c9",
+   "6ad7d10c4039",
+   "fbde1f74681e",
+   "d3698309bf13",
+   "ef9b810335e8",
+   "defb2244f99c"
   ],
   "relpaths": [
    "linear_teacher/s0000_phiid_n_latents2_length_scale0.05",
@@ -1100,26 +1100,26 @@
    "a1941fc664e2"
   ],
   "solve": [
-   "7ea596a2eab5",
-   "f3a4483dfa8c",
-   "0e6a3960ff27",
-   "c7ec2180b897",
-   "01f79a69f1de",
-   "f1a7c3235185",
-   "f1cd0814d75c",
-   "08f24410d79d",
-   "8e2f493e8362",
-   "92d8e0a7184f",
-   "76ac41d2c168",
-   "46b7efb739cd",
-   "b0ca5540fced",
-   "a85c2ba2c92e",
-   "bc9251f0da50",
-   "82da533edc8b",
-   "98d2eca345e0",
-   "3d1a98072817",
-   "1e56729326d8",
-   "817e09e98c54"
+   "356b17e58429",
+   "e973fcb97557",
+   "0863f7a3d8a9",
+   "c28c7f821f21",
+   "e0bd5da20347",
+   "026b77858842",
+   "9eeb5ad6ad21",
+   "682b3f2c9c40",
+   "47b786935e9a",
+   "3c89056a346e",
+   "aa2c14a26bc2",
+   "60a33a049907",
+   "f9da07fa4132",
+   "24f8e604bd2c",
+   "d04d2856c3ea",
+   "df50a67d5c1c",
+   "06346b963806",
+   "6a1d6c4e6eca",
+   "01bdd9a62abe",
+   "0d1550c2c6a9"
   ],
   "relpaths": [
    "linear_teacher/s0000_d1_lambda_max0.1",
@@ -1151,7 +1151,7 @@
    "80c3e7460a44"
   ],
   "solve": [
-   "2c6c99d738a6"
+   "8d9061980ed2"
   ],
   "relpaths": [
    "linear_teacher/s0000_beta10"
@@ -1167,10 +1167,10 @@
    "14a451bc9ef2"
   ],
   "solve": [
-   "c4e41d333054",
-   "2db0d3219287",
-   "4e402dbb4f83",
-   "ac4cd0b09c71"
+   "55c93431816c",
+   "e4c607a4fe26",
+   "d27bbf2da0b4",
+   "e11b85caf4ae"
   ],
   "relpaths": [
    "linear_teacher/s0000_parametrisationpenalty_lr3.75e-05",
@@ -1186,7 +1186,7 @@
    "15d32e320376"
   ],
   "solve": [
-   "4d1a5cad8695"
+   "dd96373eeb80"
   ],
   "relpaths": [
    "linear_teacher/s0000_beta10"

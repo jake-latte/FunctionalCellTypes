@@ -64,6 +64,12 @@ SGLD_STEP_VERSIONS = (1, 2)
 # point unless meanfield.n_points says otherwise.
 MEANFIELD_ACTION_VERSION = 2
 
+# Version of the spatial exact linear solve (`fct.spatial_meanfield` and the spectral path of
+# `fct.linear_meanfield`), folded into the hash that holds the meanfield section only when the
+# config sets `spatial`: a fix to the spatial solve invalidates the spatial solves alone, and no
+# hash of a config without a spatial prior carries it.
+SPATIAL_MEANFIELD_VERSION = 1
+
 
 def reject_latent_range(data: Any) -> None:
     """ValueError naming the replacement fields if `data` (a raw mapping) carries the removed
@@ -757,7 +763,8 @@ class Config(StrictModel):
 
         The top-level `dtype` is always folded in: it changes every artefact's numbers but
         belongs to no section. So is `MODEL_VERSION` when "net" is among the sections,
-        `MEANFIELD_ACTION_VERSION` when "meanfield" is, and the
+        `MEANFIELD_ACTION_VERSION` when "meanfield" is (and `SPATIAL_MEANFIELD_VERSION` with it
+        when `spatial` is set), and the
         loss version when "train" is (`hashed_loss_version`: `RATE_FREE_LOSS_VERSION` without a
         rate penalty), and for SGLD `sgld_step_version` (`SGLD_STEP_VERSION`; pass 1 for the hash
         a run of the old rule was stamped with, which lacks the key). `train.optimizer` /
@@ -787,6 +794,8 @@ class Config(StrictModel):
         if "meanfield" in sections:
             hashed["meanfield"] = self.meanfield.hash_payload(self.net.phi)
             hashed["meanfield_action_version"] = MEANFIELD_ACTION_VERSION
+            if self.spatial is not None:
+                hashed["spatial_meanfield_version"] = SPATIAL_MEANFIELD_VERSION
         if "net" in sections:  # the forward pass belongs to the net section
             hashed["model_version"] = MODEL_VERSION
         if "train" in sections:  # the loss definition lives in the train section
