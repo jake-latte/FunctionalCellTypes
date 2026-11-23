@@ -343,6 +343,11 @@ class LinearProblem:
     spatial: SpatialKernels | None = None
 
     def __post_init__(self) -> None:
+        P = self.Y.shape[0]
+        if tuple(self.Phi0.shape) != (P, P):
+            raise ValueError(
+                f"Phi0 must be P x P with P = {P} the rows of Y, got {tuple(self.Phi0.shape)}"
+            )
         if self.spatial is None:
             return
         if len(self.spatial.hidden) != self.L:

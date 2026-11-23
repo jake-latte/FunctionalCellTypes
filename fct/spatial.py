@@ -63,6 +63,7 @@ from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Annotated, Literal, Self
 
+import numpy as np
 import torch
 from pydantic import Field, model_validator
 
@@ -341,6 +342,74 @@ def penalty_matrix(K: torch.Tensor, min_rel_eig: float) -> tuple[torch.Tensor, F
         floor=floor,
     )
     return M, report
+
+
+CIRCULANT_TOL = 1e-10  # relative agreement required between the FFT of row 0 and eigvalsh
+SYMMETRY_TOL = 1e-12  # relative: max |K - K^T| allowed of a kernel
+
+
+def _to_numpy(x: np.ndarray | torch.Tensor, name: str) -> np.ndarray:
+    """A finite float64 numpy copy of an array or tensor; NaN or inf raise."""
+    if isinstance(x, torch.Tensor):
+        x = x.detach().cpu().numpy()
+    a = np.asarray(x, dtype=np.float64)
+    if not np.isfinite(a).all():
+        raise ValueError(f"{name} must be finite; it has {int((~np.isfinite(a)).sum())} NaN/inf")
+    return a
+
+
+def _circulant_spectrum(name: str, A: np.ndarray | torch.Tensor) -> np.ndarray:
+    """The DFT-order spectrum of a symmetric circulant matrix: the FFT of its first row, checked
+    against `eigvalsh` so that a matrix that is not translation invariant fails loudly."""
+    A = _to_numpy(A, name)
+    if A.ndim != 2 or A.shape[0] != A.shape[1]:
+        raise ValueError(f"{name} must be square, got shape {A.shape}")
+    scale = max(np.abs(A).max(), np.finfo(float).tiny)
+    asymmetry = np.abs(A - A.T).max()
+    if asymmetry > SYMMETRY_TOL * scale:
+        raise ValueError(f"{name} is not symmetric: max |{name} - {name}^T| = {asymmetry:.3g}")
+    lam = np.fft.fft(A[0]).real
+    discrepancy = np.abs(np.sort(lam) - np.linalg.eigvalsh(A)).max()
+    if discrepancy > CIRCULANT_TOL * max(np.abs(lam).max(), np.finfo(float).tiny):
+        raise ValueError(
+            f"{name} is not circulant: the FFT of its first row misses its spectrum by "
+            f"{discrepancy:.3g}"
+        )
+    # A symmetric circulant has lam_q = lam_{-q}; averaging with the reflection removes the
+    # round-off difference, so every prediction is exactly even in q.
+    return 0.5 * (lam + np.roll(lam[::-1], 1))
+
+
+def _drop_round_off(lam: np.ndarray) -> np.ndarray:
+    """Negatives above -`NEGATIVE_RTOL` times the largest magnitude are round-off and set to 0, as
+    `fct.spatial` treats them when it builds the run's prior; a more negative one is an error."""
+    scale = max(np.abs(lam).max(), np.finfo(float).tiny)
+    if lam.min() < -NEGATIVE_RTOL * scale:
+        raise ValueError(f"K has a negative eigenvalue {lam.min():.3g}; it is not a covariance")
+    # -1e-16 lam_0 at the Nyquist tail of a wrapped Gaussian is FFT round-off, not structure.
+    return np.maximum(lam, 0.0)
+
+
+def ring_spectrum(K: np.ndarray | torch.Tensor) -> np.ndarray:
+    """lam_q, q = 0..N-1 in DFT order, of a symmetric circulant kernel (negative round-off set to
+    0, a clearly negative eigenvalue an error)."""
+    return _drop_round_off(_circulant_spectrum("K", K))
+
+
+def sampled_spectrum(pop: "Population", floored: bool, ring: bool) -> np.ndarray:
+    """The N eigenvalues of the kernel a population's weights are sampled from: K's own
+    (`floored` False: the whitened parametrisation, or the exact kernel) or, under the penalty,
+    those of the prior N(0, M^{-1}), which `penalty_matrix` floors at report.floor = min_rel_eig
+    times the top eigenvalue of K as built (after any lambda_max rescaling). They are computed
+    from K and the floor, not by inverting M, which would lose log10(1 / min_rel_eig) digits on
+    the coarse modes. A `ring` (translation-invariant K) gets the exact DFT spectrum in DFT order,
+    with lam_q = lam_{-q} bit-identical, so equal eigenvalues group exactly; any other K gets
+    `eigvalsh`, ascending."""
+    if ring:
+        lam = ring_spectrum(pop.K)
+    else:
+        lam = _drop_round_off(np.linalg.eigvalsh(_to_numpy(pop.K, "K")))
+    return np.maximum(lam, pop.report.floor) if floored else lam
 
 
 # --------------------------------------------------------------------------- layers

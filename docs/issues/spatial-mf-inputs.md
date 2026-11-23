@@ -44,3 +44,19 @@ floored spectrum under the penalty. Not wired into `run_meanfield` / `exp` (W4).
 `tests/test_spatial_meanfield_inputs.py` (12 passed); `test_linear_theory.py`, `test_linear_spatial.py`,
 `test_teacher_variants.py` (173 passed with it); `tests/test_exp_hashes.py` (64 passed); `ruff check`
 and `ruff format --check` clean.
+
+## Review round 1 (fixes)
+- The random-embedding test now has floored modes in the input, hidden and output populations
+  (min_rel_eig 0.3), asserts they exist, and asserts the penalty and whitened K_in and K_out differ.
+  Mutation: `sampled_kernel` ignoring `floored` now fails the penalty case (it passed before).
+- `spatial_meanfield_inputs(cfg, dataset, n_points=None)` builds Phi0 on the first n_points points;
+  tested with n_points < P. `LinearProblem.__post_init__` refuses a Phi0 that is not P x P with P
+  the rows of Y (a shape check only; the non-spatial path is otherwise unchanged).
+- Test docstring corrected; the ring path is also compared with eigvalsh of the sampled kernel
+  rebuilt from K and the floor in the test.
+- Whitened kernels are S S (the kernel sampled); the symmetrisation is applied to that product only.
+- `sampled_spectrum`, `ring_spectrum` and their helpers moved to `fct/spatial.py`; `linear_theory`
+  imports them (`lt.ring_spectrum` still exists). `floored` is computed once; the dataset check is
+  `meanfield._check_dataset_sizes`; `lin.F64` is used; the tests' dict is `CPU64`.
+- Ran: the new file (14), test_linear_theory, test_linear_ring, test_linear_without_ansatz,
+  test_linear_spatial, test_linear_meanfield (212 passed together), test_exp_hashes (passed), ruff.

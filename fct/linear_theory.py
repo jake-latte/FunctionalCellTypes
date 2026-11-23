@@ -80,7 +80,12 @@ import torch
 
 from fct.config import Config
 from fct.data import task_dims
-from fct.spatial import NEGATIVE_RTOL, LayerSpace, Population, build_spaces
+from fct.spatial import (
+    LayerSpace,
+    build_spaces,
+    ring_spectrum,  # noqa: F401  (the theory's public name for it)
+    sampled_spectrum,
+)
 from fct.spectrum import autocorrelation, half_power_q, latent_basis
 from fct.tasks import Dataset
 
@@ -91,8 +96,6 @@ BISECT_STEPS = 200  # halvings of the root bracket: far below double precision a
 # error; above, round-off set to 0. A prior kernel is checked with `fct.spatial.NEGATIVE_RTOL`,
 # the tolerance the run trains with, so the theory never refuses a kernel the run accepted.
 NEGATIVE_EIG_TOL = 1e-12
-CIRCULANT_TOL = 1e-10  # relative agreement required between the FFT of row 0 and eigvalsh
-SYMMETRY_TOL = 1e-12  # relative: max |K - K^T| allowed of a kernel
 SCALAR_KERNEL_TOL = 1e-12  # relative: an input/output kernel must be amplitude * I to this
 ORTHONORMAL_TOL = 1e-10  # max |W^T W - c I| of an orthonormal teacher map, relative to max(1, c)
 CENTRED_MEAN_TOL = 1e-10  # max |column mean of Z| of centred latents, relative to max(1, max |Z|)
@@ -158,60 +161,6 @@ def _ring_spaces(cfg: Config) -> list[LayerSpace]:
         )
     m, n_out = task_dims(cfg.data)
     return build_spaces(cfg.spatial, m=m, N=cfg.net.N, L=1, n_out=n_out)
-
-
-def _circulant_spectrum(name: str, A: ArrayOrTensor) -> np.ndarray:
-    """The DFT-order spectrum of a symmetric circulant matrix: the FFT of its first row, checked
-    against `eigvalsh` so that a matrix that is not translation invariant fails loudly."""
-    A = _array(A, name)
-    if A.ndim != 2 or A.shape[0] != A.shape[1]:
-        raise ValueError(f"{name} must be square, got shape {A.shape}")
-    scale = max(np.abs(A).max(), np.finfo(float).tiny)
-    asymmetry = np.abs(A - A.T).max()
-    if asymmetry > SYMMETRY_TOL * scale:
-        raise ValueError(f"{name} is not symmetric: max |{name} - {name}^T| = {asymmetry:.3g}")
-    lam = np.fft.fft(A[0]).real
-    discrepancy = np.abs(np.sort(lam) - np.linalg.eigvalsh(A)).max()
-    if discrepancy > CIRCULANT_TOL * max(np.abs(lam).max(), np.finfo(float).tiny):
-        raise ValueError(
-            f"{name} is not circulant: the FFT of its first row misses its spectrum by "
-            f"{discrepancy:.3g}"
-        )
-    # A symmetric circulant has lam_q = lam_{-q}; averaging with the reflection removes the
-    # round-off difference, so every prediction is exactly even in q.
-    return 0.5 * (lam + np.roll(lam[::-1], 1))
-
-
-def _drop_round_off(lam: np.ndarray) -> np.ndarray:
-    """Negatives above -`NEGATIVE_RTOL` times the largest magnitude are round-off and set to 0, as
-    `fct.spatial` treats them when it builds the run's prior; a more negative one is an error."""
-    scale = max(np.abs(lam).max(), np.finfo(float).tiny)
-    if lam.min() < -NEGATIVE_RTOL * scale:
-        raise ValueError(f"K has a negative eigenvalue {lam.min():.3g}; it is not a covariance")
-    # -1e-16 lam_0 at the Nyquist tail of a wrapped Gaussian is FFT round-off, not structure.
-    return np.maximum(lam, 0.0)
-
-
-def ring_spectrum(K: ArrayOrTensor) -> np.ndarray:
-    """lam_q, q = 0..N-1 in DFT order, of a symmetric circulant kernel (negative round-off set to
-    0, a clearly negative eigenvalue an error)."""
-    return _drop_round_off(_circulant_spectrum("K", K))
-
-
-def sampled_spectrum(pop: Population, floored: bool, ring: bool) -> np.ndarray:
-    """The N eigenvalues of the kernel a hidden population's weights are sampled from: K's own
-    (`floored` False: the whitened parametrisation, or the exact kernel) or, under the penalty,
-    those of the prior N(0, M^{-1}), which `penalty_matrix` floors at report.floor = min_rel_eig
-    times the top eigenvalue of K as built (after any lambda_max rescaling). They are computed
-    from K and the floor, not by inverting M, which would lose log10(1 / min_rel_eig) digits on
-    the coarse modes. A `ring` (translation-invariant K) gets the exact DFT spectrum in DFT order, with
-    lam_q = lam_{-q} bit-identical, so equal eigenvalues group exactly; any other K gets
-    `eigvalsh`, ascending."""
-    if ring:
-        lam = ring_spectrum(pop.K)
-    else:
-        lam = _drop_round_off(np.linalg.eigvalsh(_array(pop.K, "K")))
-    return np.maximum(lam, pop.report.floor) if floored else lam
 
 
 def _scalar_kernel_amplitude(name: str, K: np.ndarray) -> float:

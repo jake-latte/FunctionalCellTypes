@@ -2,9 +2,10 @@
 output kernel and Phi0 are those of the kernels the run SAMPLES (K under "whitened", the floored
 prior S_floored^2 under "penalty").
 
-References that do not use the code under test: `linear_theory.network_parameters` (the ring's
-lam_q), the eigenvalues of `fct.spatial`'s own matrices (S_floored^2, K), and
-`linear_theory.ansatz_free_kernel` for the end-to-end solve.
+References: `linear_theory.network_parameters` and `ansatz_free_kernel` (which call the same
+`fct.spatial.sampled_spectrum` as the code under test, so they pin the ring's dictionary and the
+solve, not the spectrum rule) and, for the rule itself, eigenvalues computed here from
+`fct.spatial`'s K and its floor: eigvalsh of K, and of V max(lam, floor) V^T for the penalty.
 """
 
 import dataclasses
@@ -21,7 +22,7 @@ from fct.exp import get_setting, preset, setting_config, with_axes
 from fct.meanfield import config_linear_problem
 from fct.spatial import build_spaces
 
-F64 = {"device": "cpu", "dtype": torch.float64}
+CPU64 = {"device": "cpu", "dtype": torch.float64}
 PENALTY, WHITENED = 0, 3  # the diagonal settings of linear_ring_tiny
 
 
@@ -30,9 +31,10 @@ def tiny_ring(index: int) -> Config:
     return setting_config(exp, get_setting(exp, index))
 
 
-def phase_config(L: int = 1, parametrisation: str = "penalty") -> Config:
+def phase_config(L: int = 1, parametrisation: str = "penalty", min_rel_eig: float = 0.3) -> Config:
     """A small phase_transition setting: random embeddings, d = 2, lambda_max 0.5, every kernel
-    non-scalar (length scale 0.15)."""
+    non-scalar (length scale 0.15). `min_rel_eig` is large enough that every population has
+    floored modes, so that the penalty's kernels differ from K."""
     base = preset("phase_transition").model_copy(
         update={
             "N": 12, "P": 16, "device": "cpu", "lr": 0.01 / 12,
@@ -41,9 +43,15 @@ def phase_config(L: int = 1, parametrisation: str = "penalty") -> Config:
     )  # fmt: skip
     exp = with_axes(base, {"spatial.d": [2], "spatial.lambda_max": [0.5], "net.L": [L]})
     cfg = setting_config(exp, get_setting(exp, 0))
-    spatial = cfg.spatial.model_copy(update={"parametrisation": parametrisation})
+    spatial = cfg.spatial.model_copy(
+        update={"parametrisation": parametrisation, "min_rel_eig": min_rel_eig}
+    )
     net = cfg.net.model_copy(update={"init": "prior"}) if parametrisation == "whitened" else cfg.net
     return cfg.model_copy(update={"spatial": spatial, "net": net})
+
+
+def parametrisation_of(cfg: Config) -> str:
+    return cfg.spatial.parametrisation
 
 
 def dataset_of(cfg: Config):
@@ -63,20 +71,27 @@ def positive_sorted(eig: torch.Tensor) -> torch.Tensor:
 
 
 def sampled(pop, parametrisation: str) -> torch.Tensor:
-    """The kernel a population is sampled from, read off `fct.spatial`'s matrices."""
-    return pop.S_floored @ pop.S_floored if parametrisation == "penalty" else pop.K
+    """The kernel a population is sampled from, rebuilt here from K and the floor: K itself, or
+    V max(lam, floor) V^T under the penalty."""
+    if parametrisation == "whitened":
+        return pop.K
+    lam, V = torch.linalg.eigh(pop.K)
+    return (V * lam.clamp(min=pop.report.floor)) @ V.T
 
 
 @pytest.mark.parametrize("index", [PENALTY, WHITENED])
 def test_ring_spectrum_is_network_parameters_lambda_with_multiplicity(index):
     cfg = tiny_ring(index)
     ds = dataset_of(cfg)
-    lam = torch.as_tensor(lt.network_parameters(cfg, ds).lam, **F64)
+    lam = torch.as_tensor(lt.network_parameters(cfg, ds).lam, **CPU64)
     spec = sm.spatial_meanfield_inputs(cfg, ds).kernels.hidden[0]
     ref = positive_sorted(lam)
     got = expanded(spec, cfg.net.N)
     assert got.shape == ref.shape
     assert (got - ref).abs().max() < 1e-12
+    pop = build_spaces(cfg.spatial, m=4, N=cfg.net.N, L=1, n_out=4)[0].post
+    direct = positive_sorted(torch.linalg.eigvalsh(sampled(pop, parametrisation_of(cfg))))
+    assert (got - direct).abs().max() < 1e-10
     # The ring's eigenvalues are grouped exactly: N / 2 + 1 distinct values, not N.
     assert spec.values.numel() <= cfg.net.N // 2 + 1
 
@@ -88,7 +103,9 @@ def test_random_embedding_spectra_and_kernels_are_the_sampled_ones(parametrisati
     m, n = task_dims(cfg.data)
     spaces = build_spaces(cfg.spatial, m=m, N=cfg.net.N, L=1, n_out=n)
     inp, hidden, out = spaces[0].pre, spaces[0].post, spaces[1].post
-    assert (out.K - out.K[0, 0] * torch.eye(n, **F64)).abs().max() > 1e-3  # non-scalar
+    for pop in (inp, hidden, out):
+        assert pop.report.n_floored > 0  # the penalty's kernel is not K in any population
+    assert (out.K - out.K[0, 0] * torch.eye(n, **CPU64)).abs().max() > 1e-3  # non-scalar
     inputs = sm.spatial_meanfield_inputs(cfg, ds)
     ref = positive_sorted(torch.linalg.eigvalsh(sampled(hidden, parametrisation)))
     got = expanded(inputs.kernels.hidden[0], cfg.net.N)
@@ -98,6 +115,9 @@ def test_random_embedding_spectra_and_kernels_are_the_sampled_ones(parametrisati
     rebuilt = (K_out.eigvecs * K_out.eigvals) @ K_out.eigvecs.T
     assert (rebuilt - sampled(out, parametrisation)).abs().max() < 1e-10
     assert (inputs.K_in - sampled(inp, parametrisation)).abs().max() < 1e-12
+    other = "whitened" if parametrisation == "penalty" else "penalty"
+    assert (sampled(inp, other) - sampled(inp, parametrisation)).abs().max() > 1e-3
+    assert (sampled(out, other) - sampled(out, parametrisation)).abs().max() > 1e-3
     X = ds.x.to(torch.float64)
     expected = X @ sampled(inp, parametrisation) @ X.T / m
     assert (inputs.Phi0 - expected).abs().max() < 1e-10
@@ -182,6 +202,27 @@ def test_l1_solve_from_the_inputs_is_the_ansatz_free_kernel(index):
     prob = dataclasses.replace(prob, Phi0=inputs.Phi0, spatial=inputs.kernels, gamma=0.0)
     C = lin.solve_linear(prob, settings).Phi[0]
     net = lt.network_parameters(cfg, ds)
-    C_tilde = torch.as_tensor(lt.ansatz_free_kernel(cfg, ds), **F64)
-    err = (C + net.delta * torch.eye(net.P, **F64) - C_tilde).norm() / C_tilde.norm()
+    C_tilde = torch.as_tensor(lt.ansatz_free_kernel(cfg, ds), **CPU64)
+    err = (C + net.delta * torch.eye(net.P, **CPU64) - C_tilde).norm() / C_tilde.norm()
     assert err < 1e-8
+
+
+def test_phi0_is_built_on_the_first_n_points():
+    cfg = phase_config()
+    ds = dataset_of(cfg)
+    full = sm.spatial_meanfield_inputs(cfg, ds)
+    part = sm.spatial_meanfield_inputs(cfg, ds, n_points=5)
+    assert part.Phi0.shape == (5, 5)
+    assert (part.Phi0 - full.Phi0[:5, :5]).abs().max() < 1e-12
+    for bad in (0, cfg.data.P + 1):
+        with pytest.raises(ValueError, match="n_points"):
+            sm.spatial_meanfield_inputs(cfg, ds, n_points=bad)
+
+
+def test_linear_problem_refuses_a_phi0_of_other_points_than_y():
+    cfg = tiny_ring(PENALTY)
+    ds = dataset_of(cfg)
+    prob, _ = config_linear_problem(cfg.model_copy(update={"spatial": None}), ds)
+    inputs = sm.spatial_meanfield_inputs(cfg, ds, n_points=5)
+    with pytest.raises(ValueError, match="Phi0"):
+        dataclasses.replace(prob, Phi0=inputs.Phi0)
