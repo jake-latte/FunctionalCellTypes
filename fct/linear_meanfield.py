@@ -64,7 +64,8 @@ eigenvalues), and at round-off, where the ratios are noise. Under acceleration t
 fall faster than ρ per sweep, so their ratios would understate the error; the estimate is then
 residual / min |μ| (`picard_amplification`), μ the Ritz values of J - I (J the Jacobian of the
 Picard map) on the span of the memory's iterate differences: residual · ||(I - J)⁻¹|| to first
-order, residual / (1 - ρ) for one real slow mode. NaN at the first sweep.
+order, residual / (1 - ρ) for one real slow mode. It is a diagnostic, not a bound
+(`picard_amplification`).
 
 The learned part. `Sweep.learned` is ||Φ_l - Φ_prior,l|| / ||Φ_l||, the part of the kernels the
 data moved, against the saddle point without data Φ_prior: the same iteration at Y = 0
@@ -74,13 +75,14 @@ absolute, not relative: the data solve and the Y = 0 solve converge along the sa
 direction, so their errors cancel in the difference only if both stop at the same point of their
 convergence (the same sweep, at the same residual); then it is much smaller than the kernels'
 error (tested against a per-mode oracle), otherwise it keeps an error of order linear_tol.
-Extrapolated sweeps do not converge geometrically; with weak data the two accelerated solves
-still take nearly the same path and much of the cancellation survives (measured: a relative
-4.5e-6 on a learned part of 1e-7, against 3.4e-8 without acceleration, both far below the
-kernels' own errors), but it is not guaranteed. Its
-round-off is resolved only above `learned_floor` = LEARNED_FLOOR_EPS · eps; below it the answer
-is the saddle point without data to working precision, which `solve_linear` warns about
-(PriorToWorkingPrecisionWarning). If the Y = 0 solve does not converge, the learned part is
+Extrapolated sweeps do not converge geometrically, so the cancellation is not guaranteed under
+acceleration (with weak data the two accelerated solves take nearly the same path and much of
+it survives; tests/test_linear_anderson.py bounds it on one problem). So the learned part is
+`learned_resolved` only above `learned_floor(error)`: LEARNED_ERROR_FACTOR times the error
+estimates of the two solves added (`solver_error`), and never below the round-off
+LEARNED_FLOOR_EPS · eps. At or below it the answer is the saddle point without data to the
+precision of the solves, which `solve_linear` warns about (PriorToWorkingPrecisionWarning).
+If the Y = 0 solve does not converge, the learned part is
 undefined (NaN, `Sweep.prior_converged` False), `reference_saddle` warns
 (ReferenceSolveFailedWarning) and the data solve goes on.
 """
@@ -110,12 +112,22 @@ MAX_INF_IN_WINDOW = 50
 # XXᵀ/D_in (P > D_in) come out of eigh at about P · eps · λ_max (1e-14 at P = 100); a direction
 # of Φ0 below 1e-12 of the largest is below the round-off of every kernel built on it.
 RANK_RTOL = 1e-12
-# The learned part ||Φ - Φ_prior|| / ||Φ|| is resolved only above LEARNED_FLOOR_EPS · eps, its
-# round-off (not linear_tol: the two solves' iteration errors cancel in it). Measured against
-# 50-digit per-mode oracles, its absolute round-off error was at most 6.5e-15, about 30 eps, up
-# to L = 5 (learned parts of 3e-16 to 6.5e-15 where the oracle gives 1e-20 or less); 100 eps
-# (2.2e-14) leaves a factor of 3 above that.
+# The learned part ||Φ - Φ_prior|| / ||Φ|| is resolved only above its round-off, LEARNED_FLOOR_EPS ·
+# eps. Measured against 50-digit per-mode oracles, its absolute round-off error was at most
+# 6.5e-15, about 30 eps, up to L = 5 (learned parts of 3e-16 to 6.5e-15 where the oracle gives
+# 1e-20 or less); 100 eps (2.2e-14) leaves a factor of 3 above that. This is a lower bound: the
+# solves' own error counts too (LEARNED_ERROR_FACTOR).
 LEARNED_FLOOR_EPS = 100.0
+# The learned part is resolved only if it exceeds LEARNED_ERROR_FACTOR times the error estimates
+# of the data solve and the Y = 0 solve added (`solver_error`): the two solves' errors cancel in
+# the difference only when they stop at the same point of a common convergence, which neither
+# the damped iteration (different stopping sweeps) nor the Anderson one guarantees, so the sum is
+# the most the learned part can be off by. The estimate is between 0.85 and 5.4 times the true
+# error on the agreement problems of tests/test_linear_anderson.py (against the per-mode
+# oracle), so a learned part ten times the estimate is known to about 10 % (1/k) even where the
+# estimate understates by the largest factor seen; a smaller k would call a part resolved that
+# the estimate puts within a few multiples of the noise.
+LEARNED_ERROR_FACTOR = 10.0
 # How a sweep may be accelerated: Anderson extrapolation over the last steps, or not at all (the
 # damped Picard iteration alone).
 ACCELERATIONS = ("anderson", "none")
@@ -227,8 +239,11 @@ class Point:
 @dataclass(frozen=True)
 class Sweep:
     """An accepted sweep: the point it reached; the kernel change ||ΔΦ_l|| / (η ||Φ_l||) per
-    layer it made; the damping η it was taken with (for an extrapolation, its mixing β = η)
-    and how often η was halved before; whether it was an Anderson extrapolation; the
+    layer it made (for an extrapolated sweep the whole jump from the previous point, divided by
+    its mixing β: not a per-damping quantity, and not comparable with a damped sweep's; it is
+    still zero exactly at a fixed point); the damping η it was taken with (for an
+    extrapolation, its mixing β = η) and how often η was halved before; whether it was an
+    Anderson extrapolation; the
     estimate residual / (1 - ρ̂) of the kernels' error (`error_estimate`); and, filled by
     `solve_linear`, the learned part ||Φ_l - Φ_prior,l|| / ||Φ_l|| against the saddle point
     without data, whether it is above `learned_floor`, whether that Y = 0 solve converged
@@ -406,25 +421,32 @@ def saddle_residual(
     return np.array(resid), margin
 
 
-def learned_floor() -> float:
-    """The smallest learned part that is not round-off (see LEARNED_FLOOR_EPS)."""
-    return LEARNED_FLOOR_EPS * torch.finfo(F64).eps
+def solver_error(sweep: Sweep) -> float:
+    """The solve's error estimate at `sweep` (`Sweep.error_estimate`; inf if the residuals did
+    not fall). Where it is not yet defined (NaN: fewer than three sweeps under "none") the
+    sweep's residual, which the error cannot be below (it is residual / (1 - ρ), ρ ≥ 0): a
+    deliberate fallback, a converged solve this short has no rate to estimate from."""
+    estimate = sweep.error_estimate
+    return float(sweep.point.resid.max()) if np.isnan(estimate) else float(estimate)
 
 
-def learned_part(prior: torch.Tensor | None, Phi: torch.Tensor) -> dict:
+def learned_floor(error: float = 0.0) -> float:
+    """The smallest learned part that is resolved: LEARNED_ERROR_FACTOR times `error` (the
+    error estimates of the data and Y = 0 solves added, see `solver_error`), and never below the
+    round-off LEARNED_FLOOR_EPS · eps."""
+    return max(LEARNED_FLOOR_EPS * torch.finfo(F64).eps, LEARNED_ERROR_FACTOR * error)
+
+
+def learned_part(prior: torch.Tensor | None, Phi: torch.Tensor, floor: float) -> dict:
     """The learned part ||Φ_l - Φ_prior,l|| / ||Φ_l|| per layer against `prior`, the kernels of
     the saddle point without data (None if that solve did not converge: NaN, unresolved), and
-    whether it is above `learned_floor`."""
+    whether it is above `floor` (`learned_floor`)."""
     if prior is None:
         nan = np.full(Phi.shape[0], np.nan)
         unresolved = np.zeros(Phi.shape[0], dtype=bool)
         return {"learned": nan, "learned_resolved": unresolved, "prior_converged": False}
     learned = (torch.linalg.matrix_norm(Phi - prior) / torch.linalg.matrix_norm(Phi)).cpu().numpy()
-    return {
-        "learned": learned,
-        "learned_resolved": learned > learned_floor(),
-        "prior_converged": True,
-    }
+    return {"learned": learned, "learned_resolved": learned > floor, "prior_converged": True}
 
 
 def error_estimate(resids: Sequence[float]) -> float:
@@ -523,7 +545,18 @@ Step = tuple[torch.Tensor, torch.Tensor]
 
 
 def _step_of(point: Point) -> Step:
-    return point.Phi_hat, point.Phi_hat_new - point.Phi_hat
+    """The step of a point for the Anderson memory. LinearIterationError if its residual
+    G(Φ) - Φ̂ is not finite: a point with an infinite residual (G(Φ) not normalisable) can be
+    accepted, but a NaN or inf in the tilts themselves would reach the SVD and eigenvalue
+    routines as a LinAlgError, so it is refused here, at the source."""
+    residual = point.Phi_hat_new - point.Phi_hat
+    if not torch.isfinite(residual).all():
+        raise LinearIterationError(
+            "exact linear solve: the fixed-point residual G(Φ) - Φ̂ is not finite (the tilts "
+            f"G(Φ) have {(~torch.isfinite(point.Phi_hat_new)).sum().item()} non-finite entries), "
+            "so the iteration cannot continue"
+        )
+    return point.Phi_hat, residual
 
 
 def _columns(tensors: Sequence[torch.Tensor]) -> torch.Tensor:
@@ -565,10 +598,18 @@ def picard_amplification(memory: Sequence[Step]) -> float:
     (J the Jacobian of the Picard map Φ̂ ↦ G(Φ(Φ̂)); ΔF ≈ (J - I) ΔX): about ||(I - J)⁻¹||,
     which turns a residual into an error. For a real slow eigenvalue ρ of J it is 1 / (1 - ρ),
     the factor of `error_estimate`, here read from the steps instead of from the residuals'
-    rate of fall, which under acceleration is not the Picard map's. NaN without a difference,
-    inf if some μ is 0."""
+    rate of fall, which under acceleration is not the Picard map's. ValueError for fewer than
+    two steps; NaN if the iterate differences are all zero, inf if some μ is 0.
+
+    Diagnostic only: its one reader is `_iterate`, which stores residual · this as
+    `Sweep.error_estimate` (history "exact_error_estimate"), and the learned part's resolution
+    (`learned_floor`); no stopping or acceptance decision depends on it. It is not a bound:
+    min |μ| can understate ||(I - J)⁻¹||'s true size (so the estimate understates the error) for a
+    non-normal J, whose Ritz values on a subspace say little of its smallest singular value of
+    I - J, and just after a restart, when the memory spans only the few directions the iteration
+    has visited and may miss the slow one."""
     if len(memory) < 2:
-        return float("nan")
+        raise ValueError("picard_amplification needs at least two steps in memory")
     dX, dF = _differences(memory)
     U, S, Vh = _truncated_svd(dX)
     if S.numel() == 0:
@@ -681,11 +722,13 @@ def lift(prob: LinearProblem, basis: Basis, sweep: Sweep) -> Sweep:
 @dataclass(frozen=True)
 class Reference:
     """The saddle point without data: its kernels (P × P per layer, None if the Y = 0 solve did
-    not converge), its sweeps, and why it failed ("" if it did not)."""
+    not converge), its sweeps, why it failed ("" if it did not), and its error estimate
+    (`solver_error` of its last sweep; NaN if it failed)."""
 
     Phi: torch.Tensor | None
     n_sweeps: int
     failure: str = ""
+    error: float = float("nan")
 
 
 def reference_saddle(
@@ -708,19 +751,19 @@ def reference_saddle(
         say(f"Y = 0 reference solve failed: {err}")
         return Reference(None, n_sweeps[0], str(err))
     say(f"Y = 0 reference solve converged in {n_sweeps[0]} sweeps")
-    return Reference(lift_kernels(basis, last.point.Phi), n_sweeps[0])
+    return Reference(lift_kernels(basis, last.point.Phi), n_sweeps[0], error=solver_error(last))
 
 
-def _warn_if_unresolved(sweep: Sweep) -> None:
-    """PriorToWorkingPrecisionWarning if the converged sweep's learned part is at or below the
-    round-off floor in some layer (not if it is undefined: that is warned about by
-    `reference_saddle`)."""
+def _warn_if_unresolved(sweep: Sweep, floor: float) -> None:
+    """PriorToWorkingPrecisionWarning if the converged sweep's learned part is at or below
+    `floor` in some layer (not if it is undefined: that is warned about by `reference_saddle`)."""
     if sweep.prior_converged and not sweep.learned_resolved.all():
         warnings.warn(
             f"exact linear solve: the data moved the kernels by "
             f"{np.array2string(sweep.learned, precision=2)} (per layer, relative), at or below "
-            f"the round-off floor {learned_floor():.2g} of the learned part: the solve is the "
-            "saddle point without data to working precision",
+            f"{floor:.2g}, the larger of the round-off and {LEARNED_ERROR_FACTOR:g} times the "
+            "solves' error estimate: the solve is the saddle point without data to the "
+            "precision of the solves",
             PriorToWorkingPrecisionWarning,
             stacklevel=3,
         )
@@ -743,15 +786,20 @@ def solve_linear(
     reference = reference_saddle(prob, settings) if reference is None else reference
     reduced, basis = reduce(prob)
 
+    def floor(sweep: Sweep) -> float:
+        return learned_floor(solver_error(sweep) + reference.error)
+
     def full(sweep: Sweep) -> Sweep:
         lifted = lift(prob, basis, sweep)
         s_det = determinant_term(prob.gamma, prob.alpha, sweep.point.Phi[-1])  # on r x r
-        return replace(lifted, s_det=s_det, **learned_part(reference.Phi, lifted.point.Phi))
+        learned = learned_part(reference.Phi, lifted.point.Phi, floor(sweep))
+        return replace(lifted, s_det=s_det, **learned)
 
     def report(k: int, sweep: Sweep) -> None:
         if on_sweep is not None:
             on_sweep(k, full(sweep))
 
-    last = full(_iterate(reduced, settings, report))
-    _warn_if_unresolved(last)
+    final = _iterate(reduced, settings, report)
+    last = full(final)
+    _warn_if_unresolved(last, floor(final))
     return last.point

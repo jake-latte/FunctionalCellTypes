@@ -9,6 +9,7 @@ The oracles here never call the code under test to build their reference:
 - the prior limit, written down directly.
 """
 
+import dataclasses
 import json
 import math
 import time
@@ -656,10 +657,13 @@ def test_the_error_estimate_follows_the_kernels_error_at_slow_contraction():
     assert error / 3 < estimate < 3 * error
 
 
-def test_the_error_estimate_is_undefined_before_three_sweeps():
+def test_the_damped_error_estimate_is_undefined_before_three_sweeps():
+    """The ρ̂ of the damped iteration needs three residuals; pinned to "none" because the Anderson
+    estimate (residual / min |Ritz|) is defined from the first sweep on."""
     X = torch.randn(6, 6, generator=seeded(98), **F64)
+    cfg = picard(constants(rate_tilt=0.0))
     with pytest.warns(lin.PriorToWorkingPrecisionWarning):
-        h = solve_id(X, torch.zeros(6, 1, **F64), 2, constants(rate_tilt=0.0), gamma=0.0).history
+        h = solve_id(X, torch.zeros(6, 1, **F64), 2, cfg, gamma=0.0).history
     assert len(h["outer_step"]) == 1 and np.isnan(h["exact_error_estimate"][0])
 
 
@@ -685,10 +689,33 @@ def test_a_learned_part_below_the_floor_is_flagged_and_warned_about():
     assert not h["exact_learned_resolved"][-1].any()
 
 
-def test_the_floor_is_round_off_alone():
-    """Not linear_tol: a learned part far below it is still correct (the cancellation above)."""
-    assert lin.learned_floor() == lin.LEARNED_FLOOR_EPS * torch.finfo(torch.float64).eps
-    assert lin.learned_floor() < 1e-12
+def test_the_floor_is_round_off_without_an_error_and_a_multiple_of_the_error_above_it():
+    eps = torch.finfo(torch.float64).eps
+    assert lin.learned_floor() == lin.LEARNED_FLOOR_EPS * eps and lin.learned_floor() < 1e-12
+    assert lin.learned_floor(1e-20) == lin.learned_floor()  # round-off is the lower bound
+    assert lin.learned_floor(1e-9) == lin.LEARNED_ERROR_FACTOR * 1e-9
+    assert lin.learned_floor(float("inf")) == float("inf")  # no rate: nothing is resolved
+
+
+def test_the_solver_error_is_the_estimate_or_the_residual_where_there_is_no_estimate():
+    point = lin.Point(*(torch.zeros(1, 2, 2, **F64),) * 3, resid=np.array([3e-11, 1e-11]))
+    sweep = lin.Sweep(point, np.zeros(1), 1.0, 0)
+    assert math.isnan(sweep.error_estimate) and lin.solver_error(sweep) == 3e-11
+    assert lin.solver_error(dataclasses.replace(sweep, error_estimate=2e-9)) == 2e-9
+    inf = dataclasses.replace(sweep, error_estimate=float("inf"))
+    assert lin.solver_error(inf) == float("inf")
+
+
+def test_a_learned_part_inside_the_solves_error_is_flagged_not_trusted():
+    """With the damped iteration at slow contraction the kernels are off by 1e-9, ten times
+    linear_tol: a learned part of 1e-12 (far above round-off) is inside that and is flagged."""
+    X, Y, _ = orthonormal_teacher(10, 6, X_EIG, Y_EIG, seed=3)
+    cfg = picard(constants(**SLOW))
+    with pytest.warns(lin.PriorToWorkingPrecisionWarning):
+        h = solve_id(X, 1e-6 * Y, 3, cfg, gamma=0.0).history
+    assert (h["exact_learned"][-1] > lin.learned_floor()).all()
+    assert (h["exact_learned"][-1] < lin.LEARNED_ERROR_FACTOR * h["exact_error_estimate"][-1]).all()
+    assert not h["exact_learned_resolved"][-1].any()
 
 
 def test_a_failed_reference_solve_is_warned_about_and_leaves_the_learned_part_undefined(

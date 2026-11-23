@@ -114,22 +114,24 @@ HISTORY_KEYS = (
 )  # fmt: skip
 NET_KEYS = ("align_net", "dist_net")
 # The history of an exact linear solve, one entry per accepted sweep ("outer_step" is the
-# sweep): the saddle-point residual and the kernel change per unit damping, per layer; the
-# damping and how often it was halved before the sweep was accepted; whether the sweep was an
-# Anderson extrapolation (exact_accel; False for a damped Picard sweep, which under
-# linear_accel "anderson" is the first sweep and every sweep after a refused extrapolation); an
-# estimate of the kernels' error, residual / (1 - rho) (linear_tol bounds the residual, not the
-# error); the learned part
-# ||Phi - Phi_prior|| / ||Phi|| per layer against the saddle point without data, whether it is
-# above its round-off (`fct.linear_meanfield.learned_floor`) per layer, and whether that Y = 0 solve
-# converged (if not, the learned part is NaN); the readout determinant term
-# s_det = (γ/2) ln det(I + Φ_L/α) of the action (0 at γ = 0); the train MSE of the theory (and of
-# the net). See `fct.linear_meanfield`.
+# sweep): the saddle-point residual and the kernel change per unit damping, per layer (for an
+# extrapolated sweep the change is divided by its mixing β, which is not a damping: see
+# `fct.linear_meanfield.Sweep`); the damping and how often it was halved before the sweep was
+# accepted; whether the sweep was an Anderson extrapolation (exact_accel; False for a damped
+# Picard sweep, which under linear_accel "anderson" is the first sweep and every sweep after a
+# refused extrapolation); a diagnostic estimate of the kernels' error (linear_tol bounds the
+# residual, not the error): residual / (1 - rho) under "none", residual / min|Ritz value| of
+# J - I under "anderson", and the learned part's resolution reads it (`learned_floor`); the
+# learned part ||Phi - Phi_prior|| / ||Phi|| per layer against the saddle point without data,
+# whether it is resolved per layer (above its round-off and LEARNED_ERROR_FACTOR times the
+# solves' error estimates), and whether that Y = 0 solve converged (if not, the learned part is
+# NaN); the readout determinant term s_det = (γ/2) ln det(I + Φ_L/α) of the action (0 at γ = 0);
+# the train MSE of the theory (and of the net). See `fct.linear_meanfield`.
 EXACT_HISTORY_KEYS = (
     "outer_step", "time", "exact_resid", "exact_step", "exact_eta", "exact_n_halved",
-    "exact_accel", "exact_error_estimate", "exact_learned", "exact_learned_resolved", "exact_prior_converged",
-    "s_det", "train_mse_theory",
-    "train_mse_net", "align_net", "dist_net",
+    "exact_accel", "exact_error_estimate", "exact_learned", "exact_learned_resolved",
+    "exact_prior_converged", "s_det", "train_mse_theory", "train_mse_net", "align_net",
+    "dist_net",
 )  # fmt: skip
 # Keys whose per-step entry is a per-layer numpy array (saved as a list, restored on load).
 _ARRAY_KEYS = frozenset(HISTORY_KEYS) - {

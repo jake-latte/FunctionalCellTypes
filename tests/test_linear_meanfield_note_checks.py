@@ -39,6 +39,7 @@ def test_the_note_checks_cover_every_section(rows):
         "large_data",
         "error estimate",
         "learned part",
+        "eq. anderson",
     ]:
         assert expected in names
 

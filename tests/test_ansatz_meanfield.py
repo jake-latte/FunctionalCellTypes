@@ -11,6 +11,7 @@ The oracles never call the code under test to build their reference:
 """
 
 import dataclasses
+import warnings
 
 import numpy as np
 import pytest
@@ -255,6 +256,24 @@ def test_the_distance_relative_to_the_learned_part():
     d = am.ansatz_distance(general, result, prior=prior)
     expected = ((result.Phi - general).norm() / (general - prior).norm()).item()
     assert d.of_learned[0] == pytest.approx(expected, rel=1e-12)
+
+
+@pytest.mark.parametrize("gamma", [0.0, 1.0])
+@pytest.mark.parametrize("L", [2, 3])
+def test_compare_bases_on_commuting_data_reports_round_off_whatever_the_settings_acceleration(
+    L, gamma
+):
+    """The general solves in `compare_bases` are Picard like the ansatz solve, so where the two
+    agree exactly the distance is round-off, not the error of an Anderson solve (about 1e-10 at
+    linear_tol 1e-10: the settings' default acceleration would have put that floor under it)."""
+    X, Y = commuting_data(10, 6, X_EIG, Y_EIG, seed=3)
+    prob = problem(X, Y, L, "N", gamma)
+    settings = lin.IterationSettings(tol=1e-10, eta=1.0, eta_min=1e-6, max_sweeps=10_000)
+    assert settings.accel == "anderson"
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore", lin.PriorToWorkingPrecisionWarning)
+        d = am.compare_bases(prob, settings, bases=("xx",)).distance["xx"]
+    assert d.kernel.max() < 1e-13 and d.of_learned.max() < 1e-13, (d.kernel, d.of_learned)
 
 
 # ----------------------------------------------------------------------------- failing loudly

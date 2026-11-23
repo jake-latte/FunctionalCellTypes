@@ -50,7 +50,7 @@ coupled basis) instead of O(L r³).
 
 import warnings
 from collections import deque
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from itertools import pairwise
 
 import numpy as np
@@ -420,9 +420,10 @@ class AnsatzDistance:
     layer (Frobenius); the same of the predictor f; the train MSE of each; and, given the
     saddle point without data Φ_prior, ||Φ_a,l - Φ_g,l|| / ||Φ_g,l - Φ_prior,l|| per layer, the
     distance on the scale of what the data moved (None without it), with `learned_resolved`
-    per layer: whether the learned part ||Φ_g,l - Φ_prior,l|| / ||Φ_g,l|| is above its round-off
-    (`fct.linear_meanfield.learned_floor`). Where it is not, the ratio would divide by round-off
-    and is NaN instead, and `ansatz_distance` warns."""
+    per layer: whether the learned part ||Φ_g,l - Φ_prior,l|| / ||Φ_g,l|| is above
+    `fct.linear_meanfield.learned_floor` (its round-off, and a multiple of the two solves' error
+    estimates). Where it is not, the ratio would divide by noise and is NaN instead, and
+    `ansatz_distance` warns."""
 
     kernel: np.ndarray  # (L,)
     predictor: float
@@ -433,19 +434,19 @@ class AnsatzDistance:
 
 
 def _of_learned(
-    diff: torch.Tensor, general: torch.Tensor, prior: torch.Tensor
+    diff: torch.Tensor, general: torch.Tensor, prior: torch.Tensor, floor: float
 ) -> tuple[np.ndarray, np.ndarray]:
     """||Φ_a - Φ_g|| / ||Φ_g - Φ_prior|| per layer (diff the numerator), NaN where the learned
-    part is at or below `learned_floor`, and where it is above (PriorToWorkingPrecisionWarning
-    if it is not in some layer)."""
+    part is at or below `floor` (`learned_floor`), and where it is above
+    (PriorToWorkingPrecisionWarning if it is not in some layer)."""
     moved = torch.linalg.matrix_norm(general - prior)
     learned = (moved / torch.linalg.matrix_norm(general)).cpu().numpy()
-    resolved = learned > lin.learned_floor()
+    resolved = learned > floor
     ratio = (diff / moved.clamp(min=torch.finfo(F64).tiny)).cpu().numpy()
     if not resolved.all():
         warnings.warn(
             f"the data moved the general kernels by {np.array2string(learned, precision=2)} "
-            f"(per layer, relative), at or below the round-off floor {lin.learned_floor():.2g}: "
+            f"(per layer, relative), at or below the round-off floor {floor:.2g}: "
             "the distance relative to the learned part is undefined (NaN) there",
             lin.PriorToWorkingPrecisionWarning,
             stacklevel=3,
@@ -454,11 +455,17 @@ def _of_learned(
 
 
 def ansatz_distance(
-    general: torch.Tensor, ansatz: AnsatzResult, prior: torch.Tensor | None = None
+    general: torch.Tensor,
+    ansatz: AnsatzResult,
+    prior: torch.Tensor | None = None,
+    solver_error: float = 0.0,
 ) -> AnsatzDistance:
     """`AnsatzDistance` between the general kernels (L, P, P) and the ansatz's, on the ansatz's
     problem; `prior` (L, P, P) the kernels of the saddle point without data
-    (`fct.linear_meanfield.reference_saddle`), for the distance relative to the learned part."""
+    (`fct.linear_meanfield.reference_saddle`), for the distance relative to the learned part,
+    which is resolved only above `fct.linear_meanfield.learned_floor(solver_error)`:
+    `solver_error` is the error estimates of the general and the Y = 0 solve added
+    (`fct.linear_meanfield.solver_error`; 0 for the round-off floor alone)."""
     prob, Phi = ansatz.problem, ansatz.Phi
     if general.shape != Phi.shape:
         raise ValueError(f"general kernels {tuple(general.shape)} vs ansatz {tuple(Phi.shape)}")
@@ -466,7 +473,7 @@ def ansatz_distance(
     f_g, f_a = predictor(prob, general[-1]), predictor(prob, Phi[-1])
     learned = resolved = None
     if prior is not None:
-        learned, resolved = _of_learned(diff, general, prior)
+        learned, resolved = _of_learned(diff, general, prior, lin.learned_floor(solver_error))
     return AnsatzDistance(
         kernel=(diff / torch.linalg.matrix_norm(general)).cpu().numpy(),
         predictor=((f_a - f_g).norm() / f_g.norm()).item(),
@@ -496,17 +503,23 @@ def compare_bases(
 ) -> Comparison:
     """The general exact solve of `prob` and the ansatz solve in each named basis, with their
     distances (relative to the learned part too, against the Y = 0 saddle point, which
-    `fct.linear_meanfield.reference_saddle` warns about if it fails)."""
-    n_sweeps = 0
+    `fct.linear_meanfield.reference_saddle` warns about if it fails). Both general solves run
+    the damped Picard iteration (accel "none", whatever `settings` say), like the ansatz solve:
+    an Anderson solve stops at a different point of its convergence and would put its own error
+    (about 1e-10 at linear_tol 1e-10) into a distance that is round-off where the kernels
+    agree."""
+    n_sweeps, solver_error = 0, 0.0
+    picard = replace(settings, accel="none")
 
-    def count(k: int, _sweep: lin.Sweep) -> None:
-        nonlocal n_sweeps
-        n_sweeps = k + 1
+    def count(k: int, sweep: lin.Sweep) -> None:
+        nonlocal n_sweeps, solver_error
+        n_sweeps, solver_error = k + 1, lin.solver_error(sweep)
 
-    reference = lin.reference_saddle(prob, settings)
-    general = lin.solve_linear(prob, settings, count, reference).Phi
+    reference = lin.reference_saddle(prob, picard)
+    general = lin.solve_linear(prob, picard, count, reference).Phi
     ansatz = {name: solve_ansatz(prob, ansatz_basis(prob, name), settings) for name in bases}
     distance = {
-        name: ansatz_distance(general, result, reference.Phi) for name, result in ansatz.items()
+        name: ansatz_distance(general, result, reference.Phi, solver_error + reference.error)
+        for name, result in ansatz.items()
     }
     return Comparison(general, n_sweeps, reference.Phi, reference.failure, ansatz, distance)

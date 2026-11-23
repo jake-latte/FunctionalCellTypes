@@ -16,6 +16,7 @@ training, nothing written to disk.
 
 import argparse
 import dataclasses
+import sys
 import time
 import warnings
 
@@ -47,11 +48,6 @@ class Run:
 def solve_counted(prob: lin.LinearProblem, settings: lin.IterationSettings) -> Run:
     """The solve of `solve_linear`, counting the reference and the data sweeps."""
     run, t0 = Run(), time.time()
-    counted = {"reference": 0}
-
-    def count_reference(message: str) -> None:
-        if "converged in" in message:
-            counted["reference"] = int(message.split("converged in ")[1].split()[0])
 
     def count_data(_k: int, sweep: lin.Sweep) -> None:
         run.data += 1
@@ -60,11 +56,12 @@ def solve_counted(prob: lin.LinearProblem, settings: lin.IterationSettings) -> R
     with warnings.catch_warnings():
         warnings.simplefilter("ignore", lin.PriorToWorkingPrecisionWarning)
         try:
-            reference = lin.reference_saddle(prob, settings, count_reference)
+            reference = lin.reference_saddle(prob, settings)
+            run.reference = reference.n_sweeps
             run.Phi = lin.solve_linear(prob, settings, count_data, reference).Phi
         except lin.LinearIterationError as err:
-            run.failure = f"failed: {str(err)[22:90]}"
-    run.reference, run.seconds = counted["reference"], time.time() - t0
+            run.failure = f"failed: {err}"
+    run.seconds = time.time() - t0
     return run
 
 
@@ -75,7 +72,10 @@ def setting_row(name: str, relpath: str, cfg: Config) -> dict:
         prob, settings = config_linear_problem(cfg, dataset)
     except ValueError as err:
         return row | {"gamma": "", "none sweeps": f"refused: {err}"}
-    runs = {a: solve_counted(prob, dataclasses.replace(settings, accel=a)) for a in ("none", "anderson")}  # fmt: skip
+    runs = {
+        accel: solve_counted(prob, dataclasses.replace(settings, accel=accel))
+        for accel in ("none", "anderson")
+    }
     none, anderson = runs["none"], runs["anderson"]
     dist = ""
     if none.Phi is not None and anderson.Phi is not None:
@@ -109,7 +109,7 @@ def main() -> None:
             if not cfg.meanfield.is_exact_linear(cfg.net.phi):
                 continue
             rows.append(setting_row(name, str(setting.relpath), cfg))
-            print(f"{name} {setting.relpath}: {rows[-1]}", flush=True)
+            print(f"{name} {setting.relpath}: {rows[-1]}", file=sys.stderr, flush=True)
     print(markdown(rows))
 
 

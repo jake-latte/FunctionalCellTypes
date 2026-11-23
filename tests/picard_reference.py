@@ -13,7 +13,6 @@ Regenerate it only when the Picard iteration is meant to change, and say so in t
 the code: `settings()` gives the Picard settings of the code it runs on.
 """
 
-import dataclasses
 import math
 from pathlib import Path
 
@@ -54,12 +53,8 @@ def problems() -> dict[str, lin.LinearProblem]:
 
 
 def settings() -> lin.IterationSettings:
-    """The default iteration settings, the plain Picard iteration (no acceleration) where the
-    code has a choice."""
-    plain = lin.IterationSettings(tol=1e-10, eta=1.0, eta_min=1e-6, max_sweeps=10_000)
-    if "accel" in {f.name for f in dataclasses.fields(lin.IterationSettings)}:
-        plain = dataclasses.replace(plain, accel="none")
-    return plain
+    """The plain Picard iteration (no acceleration)."""
+    return lin.IterationSettings(tol=1e-10, eta=1.0, eta_min=1e-6, max_sweeps=10_000, accel="none")
 
 
 def solve_with_history(prob: lin.LinearProblem, it: lin.IterationSettings) -> dict:

@@ -100,6 +100,8 @@ def test_the_config_refuses_them_too(bad):
 # ----------------------------------------------------------------------------- "none" is main
 @pytest.mark.parametrize("name", sorted(ref.problems()))
 def test_none_reproduces_the_pinned_picard_iteration_bit_for_bit(name):
+    """Bit-for-bit equality holds on the machine and torch build that wrote the fixture; another
+    BLAS or thread count may reorder float reductions, which this test would report."""
     pinned = torch.load(ref.FIXTURE)[name]
     now = ref.solve_with_history(ref.problems()[name], ref.settings())
     assert ref.settings().accel == "none"
@@ -286,7 +288,41 @@ def test_after_a_refused_extrapolation_the_memory_is_rebuilt_from_the_current_po
     monkeypatch.setattr(lin, "anderson_extrapolate", refuse_the_third)
     reduced, _ = lin.reduce(ref.problems()["l3_slow"])
     lin._iterate(reduced, ANDERSON)
-    assert sizes[2:4] == [sizes[2], 2] and sizes[4] == 3
+    assert sizes[2] > 2  # a memory of real size before the refusal ...
+    assert sizes[3] == 2 and sizes[4] == 3  # ... rebuilt from the current point afterwards
+
+
+def _nan_tilts_from_the_third_sweep(monkeypatch):
+    """A damped sweep whose point has non-finite tilts G(Φ) from its third call on (what an
+    accepted point with an infinite residual and a broken solve would look like)."""
+    real, calls = lin.damped_sweep, []
+
+    def sweep(*args, **kwargs):
+        out = real(*args, **kwargs)
+        calls.append(None)
+        if len(calls) < 3:
+            return out
+        broken = dataclasses.replace(
+            out.point, Phi_hat_new=torch.full_like(out.point.Phi_hat_new, float("nan"))
+        )
+        return dataclasses.replace(out, point=broken)
+
+    monkeypatch.setattr(lin, "damped_sweep", sweep)
+
+
+def test_a_non_finite_step_is_refused_as_a_linear_iteration_error(monkeypatch):
+    """Not a LinAlgError from the SVD of a memory holding NaN."""
+    _nan_tilts_from_the_third_sweep(monkeypatch)
+    reduced, _ = lin.reduce(ref.problems()["l3_slow"])
+    with pytest.raises(lin.LinearIterationError, match="not finite"):
+        lin._iterate(reduced, ANDERSON)
+
+
+def test_a_non_finite_step_in_the_reference_solve_is_warned_about_not_a_crash(monkeypatch):
+    _nan_tilts_from_the_third_sweep(monkeypatch)
+    with pytest.warns(lin.ReferenceSolveFailedWarning, match="not finite"):
+        reference = lin.reference_saddle(ref.problems()["l3_slow"], ANDERSON)
+    assert reference.Phi is None and "not finite" in reference.failure
 
 
 def test_the_memory_holds_depth_steps():
@@ -334,18 +370,23 @@ def test_the_amplification_is_one_over_one_minus_rho_for_a_scalar_contraction():
     xs = [torch.tensor(v, **F64).reshape(1, 1, 1) for v in (0.0, 1.0, 1.9)]
     memory = [(x, (rho * x + 1.0) - x) for x in xs]
     assert lin.picard_amplification(memory) == pytest.approx(1 / (1 - rho), rel=1e-12)
-    assert math.isnan(lin.picard_amplification(memory[:1]))
+    with pytest.raises(ValueError, match="two steps"):
+        lin.picard_amplification(memory[:1])
+    same = [(xs[0], memory[0][1])] * 2  # no iterate difference: nothing to estimate from
+    assert math.isnan(lin.picard_amplification(same))
 
 
 def test_the_accelerated_error_estimate_follows_the_kernels_error_at_slow_contraction():
     """The kernels' error at the returned point against the per-mode oracle, at the contraction
     0.91 of tests/test_linear_meanfield.py: the estimate, residual / min |mu|, must not
-    understate it by more than a factor of 3 (nor overstate it by more than 30)."""
+    understate it by more than a factor of 3 nor overstate it by more than 5. Here it is 1.15
+    times the error; across the agreement problems it is between 0.85 and 5.4 times, so 5 leaves
+    a factor of 4 for another BLAS or thread count on this problem."""
     X, Y, U = orthonormal_teacher(10, 6, X_EIG, Y_EIG, seed=3)
     result = solve(X, Y, 3, 1.0, 0.0, identity, 1.0, constants(**SLOW), log=silent, gamma=0.0)
     oracle = oracle_kernels(U, X_EIG, Y_EIG, 3, 50.0, 1.0, 0.4, 0.5, 0.2)
     error, estimate = kernel_error(result.Phi, oracle), result.history["exact_error_estimate"][-1]
-    assert error / 3 < estimate < 30 * error, (error, estimate)
+    assert error / 3 < estimate < 5 * error, (error, estimate)
 
 
 def test_under_acceleration_a_weak_learned_part_is_still_far_more_accurate_than_the_kernels():
@@ -353,7 +394,9 @@ def test_under_acceleration_a_weak_learned_part_is_still_far_more_accurate_than_
     the cancellation of the two solves' errors needs them to stop at the same point of a common
     convergence, which extrapolation does not guarantee; with weak data the two accelerated
     solves still take nearly the same path, and the learned part stays far more accurate than
-    the kernels: known here to a relative 1e-5 (absolute 1e-12) at a kernel error of 1e-11."""
+    the kernels: known here to a relative 1e-5 (absolute 1e-12) at a kernel error of 1e-11.
+    The relative error is 8.4e-7 at 1, 8 or 32 BLAS threads and 1.9e-6 to 4.5e-6 at 4 and 2
+    (the reduction order changes where the two solves stop); 1e-5 is more than twice the largest."""
     X, Y, U = orthonormal_teacher(10, 6, X_EIG, Y_EIG, seed=3)
     weak = 1e-6
     result = solve(X, weak**0.5 * Y, 3, 1.0, 0.0, identity, 1.0, constants(**SLOW), log=silent,
@@ -364,6 +407,28 @@ def test_under_acceleration_a_weak_learned_part_is_still_far_more_accurate_than_
     error = kernel_error(result.Phi, ref_)
     learned_error = np.abs(result.history["exact_learned"][-1] / learned - 1).max()
     assert learned_error < 1e-5 and learned_error * learned.max() < error, (learned_error, error)
+
+
+def test_solver_noise_alone_is_not_called_a_resolved_learned_part():
+    """Data so weak that the true learned part is about 1e-13: the two accelerated solves differ by
+    their own errors (error estimate 4e-11), which comes out as a learned part of 2e-13 to 2e-12,
+    far above the round-off floor of 2.2e-14 (a fixed floor of 100 eps would have called it
+    resolved) and below LEARNED_ERROR_FACTOR times the estimates: flagged and warned about."""
+    X, Y, _ = orthonormal_teacher(10, 6, X_EIG, Y_EIG, seed=3)
+    with pytest.warns(lin.PriorToWorkingPrecisionWarning):
+        result = solve(X, 1e-6 * Y, 3, 1.0, 0.0, identity, 1.0, constants(**SLOW), log=silent,
+                       gamma=0.0)  # fmt: skip
+    h = result.history
+    assert (h["exact_learned"][-1] > lin.learned_floor()).all()
+    assert h["exact_error_estimate"][-1] > 1e-11
+    assert not h["exact_learned_resolved"][-1].any()
+
+
+def test_a_learned_part_well_above_the_solves_error_is_resolved_under_acceleration():
+    X, Y, _ = orthonormal_teacher(10, 6, X_EIG, Y_EIG, seed=3)
+    h = solve(X, 1e-3 * Y, 3, 1.0, 0.0, identity, 1.0, constants(**SLOW), log=silent,
+              gamma=0.0).history  # fmt: skip
+    assert h["exact_learned_resolved"][-1].all()
 
 
 # ----------------------------------------------------------------------------- hashes
