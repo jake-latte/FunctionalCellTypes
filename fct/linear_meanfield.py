@@ -789,8 +789,8 @@ def solve_linear(
     and its learned part against `reference` (`reference_saddle`, solved here if not given).
     LinearIterationError if Φ̂ = 0 is not normalisable, at the damping floor, after
     settings.max_sweeps sweeps, or when the tilts keep failing to be normalisable
-    (`_check_infinite_residuals`). PriorToWorkingPrecisionWarning if the learned part is not resolved
-    (at or below `learned_floor` of the two solves' error estimates)."""
+    (`_check_infinite_residuals`). PriorToWorkingPrecisionWarning if the learned part is not
+    resolved (at or below `learned_floor` of the two solves' error estimates)."""
     reference = reference_saddle(prob, settings) if reference is None else reference
     reduced, basis = reduce(prob)
 

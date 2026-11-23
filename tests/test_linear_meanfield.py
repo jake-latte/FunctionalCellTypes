@@ -708,7 +708,8 @@ def test_the_solver_error_is_the_estimate_or_the_residual_where_there_is_no_esti
 
 def test_a_learned_part_inside_the_solves_error_is_flagged_not_trusted():
     """With the damped iteration at slow contraction the kernels are off by 1e-9, ten times
-    linear_tol: a learned part of 6.7e-14 to 2.4e-13 (above round-off) is inside that and is flagged."""
+    linear_tol: a learned part of 6.7e-14 to 2.4e-13 (above round-off) is inside that and is
+    flagged."""
     X, Y, _ = orthonormal_teacher(10, 6, X_EIG, Y_EIG, seed=3)
     cfg = picard(constants(**SLOW))
     with pytest.warns(lin.PriorToWorkingPrecisionWarning):

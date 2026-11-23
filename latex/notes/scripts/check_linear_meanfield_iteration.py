@@ -575,8 +575,8 @@ def check_anderson() -> list[Row]:
     quotes 8.4e-7 for the test problem; the value depends on the BLAS thread count and on how the
     problem is assembled: this check builds lin.LinearProblem directly, not through
     meanfield.solve, and the Anderson solve's real error is 3.6e-6 at 1 and 8 threads and 2.2e-7
-    at 2; the tight damped reference agrees with the oracle to 3.2e-9; 1e-5 is the guarantee) and its kernel
-    error is far below the damped one's, 1e-9."""
+    at 2; the tight damped reference agrees with the oracle to 3.2e-9; 1e-5 is the guarantee)
+    and its kernel error is far below the damped one's, 1e-9."""
     gen = torch.Generator().manual_seed(11)
     n, m = 4, 5
 
