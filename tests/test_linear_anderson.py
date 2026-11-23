@@ -395,8 +395,9 @@ def test_under_acceleration_a_weak_learned_part_is_still_far_more_accurate_than_
     convergence, which extrapolation does not guarantee; with weak data the two accelerated
     solves still take nearly the same path, and the learned part stays far more accurate than
     the kernels: known here to a relative 1e-5 (absolute 1e-12) at a kernel error of 1e-11.
-    The relative error is 8.4e-7 at 1, 8 or 32 BLAS threads and 1.9e-6 to 4.5e-6 at 4 and 2
-    (the reduction order changes where the two solves stop); 1e-5 is more than twice the largest."""
+    The relative error moves with the BLAS thread count (the reduction order changes where the
+    two solves stop) and with how the problem is assembled: about 2e-7 to 4.5e-6 over the cases
+    measured. 1e-5 is the guarantee."""
     X, Y, U = orthonormal_teacher(10, 6, X_EIG, Y_EIG, seed=3)
     weak = 1e-6
     result = solve(X, weak**0.5 * Y, 3, 1.0, 0.0, identity, 1.0, constants(**SLOW), log=silent,

@@ -406,7 +406,7 @@ def test_the_distance_relative_to_an_unresolved_learned_part_is_flagged_not_divi
     prob = problem(X, Y, 1, "N", 1 / 8, beta=10.0)
     result = am.solve_ansatz(prob, am.ansatz_basis(prob, "xx"), TIGHT)
     general = general_kernels(prob)
-    with pytest.warns(lin.PriorToWorkingPrecisionWarning, match="round-off floor"):
+    with pytest.warns(lin.PriorToWorkingPrecisionWarning, match="resolution floor"):
         d = am.ansatz_distance(general, result, prior=general.clone())
     assert not d.learned_resolved.any() and np.isnan(d.of_learned).all()
     resolved = am.ansatz_distance(general, result, prior=lin.reference_saddle(prob, TIGHT).Phi)

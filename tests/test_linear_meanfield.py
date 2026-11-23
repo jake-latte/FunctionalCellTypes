@@ -708,7 +708,7 @@ def test_the_solver_error_is_the_estimate_or_the_residual_where_there_is_no_esti
 
 def test_a_learned_part_inside_the_solves_error_is_flagged_not_trusted():
     """With the damped iteration at slow contraction the kernels are off by 1e-9, ten times
-    linear_tol: a learned part of 1e-12 (far above round-off) is inside that and is flagged."""
+    linear_tol: a learned part of 6.7e-14 to 2.4e-13 (above round-off) is inside that and is flagged."""
     X, Y, _ = orthonormal_teacher(10, 6, X_EIG, Y_EIG, seed=3)
     cfg = picard(constants(**SLOW))
     with pytest.warns(lin.PriorToWorkingPrecisionWarning):
@@ -716,6 +716,19 @@ def test_a_learned_part_inside_the_solves_error_is_flagged_not_trusted():
     assert (h["exact_learned"][-1] > lin.learned_floor()).all()
     assert (h["exact_learned"][-1] < lin.LEARNED_ERROR_FACTOR * h["exact_error_estimate"][-1]).all()
     assert not h["exact_learned_resolved"][-1].any()
+
+
+def test_a_nan_solver_error_is_refused_not_read_as_zero():
+    with pytest.raises(ValueError, match="NaN"):
+        lin.learned_floor(float("nan"))
+
+
+def test_a_reference_with_kernels_needs_its_error_estimate():
+    Phi = torch.zeros(1, 2, 2, **F64)
+    with pytest.raises(ValueError, match="error estimate"):
+        lin.Reference(Phi, 3)
+    assert lin.Reference(Phi, 3, error=1e-11).error == 1e-11
+    assert np.isnan(lin.Reference(None, 3, "failed").error)  # failed: no error to give
 
 
 def test_a_failed_reference_solve_is_warned_about_and_leaves_the_learned_part_undefined(

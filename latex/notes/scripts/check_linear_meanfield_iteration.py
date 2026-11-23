@@ -572,8 +572,10 @@ def check_anderson() -> list[Row]:
     (m = 5, the default depth), the constants the note quotes (ANDERSON_RCOND 1e-10, depth 5),
     and the accelerated solve of the weak-data problem (learned part 1e-7, L = 3, s0 = 50)
     against the tight damped solve: its learned part's relative error is below 1e-5 (the note
-    quotes 8.4e-7 against the per-mode oracle, which depends on the BLAS thread count; against this
-    tight solve it is 3.6e-6; 1e-5 is the guarantee) and its kernel
+    quotes 8.4e-7 for the test problem; the value depends on the BLAS thread count and on how the
+    problem is assembled: this check builds lin.LinearProblem directly, not through
+    meanfield.solve, and the Anderson solve's real error is 3.6e-6 at 1 and 8 threads and 2.2e-7
+    at 2; the tight damped reference agrees with the oracle to 3.2e-9; 1e-5 is the guarantee) and its kernel
     error is far below the damped one's, 1e-9."""
     gen = torch.Generator().manual_seed(11)
     n, m = 4, 5

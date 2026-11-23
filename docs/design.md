@@ -906,7 +906,10 @@ EXACT_HISTORY_KEYS = ("outer_step", "time", "exact_resid", "exact_step", "exact_
     # (exact_learned_resolved) only above linear_meanfield.learned_floor(error) = max(100 eps, 10 * error), error the
     # error estimates of the data and Y = 0 solves added (solver_error: the estimate, or the residual where it is not
     # yet defined). At or below it solve_linear warns (PriorToWorkingPrecisionWarning): the answer is the prior to
-    # the precision of the solves. If the Y = 0 solve does
+    # the precision of the solves.
+    # Known consequence (PI to decide): under "none" this rule discards a real cancellation: on a slow L = 3 problem at
+    # Y x 1e-4 the learned part is accurate to ~5e-7 relative yet flagged, the floor being ~10 x 1.1e-9; compare_bases
+    # forces "none" and inherits it. No shipped preset is affected (learned parts 0.2-0.57, floors <= 9e-10). If the Y = 0 solve does
     # not converge, ReferenceSolveFailedWarning (with the reason), exact_prior_converged False and exact_learned NaN;
     # the data solve still returns or raises as usual
 def solve(X, Y, L, lambda_w, lambda_r, phi, g, cfg: MeanFieldConfig, net=None, log=print,

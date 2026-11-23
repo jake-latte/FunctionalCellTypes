@@ -446,7 +446,7 @@ def _of_learned(
     if not resolved.all():
         warnings.warn(
             f"the data moved the general kernels by {np.array2string(learned, precision=2)} "
-            f"(per layer, relative), at or below the round-off floor {floor:.2g}: "
+            f"(per layer, relative), at or below the resolution floor {floor:.2g}: "
             "the distance relative to the learned part is undefined (NaN) there",
             lin.PriorToWorkingPrecisionWarning,
             stacklevel=3,
@@ -458,6 +458,7 @@ def ansatz_distance(
     general: torch.Tensor,
     ansatz: AnsatzResult,
     prior: torch.Tensor | None = None,
+    *,
     solver_error: float = 0.0,
 ) -> AnsatzDistance:
     """`AnsatzDistance` between the general kernels (L, P, P) and the ansatz's, on the ansatz's
@@ -465,7 +466,8 @@ def ansatz_distance(
     (`fct.linear_meanfield.reference_saddle`), for the distance relative to the learned part,
     which is resolved only above `fct.linear_meanfield.learned_floor(solver_error)`:
     `solver_error` is the error estimates of the general and the Y = 0 solve added
-    (`fct.linear_meanfield.solver_error`; 0 for the round-off floor alone)."""
+    (`fct.linear_meanfield.solver_error`). The default 0.0 means a round-off-only floor: the
+    solves' errors are then NOT taken into account; pass them whenever they are known."""
     prob, Phi = ansatz.problem, ansatz.Phi
     if general.shape != Phi.shape:
         raise ValueError(f"general kernels {tuple(general.shape)} vs ansatz {tuple(Phi.shape)}")
@@ -519,7 +521,9 @@ def compare_bases(
     general = lin.solve_linear(prob, picard, count, reference).Phi
     ansatz = {name: solve_ansatz(prob, ansatz_basis(prob, name), settings) for name in bases}
     distance = {
-        name: ansatz_distance(general, result, reference.Phi, solver_error + reference.error)
+        name: ansatz_distance(
+            general, result, reference.Phi, solver_error=solver_error + reference.error
+        )
         for name, result in ansatz.items()
     }
     return Comparison(general, n_sweeps, reference.Phi, reference.failure, ansatz, distance)

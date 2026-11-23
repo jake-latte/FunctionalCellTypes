@@ -362,3 +362,19 @@ in 3481.56s (0:58:01)`; no exact-solve pin moved (no hash or fixture re-pinned i
 tests/test_large_data_exp.py and a notebook I001, latex/notes/scripts/{check_a1_test_gaussian,check_large_data_saddle_point,
 check_rg_linear_soln,large_data_realised_teacher}.py, scripts/large_data_step_bias.py, the notebooks' formatting); every
 file this branch changes is clean. Status stays `in review`.
+
+### Confirmation round (worker, 2026-11-23)
+Fixed: `learned_floor` raises ValueError on a NaN error (inf stays fail-safe); `Reference` validates in `__post_init__` that
+kernels come with an error estimate; `ansatz_distance`'s `solver_error` is keyword-only and its default is documented as a
+round-off-only floor; the config comment, warning text ("resolution floor"), `solve_linear` and `solver_error` docstrings
+state the new rule (the residual fallback is a stand-in, not a bound); the weak-data value is documented as moving with the
+thread count and with how the problem is assembled (about 2e-7 to 4.5e-6; the check script's 3.6e-6 is the Anderson solve's
+real error on its own problem construction, the tight reference agrees with the oracle to 3.2e-9); the reviewer's empty .venv
+was removed.
+- Known consequence of option (a), for the PI to decide (the rule is NOT changed): under accel "none" it discards a real
+  cancellation. On a slow L = 3 problem at Y x 1e-4 the "none" learned part is accurate to about 5e-7 relative, but it is
+  flagged unresolved, because the floor is about 10 x 1.1e-9. `compare_bases` forces "none", so it inherits this. No shipped
+  preset is affected: their learned parts are 0.2-0.57 against floors <= 9e-10.
+Tests of this round: test_linear_anderson, test_linear_meanfield, test_ansatz_meanfield, test_linear_meanfield_note_checks,
+test_exp_hashes, test_meanfield_pins, test_config, test_config_constraints: `396 passed in 32.97s`; ruff clean on the changed
+files. Status stays `in review`.

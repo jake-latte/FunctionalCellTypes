@@ -424,8 +424,9 @@ def saddle_residual(
 def solver_error(sweep: Sweep) -> float:
     """The solve's error estimate at `sweep` (`Sweep.error_estimate`; inf if the residuals did
     not fall). Where it is not yet defined (NaN: fewer than three sweeps under "none") the
-    sweep's residual, which the error cannot be below (it is residual / (1 - ρ), ρ ≥ 0): a
-    deliberate fallback, a converged solve this short has no rate to estimate from."""
+    sweep's residual: a deliberate, conservative stand-in, not a bound (the error is
+    residual / (1 - ρ), which is below the residual for an oscillating mode, ρ < 0); a converged
+    solve this short has no rate to estimate from."""
     estimate = sweep.error_estimate
     return float(sweep.point.resid.max()) if np.isnan(estimate) else float(estimate)
 
@@ -433,7 +434,10 @@ def solver_error(sweep: Sweep) -> float:
 def learned_floor(error: float = 0.0) -> float:
     """The smallest learned part that is resolved: LEARNED_ERROR_FACTOR times `error` (the
     error estimates of the data and Y = 0 solves added, see `solver_error`), and never below the
-    round-off LEARNED_FLOOR_EPS · eps."""
+    round-off LEARNED_FLOOR_EPS · eps. inf is fail-safe (nothing is resolved); NaN is a
+    ValueError, not a silent round-off-only floor."""
+    if np.isnan(error):
+        raise ValueError("learned_floor: the solver error is NaN (an unknown error is not zero)")
     return max(LEARNED_FLOOR_EPS * torch.finfo(F64).eps, LEARNED_ERROR_FACTOR * error)
 
 
@@ -723,12 +727,16 @@ def lift(prob: LinearProblem, basis: Basis, sweep: Sweep) -> Sweep:
 class Reference:
     """The saddle point without data: its kernels (P × P per layer, None if the Y = 0 solve did
     not converge), its sweeps, why it failed ("" if it did not), and its error estimate
-    (`solver_error` of its last sweep; NaN if it failed)."""
+    (`solver_error` of its last sweep; NaN only if it failed, ValueError otherwise)."""
 
     Phi: torch.Tensor | None
     n_sweeps: int
     failure: str = ""
     error: float = float("nan")
+
+    def __post_init__(self) -> None:
+        if self.Phi is not None and np.isnan(self.error):
+            raise ValueError("a Reference with kernels needs the error estimate of its solve")
 
 
 def reference_saddle(
@@ -781,12 +789,15 @@ def solve_linear(
     and its learned part against `reference` (`reference_saddle`, solved here if not given).
     LinearIterationError if Φ̂ = 0 is not normalisable, at the damping floor, after
     settings.max_sweeps sweeps, or when the tilts keep failing to be normalisable
-    (`_check_infinite_residuals`). PriorToWorkingPrecisionWarning if the learned part is round-off
-    (`learned_floor`)."""
+    (`_check_infinite_residuals`). PriorToWorkingPrecisionWarning if the learned part is not resolved
+    (at or below `learned_floor` of the two solves' error estimates)."""
     reference = reference_saddle(prob, settings) if reference is None else reference
     reduced, basis = reduce(prob)
 
     def floor(sweep: Sweep) -> float:
+        # without a reference there is no learned part to resolve (NaN, flagged), so no floor
+        if reference.Phi is None:
+            return float("inf")
         return learned_floor(solver_error(sweep) + reference.error)
 
     def full(sweep: Sweep) -> Sweep:

@@ -458,9 +458,10 @@ class SolverConfig(StrictModel):
     # contraction (L >= 2 with a rate tilt) the error, about residual / (1 - rho), can be ten to
     # a thousand times linear_tol (history: exact_error_estimate). The part the data moved,
     # ||Phi - Phi_prior|| / ||Phi|| against the saddle point without data (the same iteration at
-    # Y = 0, solved first), is far more accurate, because the two solves' errors cancel in it;
-    # it is resolved above its round-off, 100 eps, below which the solve warns that it is the
-    # prior to working precision (history: exact_learned, exact_learned_resolved,
+    # Y = 0, solved first), can be far more accurate, since the two solves' errors may cancel in
+    # it; it is resolved only above max(100 eps, LEARNED_ERROR_FACTOR x the error estimates of
+    # the two solves added), at or below which the solve warns that it is the prior to the
+    # precision of the solves (history: exact_learned, exact_learned_resolved,
     # exact_prior_converged). linear_accel "anderson" accelerates the iteration: each sweep is
     # first tried as a type-II Anderson extrapolation over the last linear_anderson_depth steps
     # (mixing = the current damping), taken only when its tilts are normalisable and its
