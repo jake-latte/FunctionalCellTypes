@@ -1,7 +1,7 @@
 ---
 type: infrastructure
 complexity: complex
-status: in review
+status: done
 ---
 
 <!-- status: todo | in progress | in review | done | blocked |
@@ -145,3 +145,12 @@ Ran:
   test_cache_health_audit together: 258 passed.
 - ruff check and format --check on fct, tests, scripts and notebooks: clean.
 - The full suite was not rerun.
+
+## Merge (PM, 2026-11-24)
+Review: adversarial, by a fresh reviewer, verdict merge (no correctness bug; the cache key holds
+across exp extend; refusals happen before writes; failed settings leave no files; W8 is not
+blocked). Round 1 (b7445b2) fixed the missing-theory error advice, the TheorySolve docs and
+n_points, dropped single-net history keys from the theory read, and added TheoryOnlySolveError and
+small cleanups. PM full suite on b7445b2 (main 9a85b98 merged in): 3846 passed, EXIT 0.
+For W6b: the per-mode moments are not saved; rebuild them with config_linear_problem +
+spatial_solution (or fct/ring_meanfield.solve_spectra).
