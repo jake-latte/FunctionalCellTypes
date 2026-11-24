@@ -94,7 +94,9 @@ def continue_parameter(
     _, settings = config_linear_problem(cfg, dataset)
     if max_sweeps is not None:
         settings = dataclasses.replace(settings, max_sweeps=max_sweeps)
-    dampings = spatial_dampings(settings)
+    # the first three of the back-off's dampings: each failed damping costs up to max_sweeps
+    # sweeps, and a warm-started step that fails at η/4 is cheaper to retry with a smaller step
+    dampings = spatial_dampings(settings)[:3]
     first = solvable_start(make, start, settings)
     path = ct.continue_saddle(
         make, ct.ParamPath(first, stop), settings, dampings=dampings, on_step=progress

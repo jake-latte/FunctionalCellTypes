@@ -3,13 +3,14 @@ it stops existing. Pure computation: no file access.
 
 `continue_saddle` follows the saddle point of `make_problem(p)` (a `LinearProblem` per parameter
 value p, e.g. β ↦ problem or λ_max ↦ problem; `config_problem_maker` builds one from a config) from
-a solvable start towards a stop. Each solve is warm-started from the previous converged point's
-tilts (`solve_linear(start=...)`), the step adapts (shrunk on a failure, grown after an easy
-success), and every attempted step is recorded (`PathStep`): the parameter, whether it converged,
-the smallest per-mode margin λ_min(I + λ_q S T_{l,q} S) over the layers (`saddle_margins`; ≤ 0:
-not normalisable), tr C and tr Φ per layer (the K-weighted and the plain kernel,
-`spatial_solution`), the sweeps, the change of the plain kernels per unit parameter against the
-previous converged step (dΦ/dp, a finite difference), and the iteration's amplification
+a solvable start towards a stop. Each solve is warm-started (`solve_linear(start=...)`) from the
+secant prediction of the tilts from the last two accepted points (or from the last one's), the
+step adapts (shrunk on a failure, grown after an easy success), and every attempted step is
+recorded (`PathStep`): the parameter, whether it converged, the smallest per-mode margin
+λ_min(I + λ_q S T_{l,q} S) over the layers (`saddle_margins`; ≤ 0: not normalisable), tr C and
+tr Φ per layer (the K-weighted and the plain kernel, `spatial_solution`), the sweeps, the
+relative change of the plain kernels and their change per unit parameter against the previous
+accepted step (dΦ/dp, a finite difference), and the iteration's amplification
 error_estimate / residual (about ||(I - J)⁻¹||, J the Jacobian of the Picard map at the point;
 it diverges where the branch turns back).
 
@@ -89,7 +90,10 @@ class ParamPath:
     step: at most `easy_sweeps` sweeps and a change of at most max_change / 2) and shrunk by
     (after a failed or refused step). A converged step is refused while continuing if ||Φ - Φ_prev|| > max_change ||Φ_prev||
     (plain kernels, all layers); while bracketing, if `retrace_distance` exceeds
-    `retrace_rtol`. The path ends when a step below `min_step` fails or is refused."""
+    `retrace_rtol`. The path ends when a step below `min_step` fails or is refused. With
+    `predictor` each step starts from the secant extrapolation of the last two accepted
+    steps' tilts (`_predicted`; an extrapolation the prior cannot carry fails the step, which
+    is then shrunk), otherwise from the last accepted step's tilts."""
 
     start: float
     stop: float
@@ -102,6 +106,7 @@ class ParamPath:
     easy_sweeps: int = 50
     max_change: float = 0.1
     retrace_rtol: float = 1e-5
+    predictor: bool = True
 
     def __post_init__(self) -> None:
         if self.scale not in ("log", "linear"):
@@ -368,20 +373,20 @@ def continue_saddle(
             f"the saddle point at the path's start {path.start:g} was not reached ({first.failure});"
             " start where the solve converges"
         )
-    steps, last = [first], first
+    steps, last, before = [first], first, None
     t, t_stop, h = path.coord(path.start), path.coord(path.stop), path.step
     direction = math.copysign(1.0, t_stop - t)
     while t != t_stop:
         t_try = t + direction * min(h, abs(t_stop - t))
         p_try = path.stop if t_try == t_stop else path.param(t_try)
+        guess = _predicted(path, before, last, t_try) if path.predictor else last.point.Phi_hat
         step = _capped(
-            solve_at(make_problem, p_try, settings, last.point.Phi_hat, last, dampings),
-            path.max_change,
+            solve_at(make_problem, p_try, settings, guess, last, dampings), path.max_change
         )
         steps.append(step)
         report(step)
         if step.accepted:
-            t, last = t_try, step
+            t, last, before = t_try, step, last
             if step.sweeps <= path.easy_sweeps and step.change <= path.max_change / 2:
                 h = min(h * path.grow, path.max_step)
             continue
@@ -389,6 +394,18 @@ def continue_saddle(
         if h < path.min_step:
             return Path(tuple(steps), path, reached_stop=False)
     return Path(tuple(steps), path, reached_stop=True)
+
+
+def _predicted(
+    path: ParamPath, before: PathStep | None, last: PathStep, t_try: float
+) -> torch.Tensor:
+    """The secant prediction of the tilts at t_try from the last two accepted steps (the last
+    step's tilts when there is only one): linear in the path coordinate."""
+    if before is None:
+        return last.point.Phi_hat
+    t_last, t_before = path.coord(last.param), path.coord(before.param)
+    ratio = (t_try - t_last) / (t_last - t_before)
+    return last.point.Phi_hat + ratio * (last.point.Phi_hat - before.point.Phi_hat)
 
 
 def _capped(step: PathStep, max_change: float) -> PathStep:
