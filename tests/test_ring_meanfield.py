@@ -11,12 +11,16 @@ import torch
 
 import fct.linear_meanfield as lin
 from fct import ring_meanfield as rm
-from fct.exp import expand, preset
+from fct.data import make_dataset
+from fct.exp import ExpConfig, expand, preset, setting_config
 from fct.linear_ring import predicted_law
 from fct.linear_theory import predicted_spectra
 
 F64 = torch.float64
-IDENTITY_RTOL = 1e-8  # the work item's bound on |D_solve / D_predicted - 1| at gamma = 0
+# The gamma = 0 bound on |D_solve / D_predicted - 1|: the solves stop at linear_tol 1e-10 on the
+# residual, which left errors up to 6.2e-10 on the rings; 1e-8 is well above that and far below
+# the readout term the comparison is about (1.6e-2 on linear_ring, 5e-2 on the tiny ring).
+IDENTITY_RTOL = 1e-8
 
 
 def _solution(values, blocks, V_r):
@@ -30,26 +34,46 @@ def _solution(values, blocks, V_r):
     return lin.SpatialSolution(zero, zero, torch.tensor(V_r, dtype=F64), (moments,))
 
 
-def test_mode_power_projects_each_spatial_block_on_each_latent_direction():
-    rng = np.random.default_rng(0)
-    P, r = 6, 2
+def _rotated_frame(P, r, seed):
+    """A random range basis V_r (P, r) and a frame U = V_r R spanning it, R a rotation."""
+    rng = np.random.default_rng(seed)
     V_r, _ = np.linalg.qr(rng.standard_normal((P, r)))
-    blocks = np.array([[[2.0, 0.5], [0.5, 1.0]], [[3.0, 0.0], [0.0, 4.0]]])
-    U = V_r @ np.array([[1.0, 0.0], [0.0, 1.0]])  # latent directions = range basis
+    angle = 0.3
+    R = np.array([[np.cos(angle), -np.sin(angle)], [np.sin(angle), np.cos(angle)]])
+    return V_r, V_r @ R, R
+
+
+def test_mode_power_reads_the_diagonal_of_each_spatial_block_in_the_frame():
+    V_r, U, R = _rotated_frame(6, 2, 0)
+    in_frame = [np.diag([2.0, 1.0]), np.diag([3.0, 4.0])]  # moments diagonal in U
+    blocks = np.array([R @ m @ R.T for m in in_frame])  # the same moments on the range basis
     lam = np.array([0.7, 0.2, 0.2, 0.7])  # the spectrum in DFT order: two distinct values
     D = rm.mode_power(_solution([0.2, 0.7], blocks, V_r), lam, U)
     # value 0.2 is block 0, value 0.7 block 1; mode k reads the diagonal entry k
     np.testing.assert_allclose(D, [[3.0, 2.0, 2.0, 3.0], [4.0, 1.0, 1.0, 4.0]], rtol=1e-14)
 
 
-def test_mode_power_of_a_rotated_direction_is_its_quadratic_form():
-    rng = np.random.default_rng(1)
-    P, r = 5, 2
-    V_r, _ = np.linalg.qr(rng.standard_normal((P, r)))
-    block = np.array([[2.0, 0.5], [0.5, 1.0]])
-    u = V_r @ np.array([0.6, 0.8])
-    D = rm.mode_power(_solution([1.0], block[None], V_r), np.array([1.0, 1.0]), u[:, None])
-    np.testing.assert_allclose(D, [[np.array([0.6, 0.8]) @ block @ np.array([0.6, 0.8])] * 2])
+def test_mode_power_refuses_a_solution_not_diagonal_in_the_frame():
+    V_r, U, R = _rotated_frame(6, 2, 1)
+    block = R @ np.array([[2.0, 0.5], [0.5, 1.0]]) @ R.T  # off-diagonal 0.5 in U
+    with pytest.raises(ValueError, match="not diagonal in the frame"):
+        rm.mode_power(_solution([1.0], block[None], V_r), np.array([1.0, 1.0]), U)
+
+
+def test_mode_power_refuses_a_range_outside_the_frame():
+    V_r, U, _ = _rotated_frame(5, 2, 2)
+    with pytest.raises(ValueError, match="not in the span of the frame"):
+        rm.mode_power(_solution([1.0], np.eye(2)[None], V_r), np.array([1.0, 1.0]), U[:, :1])
+
+
+def test_a_gaussian_teacher_breaks_the_shared_basis_and_is_refused():
+    # X X^T = Z W_X^T W_X Z^T is no longer proportional to Z Z^T, so the solve is not diagonal in
+    # the latent frame and its diagonal there is not the solution
+    tree = preset("linear_ring_tiny").model_dump()
+    tree["linear_teacher"] = dict(tree["linear_teacher"], teacher="gaussian")
+    case = _config_and_data(ExpConfig.model_validate(tree))
+    with pytest.raises(ValueError, match="not diagonal in the frame"):
+        rm.solve_spectra(*case)
 
 
 def test_mode_power_gives_zero_power_to_a_dropped_zero_eigenvalue():
@@ -102,3 +126,9 @@ def test_comparison_rows_name_every_statistic_and_are_one_at_gamma_zero():
     assert len(rows) == 3 * K + 2
     for row in rows:
         assert row.ratio == pytest.approx(1.0, rel=1e-14)
+
+
+def _config_and_data(exp):
+    """(cfg, dataset) of setting 0, without the theory, which refuses a Gaussian teacher."""
+    cfg = setting_config(exp, expand(exp)[0])
+    return cfg, make_dataset(cfg.data, torch.device("cpu"), F64)

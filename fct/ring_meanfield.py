@@ -17,6 +17,11 @@ The frame U and the spectrum lambda_q (DFT order) are the ring theory's (`theory
 `network_parameters`): both the theory and `spatial_meanfield_inputs` take lambda_q from
 `fct.spatial.sampled_spectrum`, so each lambda_q is one of the solution's values to round-off.
 
+Reading only the diagonal is the whole solution when the solve is diagonal in U: its range lies
+in span(U) and every Phi_j is diagonal there. That holds for an orthonormal teacher, where
+X X^T and Y Y^T are both proportional to Z Z^T, and not for a general one, so `mode_power`
+checks both and raises otherwise (`DIAGONAL_RTOL`).
+
 Pure computation, except that `solve_spectra` runs the solve (no file access).
 """
 
@@ -38,6 +43,11 @@ from fct.tasks import Dataset
 # lambda_q and the solution's values come from the same `sampled_spectrum`; a q is matched to a
 # value within this relative distance, and anything farther means a different spectrum.
 MATCH_RTOL = 1e-12
+# For an orthonormal teacher the solve is diagonal in U up to round-off (4e-13 relative measured on
+# linear_ring_tiny and linear_ring); a teacher that breaks the shared basis gives off-diagonal
+# moments and a range outside span(U) of order one. 1e-9 lies between the two with room on both
+# sides.
+DIAGONAL_RTOL = 1e-9
 
 
 def _value_index(values: np.ndarray, lam: np.ndarray) -> np.ndarray:
@@ -70,8 +80,33 @@ def mode_power(
     blocks = modes.blocks.detach().cpu().numpy()
     index = _value_index(modes.values.detach().cpu().numpy(), np.asarray(lam, dtype=np.float64))
     proj = U.T @ V_r  # (K, r)
-    per_value = np.einsum("kr,jrs,ks->kj", proj, blocks, proj)  # (K, distinct values)
+    moments = np.einsum("kr,jrs,ls->jkl", proj, blocks, proj)  # (distinct values, K, K)
+    _check_diagonal_in_frame(moments, V_r, U)
+    per_value = np.einsum("jkk->kj", moments)  # (K, distinct values)
     return np.where(index >= 0, per_value[:, np.maximum(index, 0)], 0.0)
+
+
+def _check_diagonal_in_frame(moments: np.ndarray, V_r: np.ndarray, U: np.ndarray) -> None:
+    """Raise unless the solve's range lies in span(U) and every per-value moment (j, K, K) in
+    the frame is diagonal, both to DIAGONAL_RTOL: otherwise D[k, q] would drop part of it."""
+    outside = np.linalg.norm(V_r - U @ (U.T @ V_r))
+    if outside > DIAGONAL_RTOL * np.sqrt(V_r.shape[1]):
+        raise ValueError(
+            f"the solve's range is not in the span of the frame U (|V_r - U U^T V_r| = "
+            f"{outside:.3g}): the spectra in U would miss part of the solution"
+        )
+    # each off-diagonal entry against the geometric mean of its two diagonal entries, the bound a
+    # PSD matrix puts on it (|M_kl| <= sqrt(M_kk M_ll)); the tiny floor keeps 0 / 0 at 0
+    diag = np.abs(np.einsum("jkk->jk", moments))
+    scale = np.sqrt(diag[:, :, None] * diag[:, None, :])
+    off = np.abs(moments * (1.0 - np.eye(U.shape[1])))
+    worst = float((off / np.maximum(scale, np.finfo(float).tiny)).max())
+    if worst > DIAGONAL_RTOL:
+        raise ValueError(
+            f"the solve is not diagonal in the frame U (largest off-diagonal moment {worst:.3g} of "
+            "the diagonal): the teacher breaks the shared basis, so the spectra in U are not the "
+            "solution"
+        )
 
 
 def theory_spectra(cfg: Config, dataset: Dataset, solution: lin.SpatialSolution) -> np.ndarray:
