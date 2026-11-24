@@ -102,7 +102,7 @@ that it can be compared with every member (the comparison is W6).
   test_meanfield_spatial, test_exp_solve, test_cli, test_ring_view, test_ensemble_extend,
   test_meanfield_pins and test_exp_spatial.
 - `ruff check` and `ruff format --check` on fct, tests, scripts and notebooks: clean.
-- Full suite, serial (tmp/full.log): FULL_SUITE_LINE
+- Full suite, serial (tmp/full.log), on the code of 7921475 (later commits are docs only): `3828 passed, 16 warnings in 1732.52s (0:28:52)`.
 
 ## Open
 - The real non-normalisable presets (phase_transition λ_max ≥ 0.5, spatial_exp phi = id) will now
