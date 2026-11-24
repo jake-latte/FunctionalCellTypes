@@ -1,7 +1,7 @@
 ---
 type: data-science
 complexity: complex
-status: in review
+status: done
 ---
 
 <!-- status: todo | in progress | in review | done | blocked |
@@ -124,3 +124,16 @@ comparison is W6b, after W5.
   recorded.
 - Whether the remainder is fluctuations, an N-independent offset, or both is open. Settling it
   needs the sampler in the repo with more digits and an MC error.
+
+## Merge (PM, 2026-11-24)
+Review: adversarial, by a fresh reviewer. The code is correct, the outputs reproduce byte for
+byte, and the γ=0 identity is a genuine check. Fix first, on the documents:
+- the fluctuation account was stated as a finding although the note's own N-scan argues against a
+  pure 1/N remainder;
+- the geometry checks and confounds (denominator convention, Gibbs Monte Carlo error) were not
+  recorded.
+All were fixed in round 1 (ef43dbe), which also added a diagonal-in-U check and the plan geometry's
+β=0.25/β=10 points. PM reran test_ring_meanfield and test_linear_ring: 36 passed. Only a new module
+(fct/ring_meanfield.py) was added under fct/.
+Open (for the PI): the off-repo Gibbs sampler's settings and Monte Carlo error. Distinguishing
+fluctuations from an N-independent offset needs that sampler in the repo.
