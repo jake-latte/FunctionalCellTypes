@@ -211,7 +211,8 @@ def test_the_single_network_loaders_point_an_ensemble_theory_to_its_loader(solve
 # ------------------------------------------------------------------ failures and refusals
 def phase_exp(tmp_path):
     """A shrunk phase_transition ensemble (B = 8) at L = 1, which solves, and L = 2, which has
-    no normalisable saddle at the preset's beta (docs/issues/spatial-mf-wiring.md, Open)."""
+    no normalisable saddle at the preset's beta (docs/issues/spatial-mf-wiring.md, Open). What
+    the solve stage makes of L = 2 is tested in tests/test_exp_no_saddle.py."""
     cfg = phase_config()
     base = preset("phase_transition").model_copy(
         update={
@@ -223,22 +224,6 @@ def phase_exp(tmp_path):
     exp = with_axes(base, {"spatial.d": [2], "spatial.lambda_max": [0.5], "net.L": [1, 2]})
     save_exp(exp, tmp_path)
     return exp
-
-
-def test_a_setting_without_a_saddle_fails_alone_and_says_why(tmp_path, capsys):
-    exp = phase_exp(tmp_path)
-    assert all(setting_config(exp, s).net.B > 1 for s in expand(exp))
-    with warnings.catch_warnings():
-        warnings.simplefilter("ignore")
-        assert main(["exp", "run", str(tmp_path), "--stage", "solve"]) == 1
-    err = capsys.readouterr().err
-    assert "setting 1 failed: UnconvergedSolveError" in err
-    assert "tried linear_eta 1, 0.5, 0.25, 0.125, 0.0625" in err
-    assert "1 of 2 settings failed: [1]" in err
-    assert "Traceback" not in err
-    statuses = [setting_status(tmp_path, exp, s, "solve") for s in expand(exp)]
-    assert statuses == ["done", "missing"]
-    assert not (setting_dir(tmp_path, expand(exp)[1]) / "meanfield" / "final.pt").exists()
 
 
 def test_a_nonlinear_ensemble_is_refused_before_anything_is_written(tmp_path):
