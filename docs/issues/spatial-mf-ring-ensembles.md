@@ -1,7 +1,7 @@
 ---
 type: data-science
 complexity: complex
-status: in review
+status: done
 ---
 
 <!-- status: todo | in progress | in review | done | blocked |
@@ -162,3 +162,18 @@ Ran: test_ring_ensembles_vs_theory 23 passed, test_ring_view 31, test_ring_meanf
 test_linear_ring 19, test_exp_theory_solve 12, test_build_linear_ring 15 (with its executions); ruff check and
 format --check clean; the script on the tiny ROOT reproduces the committed
 `linear_ring_tiny_pipeline.{md,csv}` byte for byte.
+
+## Merge (PM, 2026-11-24)
+Review: adversarial, by a fresh reviewer. The code is correct: the predicted_spectra path is
+bit-identical, the SE and falsification logic was re-derived, the cached mean field matches a fresh
+solve to 4e-13, the resolution was recomputed independently, and the SLURM dry-runs are fine.
+Round 1 (fedce7f) fixed:
+- the walltime advice (4–5 submissions);
+- the power statement (≈9600 members for a 5-SE gap);
+- the mode-1 lr-bias confound on linear_ring, naming linear_ring_equivalence as the cleaner
+  comparison;
+- the ground-truth rate wording, the test calibration of the bootstrap SE, the NaN rebuild guard
+  and the script's z convention.
+The last full suite (c636318) was 3863 passed; the round-1 changes are confined to the files whose
+test files were rerun (115 passed).
+Open (PI): whether to add a large-γ ring preset to separate the two theories with SGLD.
