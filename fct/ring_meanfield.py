@@ -22,6 +22,10 @@ in span(U) and every Phi_j is diagonal there. That holds for an orthonormal teac
 X X^T and Y Y^T are both proportional to Z Z^T, and not for a general one, so `mode_power`
 checks both and raises otherwise (`DIAGONAL_RTOL`).
 
+A solve already cached by the experiment's solve stage (`fct.meanfield.TheorySolve`) saves C,
+the plain Phi and the tilts but not the per-mode moments; `cached_theory_spectra` rebuilds them
+with `spatial_solution` at the saved point and checks that they give back the saved kernels.
+
 Pure computation, except that `solve_spectra` runs the solve (no file access).
 """
 
@@ -37,7 +41,7 @@ import fct.linear_meanfield as lin
 from fct.config import Config
 from fct.linear_ring import Law, law_statistics, statistic_label, statistic_list
 from fct.linear_theory import network_parameters, theory_frame
-from fct.meanfield import config_linear_problem
+from fct.meanfield import TheorySolve, config_linear_problem
 from fct.tasks import Dataset
 
 # lambda_q and the solution's values come from the same `sampled_spectrum`; a q is matched to a
@@ -48,6 +52,13 @@ MATCH_RTOL = 1e-12
 # moments and a range outside span(U) of order one. 1e-9 lies between the two with room on both
 # sides.
 DIAGONAL_RTOL = 1e-9
+# The saved tilts are G(Phi) of the solve's last sweep, which equal the iterate the saved C was
+# computed from to within the solve's residual (linear_tol 1e-10 on the presets), so the kernels
+# rebuilt from them match the saved ones to about that or better (measured 2e-14 on
+# linear_ring_tiny, 3e-13 on linear_ring and linear_ring_equivalence). A cache of another problem
+# (another config, data or spectrum) misses by orders of magnitude more: even a 1% change of C
+# gives an error of 1e-2. 1e-6 lies far from both.
+REBUILD_RTOL = 1e-6
 
 
 def _value_index(values: np.ndarray, lam: np.ndarray) -> np.ndarray:
@@ -195,3 +206,45 @@ def compare_statistics(law: Law, solved: np.ndarray, predicted: np.ndarray) -> l
         float(solved[0, 0] / predicted[0, 0]),
     )  # fmt: skip
     return rows + [q0]
+
+
+def _relative(a: torch.Tensor, b: torch.Tensor) -> float:
+    return float((a - b).norm() / b.norm())
+
+
+def theory_point(theory: TheorySolve) -> lin.Point:
+    """A cached solve as the `lin.Point` `spatial_solution` reads: its K-weighted C and, as the
+    tilts, the saved G(C) of its last sweep (the iterate itself is not saved; at the fixed point
+    the two agree to the solve's residual)."""
+    return lin.Point(
+        Phi_hat=theory.Phi_hat,
+        Phi=theory.C,
+        Phi_hat_new=theory.Phi_hat,
+        resid=np.full(theory.C.shape[0], np.nan),
+    )
+
+
+def cached_theory_spectra(cfg: Config, dataset: Dataset, theory: TheorySolve) -> np.ndarray:
+    """(K, N): `theory_spectra` of the cached theory solve of cfg (`load_theory_meanfield`), its
+    per-mode moments rebuilt by `spatial_solution` at the saved point. ValueError unless the
+    rebuilt C and plain Phi give back the saved ones to REBUILD_RTOL (a cache of another problem
+    would not), or for a solve without a spatial prior."""
+    if theory.spatial is None:
+        raise ValueError(
+            "the cached solve has no spatial prior, so it has no tuning-map spectra; the ring "
+            "theory needs the spatial solve"
+        )
+    problem, _ = config_linear_problem(cfg, dataset)
+    solution = lin.spatial_solution(problem, theory_point(theory))
+    errors = {
+        "C": _relative(solution.C, theory.C),
+        "Phi": _relative(solution.Phi, theory.Phi),
+    }
+    # `not <=`, so that a NaN error (a NaN in the cache) fails too
+    if any(not (err <= REBUILD_RTOL) for err in errors.values()):
+        found = ", ".join(f"{name} {err:.3g}" for name, err in errors.items())
+        raise ValueError(
+            f"the cached theory does not rebuild from cfg's problem (relative error {found}, "
+            f"above {REBUILD_RTOL:g}): it is a solve of another config or data"
+        )
+    return theory_spectra(cfg, dataset, solution)

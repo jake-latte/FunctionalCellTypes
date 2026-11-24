@@ -3,6 +3,10 @@ layer), hand them to `fct.linear_ring` (the analysis), and write the notebook's 
 and panel arguments for `fct.draw` (the tables live here because they are text for this one
 notebook, not figures).
 
+Beside `predicted_spectra`, a trained setting is compared with the finite-gamma mean field of
+the theory the experiment's solve stage cached (`mean_field_spectra`, `compare_with_theory`,
+`theory_tables`).
+
 A setting that is not trained is a status, not an error (`RingRun.trained`). The MIR readers
 (`fct.report`, `fct.exp_report`) refuse experiments with the spectrum monitor by design, and
 nothing here calls them.
@@ -17,6 +21,7 @@ import torch
 from torch import Tensor
 
 from fct import linear_ring as lr
+from fct import ring_meanfield as rm
 from fct.config import lr_text
 from fct.exp import (
     B_AXIS,
@@ -30,6 +35,7 @@ from fct.exp import (
     preset,
     same_value,
 )
+from fct.meanfield import TheorySolve, load_theory_meanfield, solve_path
 from fct.monitor import spectrum_records
 from fct.phase_view import ensemble_statistics
 from fct.spatial_exp import ExpSetting, select_setting, settings_table
@@ -177,6 +183,41 @@ def load_shown(
     if twin_values is not None:
         shown["twin"] = load_ring_setting(twin_root or root, twin_values)
     return shown
+
+
+def load_ring_theory(run: RingRun, log=print) -> TheorySolve:
+    """The cached mean-field theory of `run`'s setting (`fct.meanfield.load_theory_meanfield`:
+    the plain Phi, C, the spectra and the damping), solved once by the experiment's solve stage
+    and shared by every member; on the CPU. It sits beside the predicted law (`run.law`) and
+    does not need the setting to be trained. FileNotFoundError, naming the command that makes
+    it, if the solve stage has not run; StaleCacheError for a solve of another config."""
+    if not has_theory(run):
+        raise FileNotFoundError(missing_theory(run))
+    return load_theory_meanfield(run.chosen.directory, run.chosen.cfg, CPU, log=log)
+
+
+def has_theory(run: RingRun) -> bool:
+    """Whether the solve stage has written `run`'s theory (fresh or stale)."""
+    return solve_path(run.chosen.directory).exists()
+
+
+def missing_theory(run: RingRun) -> str:
+    """What to say of a setting whose theory is not solved: the path and the command."""
+    chosen = run.chosen
+    return (
+        f"{run_title(run)} has no mean-field theory yet ({solve_path(chosen.directory)} does not "
+        f"exist); run `python -m fct exp run {run.root} --index {chosen.setting.index} --stage "
+        "solve`"
+    )
+
+
+def mean_field_spectra(run: RingRun, log=print) -> Tensor:
+    """(K, N) float64: the tuning-map spectra of `run`'s cached finite-gamma mean-field theory
+    (`load_ring_theory`), on the axes of `run.law.D`, the per-mode moments rebuilt from the
+    saved point (`fct.ring_meanfield.cached_theory_spectra`). Raises as `load_ring_theory` does
+    when the theory is missing or stale, ValueError when it does not rebuild."""
+    theory = load_ring_theory(run, log)
+    return torch.from_numpy(rm.cached_theory_spectra(run.law.cfg, run.law.dataset, theory))
 
 
 def trained(runs: Mapping[str, RingRun]) -> dict[str, RingRun]:
@@ -615,3 +656,95 @@ def summary_tables(
         ell = next(iter(runs.values())).law.ell
         parts.append("**Equivalence of the two settings**\n\n" + equivalence_table(paths, ell))
     return "\n\n".join(parts)
+
+
+# ------------------------------------------------------------------ both predictions
+PREDICTED, MEAN_FIELD = "predicted_spectra", "mean field"
+
+
+def compare_with_theory(
+    run: RingRun, seed: int = 0, log=print, mean_field: Tensor | None = None
+) -> lr.TheoryComparison:
+    """`lr.compare_predictions` of a trained run's final states with `predicted_spectra`
+    (`run.law.D`) and the finite-gamma mean field (`mean_field`, or the cached theory's
+    `mean_field_spectra` if None)."""
+    spectra = mean_field_spectra(run, log) if mean_field is None else mean_field
+    predictions = {PREDICTED: run.law.D, MEAN_FIELD: spectra}
+    return lr.compare_predictions(run.law, run.final_latent, predictions, seed)
+
+
+THEORY_RULES = (
+    "z is (observed - predicted) / bootstrap SE; `{n:g} SE` is the experiments' rule (`disagrees`: "
+    "|z| > {n:g}, a candidate falsification until it persists at {f}B members); `pipeline` is "
+    "the pipeline test's rule (`pipeline_fails`: |observed - predicted| beyond {n_p:g} x "
+    "{margin:g} delta-method SEs at that prediction, or the bootstrap SE above {margin:g} of "
+    "them). The q = 0 shares are secondary statistics, reported, not falsifiers."
+)
+
+
+def _prediction_cells(check: lr.PredictionCheck, i: int, value: float, se: float) -> list[str]:
+    predicted = float(check.predicted[i])
+    return [
+        f"{predicted:.6g}",
+        _z(value, predicted, se),
+        _flag(bool(check.disagree[i])),
+        _flag(bool(check.pipeline_fails[i])),
+    ]
+
+
+def theory_table(comparison: lr.TheoryComparison, ell: int) -> str:
+    """Every compared statistic of the member mean, with its bootstrap SE, against each
+    prediction: its value, z and both rules' verdicts, then a line stating the rules."""
+    header = ["statistic", "mode", "observed", "bootstrap SE"]
+    for check in comparison.checks:
+        header += [check.name, "z", f"{lr.FALSIFY_N_SE:g} SE", "pipeline"]
+    rows = []
+    for i, stat in enumerate(comparison.stats):
+        value, se = float(comparison.values[i]), float(comparison.se[i])
+        cells = [lr.statistic_name(stat, ell), lr.statistic_mode(stat), f"{value:.6g}", f"{se:.4g}"]
+        for check in comparison.checks:
+            cells += _prediction_cells(check, i, value, se)
+        rows.append(cells)
+    rules = THEORY_RULES.format(
+        n=lr.FALSIFY_N_SE, f=lr.FOLLOW_UP_FACTOR, n_p=lr.PIPELINE_N_SE, margin=lr.PIPELINE_SE_MARGIN
+    )
+    return f"{_table(header, rows)}\n\n{comparison.B} members. {rules}"
+
+
+def comparable(run: RingRun) -> bool:
+    """Trained and with its theory solved: a setting `compare_with_theory` can compare."""
+    return run.trained and has_theory(run)
+
+
+def compare_runs(
+    runs: Mapping[str, RingRun], seed: int = 0, log=print
+) -> dict[str, lr.TheoryComparison]:
+    """`compare_with_theory` of each comparable run of `runs`, by name."""
+    return {
+        name: compare_with_theory(run, seed, log) for name, run in runs.items() if comparable(run)
+    }
+
+
+def theory_section(run: RingRun, comparison: lr.TheoryComparison | None) -> str:
+    """One setting's `theory_table` of its `comparison` under its title; a setting that is not
+    trained, or whose theory is not solved yet (with the command that solves it), is reported
+    instead. ValueError for a comparable setting given no comparison."""
+    title = f"**{run_title(run)}** of `{run.root.name}`"
+    if not run.trained:
+        return f"{title}: **Not trained** (status: {run.chosen.status}), nothing to compare."
+    if not has_theory(run):
+        return f"{title}: no mean-field theory to compare with. {missing_theory(run)}"
+    if comparison is None:
+        raise ValueError(f"{run_title(run)} is comparable but no comparison was given")
+    return f"{title}\n\n{theory_table(comparison, run.law.ell)}"
+
+
+def theory_tables(
+    runs: Mapping[str, RingRun],
+    seed: int = 0,
+    log=print,
+    comparisons: Mapping[str, lr.TheoryComparison] | None = None,
+) -> str:
+    """`theory_section` of each of `runs`, with `comparisons` by name (`compare_runs` if None)."""
+    comparisons = compare_runs(runs, seed, log) if comparisons is None else comparisons
+    return "\n\n".join(theory_section(run, comparisons.get(name)) for name, run in runs.items())

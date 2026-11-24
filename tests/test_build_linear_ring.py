@@ -7,12 +7,14 @@ The executions train and are marked slow, like tests/test_linear_ring_smoke.py."
 
 import ast
 import re
+import warnings
 from pathlib import Path
 
 import nbformat
 import pytest
 import torch
 
+import fct.linear_meanfield as lin
 from fct import draw
 from fct import linear_ring as lr
 from fct import ring_view as rv
@@ -139,7 +141,8 @@ def test_the_committed_notebook_is_what_the_builder_produces():
 @pytest.fixture(scope="module")
 def root(tmp_path_factory) -> Path:
     """`linear_ring_tiny` at B = 32 with its diagonal settings 0 (penalty) and 3 (whitened)
-    trained through the CLI; settings 1 and 2 are not run."""
+    trained through the CLI, settings 1 and 2 not run; the theory solved for setting 0 only, so
+    setting 3 shows the command that solves it."""
     root = tmp_path_factory.mktemp("linear_ring_tiny")
     threads = torch.get_num_threads()
     # The smoke ring's matrices are 32 x 16: one thread is faster than many here.
@@ -148,6 +151,9 @@ def root(tmp_path_factory) -> Path:
         assert main(["exp", "init", str(root), "--preset", PRESET, "--set", "B=32"]) == 0
         for index in (0, 3):
             assert main(["exp", "run", str(root), "--index", str(index)]) == 0
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore", lin.PriorToWorkingPrecisionWarning)
+            assert main(["exp", "run", str(root), "--index", "0", "--stage", "solve"]) == 0
     finally:
         torch.set_num_threads(threads)
     return root
@@ -173,6 +179,11 @@ def test_executes_on_the_two_parametrisations_side_by_side(root):
     assert "hexatic" not in text
     assert "**Equivalence of the two settings**" in text
     assert "7 statistics compared" in text
+    # both predictions: setting 0's table, and setting 3's missing theory with its command
+    theory_header = "| predicted_spectra | z | 3 SE | pipeline | mean field | z | 3 SE | pipeline |"
+    assert text.count(theory_header) == 1
+    assert "| q = 0 share | 2 |" in text.split(theory_header)[1]
+    assert "--index 3 --stage solve`" in text
     for i, cell in enumerate(nb.cells):
         if any("image/png" in o.get("data", {}) for o in cell.get("outputs", [])):
             assert "$" in nb.cells[i - 1].source
@@ -237,8 +248,8 @@ def test_a_setting_that_is_not_trained_is_reported_and_its_figures_skipped(root)
     assert "ERROR" not in text
     assert "**Not trained** (status: missing)" in text
     assert _n_figures_in(nb) == 0
-    # the measurement, the seven figures and the summary
-    assert text.count("No shown setting is trained") == 9
+    # the measurement, the seven figures, the summary and the two predictions
+    assert text.count("No shown setting is trained") == 10
 
 
 def nb_settings() -> tuple[dict, dict]:

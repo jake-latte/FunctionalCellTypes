@@ -54,6 +54,7 @@ from fct.exp import (
     expand,
     extend_experiment,
     init_root,
+    is_theory_solve,
     load_exp,
     mark_sgld_step_rule,
     overridden_axis_fields,
@@ -75,6 +76,7 @@ from fct.meanfield import (
     ReadoutUnsupportedError,
     SampledLinearSingleSiteDisabled,
     SpatialPriorUnsupportedError,
+    TheoryOnlySolveError,
     UnconvergedSolveError,
     UnhealthyCacheError,
     UnhealthySolveError,
@@ -217,6 +219,7 @@ USER_FIXABLE_ERRORS = (
     ReadoutUnsupportedError,
     SampledLinearSingleSiteDisabled,
     SpatialPriorUnsupportedError,
+    TheoryOnlySolveError,
     UnconvergedSolveError,
     UnhealthyCacheError,
     UnhealthySolveError,
@@ -488,7 +491,22 @@ def cmd_exp_status(args: argparse.Namespace) -> int:
         if (n := sum(state == kind for _, state, _, _ in states))
     )
     print("{} done, {} partial, {} missing, {} stale".format(*counts) + tail)
+    if args.stage == "solve":
+        _print_theory_footer(exp)
     return 0
+
+
+def _print_theory_footer(exp: ExpConfig) -> None:
+    """One line saying how many settings are ensembles (net.B > 1), whose solve is the theory
+    alone; nothing when there are none."""
+    settings = expand(exp)
+    n = sum(is_theory_solve(setting_config(exp, s)) for s in settings)
+    if n:
+        which = "all settings are" if n == len(settings) else f"{n} of {len(settings)} settings are"
+        print(
+            f"{which} ensembles (net.B > 1): their solve is the theory alone, without a network, "
+            "shared by every member"
+        )
 
 
 def _run_all(exp: ExpConfig, root: Path, stage: Stage) -> None:

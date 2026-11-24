@@ -65,6 +65,7 @@ from fct.cache import (
     cache_paths,
     latest_checkpoint,
     load_artefact,
+    read_config_hash,
     save_artefact,
     write_checkpoint,
 )
@@ -2519,6 +2520,22 @@ def meanfield_hash(cfg: Config) -> str:
     return cfg.section_hash("data", "net", "train", "meanfield")
 
 
+def _as_one_network(cfg: Config) -> Config:
+    """cfg with net.B = 1: the config of one member of its ensemble. The same as
+    `fct.train.with_ensemble_size(cfg, 1)`, written out because fct.train is a heavy import
+    this module does not otherwise need."""
+    return cfg.model_copy(update={"net": cfg.net.model_copy(update={"B": 1})})
+
+
+def theory_hash(cfg: Config) -> str:
+    """The key of cfg's theory-only solve (`run_theory_meanfield`): `meanfield_hash` of cfg as one
+    network (net.B = 1). The theory depends on no member and not on the ensemble size, while B
+    enters the net section's hash whenever it is not 1; at B = 1 the key does not change when an
+    ensemble grows. The other sections stay in it. For B = 1 it is `meanfield_hash`, so a single
+    network's solve and its theory share one cache entry."""
+    return meanfield_hash(_as_one_network(cfg))
+
+
 def run_meanfield(
     cfg: Config,
     dataset: Dataset,
@@ -2545,6 +2562,53 @@ def run_meanfield(
     nor "sqrt_D_over_N" (the gain enters the constants, `network_constants`), ValueError if
     n_points exceeds P, and SpatialPriorUnsupportedError for a spatial prior on a solve that is
     not the exact linear one (`_run_settings`)."""
+    return _run_config(
+        cfg,
+        dataset,
+        net=net,
+        cache_dir=cache_dir,
+        config_hash=meanfield_hash(cfg),
+        log=log,
+        on_outer=on_outer,
+        allow_unhealthy=allow_unhealthy,
+    )
+
+
+def run_theory_meanfield(
+    cfg: Config, dataset: Dataset, cache_dir: Path, log: Log = print, allow_unhealthy: bool = False
+) -> SolveResult:
+    """The theory alone: `run_meanfield` with no net, cached under `theory_hash` (the solve of cfg
+    as one network) in CACHE_DIR/meanfield/final.pt, so one solve serves every member of an
+    ensemble and does not move when the ensemble grows. Its history has no comparison with a
+    net (no NET_KEYS, train_mse_net None). A final.pt found under that key is reused, also one
+    written by a single network's solve with its net (the same theory, plus the comparison).
+    The refusals and errors are `run_meanfield`'s; read the result with
+    `load_theory_meanfield`."""
+    return _run_config(
+        cfg,
+        dataset,
+        net=None,
+        cache_dir=cache_dir,
+        config_hash=theory_hash(cfg),
+        log=log,
+        on_outer=None,
+        allow_unhealthy=allow_unhealthy,
+    )
+
+
+def _run_config(
+    cfg: Config,
+    dataset: Dataset,
+    *,
+    net: MLP | None,
+    cache_dir: Path,
+    config_hash: str,
+    log: Log,
+    on_outer: OnOuter | None,
+    allow_unhealthy: bool,
+) -> SolveResult:
+    """`solve` of cfg on its dataset (its first n_points points), cached under
+    CACHE_DIR/meanfield with `config_hash`."""
     settings = _run_settings(cfg, dataset)
     P, n = dataset.x.shape[0], settings.n_points
     if n < P:
@@ -2564,7 +2628,7 @@ def run_meanfield(
         net=net,
         log=log,
         checkpoint_dir=cache_paths(cache_dir).meanfield,
-        config_hash=meanfield_hash(cfg),
+        config_hash=config_hash,
         on_outer=on_outer,
         readout_gain=settings.readout_gain,
         allow_unhealthy=allow_unhealthy,
@@ -2654,16 +2718,46 @@ def config_linear_problem(
     return problem, _iteration_settings(settings.meanfield.solver)
 
 
+class TheoryOnlySolveError(ValueError):
+    """A loader of one network's solve was given an ensemble's theory-only solve."""
+
+
+def solve_path(cache_dir: Path) -> Path:
+    """Where a solve of the cache directory is saved: CACHE_DIR/meanfield/final.pt."""
+    return cache_paths(cache_dir).meanfield / FINAL_NAME
+
+
+def _refuse_theory_only(path: Path, cfg: Config) -> None:
+    """TheoryOnlySolveError if final.pt at `path` is the theory-only solve of an ensemble
+    (stamped with `theory_hash`, net.B > 1), which `load_meanfield` would otherwise call stale."""
+    theory = theory_hash(cfg)
+    if theory != meanfield_hash(cfg) and read_config_hash(path) == theory:
+        raise TheoryOnlySolveError(
+            f"{path} is the theory-only solve of an ensemble (net.B={cfg.net.B}), made without a "
+            "network; read it with fct.meanfield.load_theory_meanfield"
+        )
+
+
 def _checked_payload(
-    cache_dir: Path, cfg: Config, device: torch.device | str
+    cache_dir: Path,
+    cfg: Config,
+    device: torch.device | str,
+    config_hash: str | None = None,
+    missing: str = "run `python -m fct solve` first",
 ) -> tuple[dict, History, Path]:
     """final.pt of cfg's solve, its history and its path, after the checks of `load_meanfield`
-    before the health audit. The loaders run the audit themselves (`check_cache_health`), so
-    that its warnings point at their caller's line (its stacklevel counts their frame)."""
-    path = cache_paths(cache_dir).meanfield / FINAL_NAME
+    before the health audit, against `config_hash` (default `meanfield_hash(cfg)`, and then
+    TheoryOnlySolveError for an ensemble's theory-only solve). FileNotFoundError without a
+    final.pt, its message ending in the caller's advice `missing`. The loaders run the audit
+    themselves (`check_cache_health`), so that its warnings point at their caller's line (its
+    stacklevel counts their frame)."""
+    path = solve_path(cache_dir)
     if not path.exists():
-        raise FileNotFoundError(f"{path} does not exist; run `python -m fct solve` first")
-    payload = load_artefact(path, meanfield_hash(cfg), device)
+        raise FileNotFoundError(f"{path} does not exist; {missing}")
+    if config_hash is None:
+        _refuse_theory_only(path, cfg)
+    wanted = meanfield_hash(cfg) if config_hash is None else config_hash
+    payload = load_artefact(path, wanted, device)
     _check_record(payload, _config_provenance(cfg), path)
     _check_spatial_matches(payload, cfg.spatial is not None, path)
     return payload, _payload_history(payload, path), path
@@ -2678,8 +2772,9 @@ def load_meanfield(
 ) -> tuple[torch.Tensor, torch.Tensor, History]:
     """(Φ, Φ̂, history) of a finished solve; history entries are numpy arrays again. With a
     spatial prior Φ is the plain kernel (`solve`; C and the spectra: `load_spatial_meanfield`).
-    Raises FileNotFoundError if there is no result, StaleCacheError if the config changed or the
-    solve's record is not the one `run_meanfield` writes for cfg (`_config_provenance`),
+    Raises FileNotFoundError if there is no result, TheoryOnlySolveError for the theory-only
+    solve of an ensemble (read it with `load_theory_meanfield`), StaleCacheError if the config
+    changed or the solve's record is not the one `run_meanfield` writes for cfg (`_config_provenance`),
     UnhealthyCacheError (a StaleCacheError) if `audit_history` finds the solve fails the
     current health checks; `allow_unhealthy` returns it anyway, logging the findings. A sampled
     history lacking columns gets NaN in them (`complete_history`). The checks run in that
@@ -2699,9 +2794,77 @@ def load_spatial_meanfield(
     log: Log = print,
 ) -> SpatialRecord:
     """The `SpatialRecord` of a finished spatial solve (C, the spectra, the dampings used), after
-    the checks of `load_meanfield`. ValueError for a config without a spatial prior."""
+    the checks of `load_meanfield` (TheoryOnlySolveError for an ensemble's theory-only solve,
+    whose record `load_theory_meanfield` gives). ValueError for a config without a spatial prior."""
     if cfg.spatial is None:
         raise ValueError("a solve without a spatial prior has no spatial record (cfg.spatial)")
     payload, history, path = _checked_payload(cache_dir, cfg, device)
     check_cache_health(history, cfg.meanfield.solver, path, allow_unhealthy, log)
     return SpatialRecord.from_payload(payload["spatial"])
+
+
+@dataclass(frozen=True)
+class TheorySolve:
+    """A theory-only solve as a view reads it (`load_theory_meanfield`):
+    - `Phi`, the plain kernels (1/N)<phi^T phi> (L, P, P) on the points solved, comparable with a
+      member's measured kernels;
+    - `C`, the K-weighted kernels the iteration solves for (C = Phi without a spatial prior);
+    - `Phi_hat`, the tilts G(Φ) the last sweep formed from its kernels (`Point.Phi_hat_new`),
+      not an iterate of the solve;
+    - `spatial`, the `SpatialRecord` (C, each hidden layer's spectrum, K_out's eigenvalues and the
+      dampings), None without a spatial prior. The per-mode second moments are not saved;
+      rebuilding them needs the problem, `config_linear_problem(cfg, dataset)`, and
+      `fct.linear_meanfield.spatial_solution` at the saved point;
+    - `eta`, the linear_eta the solve converged from: the spatial record's (after any back-off),
+      else the config's (an isotropic solve does not back off);
+    - `n_points`, the number of training points solved on (the first n_points; P x P kernels);
+    - `history`, the solve's history without a comparison with any network: no NET_KEYS, and
+      train_mse_net None in every sweep, also when the file is a single network's solve made
+      with its net (`load_theory_meanfield`)."""
+
+    Phi: torch.Tensor
+    C: torch.Tensor
+    Phi_hat: torch.Tensor
+    spatial: SpatialRecord | None
+    eta: float
+    n_points: int
+    history: History
+
+
+def _theory_history(history: History) -> History:
+    """`history` with the comparison with a network taken out: NET_KEYS dropped and
+    train_mse_net None in every sweep, as a solve made without a net records it."""
+    kept = {key: values for key, values in history.items() if key not in NET_KEYS}
+    if "train_mse_net" in kept:
+        kept["train_mse_net"] = [None] * len(kept["train_mse_net"])
+    return kept
+
+
+def load_theory_meanfield(
+    cache_dir: Path,
+    cfg: Config,
+    device: torch.device | str,
+    allow_unhealthy: bool = False,
+    log: Log = print,
+) -> TheorySolve:
+    """The theory-only solve of cfg (`run_theory_meanfield`) as a `TheorySolve`, for any net.B:
+    final.pt checked as `load_meanfield` checks it, but against `theory_hash`. A single
+    network's solve made with its net (the same key) is read too, without its comparison with
+    that net (`_theory_history`), so it cannot pose as a comparison with an ensemble.
+    FileNotFoundError without a final.pt, StaleCacheError for one of another config or record,
+    UnhealthyCacheError as `load_meanfield`."""
+    missing = "solve the theory first (the exp solve stage, or run_theory_meanfield)"
+    payload, history, path = _checked_payload(cache_dir, cfg, device, theory_hash(cfg), missing)
+    check_cache_health(history, cfg.meanfield.solver, path, allow_unhealthy, log)
+    Phi = payload["Phi"].to(F64)
+    saved = payload.get("spatial")
+    spatial = None if saved is None else SpatialRecord.from_payload(saved)
+    return TheorySolve(
+        Phi=Phi,
+        C=Phi if spatial is None else spatial.C,
+        Phi_hat=payload["Phi_hat"].to(F64),
+        spatial=spatial,
+        eta=cfg.meanfield.solver.linear_eta if spatial is None else spatial.eta,
+        n_points=int(payload["n_points"]),
+        history=_theory_history(history),
+    )

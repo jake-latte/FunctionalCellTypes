@@ -98,8 +98,8 @@ The order parameter stays one P × P kernel per layer, the K-weighted C_l = (1/N
   - save C, Φ and the spectra;
   - update docs/tests (exp.py:286, design.md:1005,1410, cli.py:77,219, tests/test_meanfield.py:891, tests/test_cli.py:310,328);
   - optionally add a spatial solve version to the hash.
-- **W5** (infrastructure): ensembles. The exp solve stage refuses net.B > 1 (exp.py:1537), which catches `linear_ring*` and `phase_transition` first. Either lift that gate or compute the theory in the view, as `linear_variants_view` does.
-- **W6** (data-science): on `linear_ring`, check that the solve at γ → 0 reproduces `predicted_spectra`. Report the size of the γ term, which explains the 0.53–0.94 exact/predicted ratio in linear-ring-presets.md, and compare with the SGLD ensembles.
+- **W5** (infrastructure; in review, docs/issues/spatial-mf-ensembles.md: the solve stage solves an ensemble setting's theory once, keyed by `theory_hash`): ensembles. The exp solve stage refused net.B > 1, which caught `linear_ring*` and `phase_transition` first; per the PI's decision (2026-11-24) the gate is lifted and an ensemble setting is solved once for the theory alone.
+- **W6** (data-science): on `linear_ring`, check that the solve at γ → 0 reproduces `predicted_spectra`. Report the size of the γ term, which explains the 0.53–0.94 exact/predicted ratio in linear-ring-presets.md, and compare with the SGLD ensembles. W6a (the solve against `predicted_spectra`) is done: docs/issues/spatial-mf-ring-theory.md. W6b (against the SGLD ensembles) is in review: docs/issues/spatial-mf-ring-ensembles.md; it awaits the PI's SLURM runs of linear_ring and linear_ring_equivalence.
 - **W7** (data-science): `phase_transition`, with random embeddings and non-scalar K_in/K_out: theory against samples.
 
 ## Decisions for the PI
@@ -107,14 +107,14 @@ The order parameter stays one P × P kernel per layer, the K-weighted C_l = (1/N
 2. Should the input and output kernels be scalar only (enough for linear_ring) or general (needed for phase_transition and spatial_exp; only (c) changes)?
 3. The scope of the first slice: the PM recommends all L and keeping the readout term γ.
 4. Under the "penalty" prior, which spectrum should the solve use: the floored prior the run actually samples (the PM's recommendation, matching `linear_theory`), or K itself?
-5. (Later, W4/W5) What should be saved: C, Φ and/or the per-mode blocks? And should ensembles be handled in the exp solve stage or in the view?
+5. (Later, W4/W5) What should be saved: C, Φ and/or the per-mode blocks? And should ensembles be handled in the exp solve stage or in the view? (Decided: see "PI decisions for W4" and the 2026-11-24 direction in spatial-mf-wiring.md.)
 
 ## PI decisions (2026-11-23)
 1. Any symmetric K, not only the ring.
 2. General input and output kernels K_in and K_out.
 3. First slice: all L, keeping the readout term γ.
 4. Under "penalty", use the floored spectrum the run samples (the `linear_theory` rule).
-5. (W4/W5: saving and ensembles) still open.
+5. (W4/W5: saving and ensembles) open on 2026-11-23; decided later: save the plain Φ, C and the spectra (W4 decisions below), and solve an ensemble's theory once in the exp solve stage (PI direction 2026-11-24, W5).
 
 The plan is confirmed. W1 and W2 run in parallel, both branched from this commit. W2 checks the code
 against its own oracles; W1's check rows are pointed at the code after both merge.
