@@ -162,7 +162,9 @@ settings are the `meanfield` section of `exp.json` (for example
 invalidates a trained network, only the solves. Only linear settings (`net.phi=id`) are solved, exactly; the solve
 stage of any other setting fails with `NonlinearMeanFieldDeferred` before anything is written (so `--stage solve` on the
 modularity grid's tanh / relu settings fails setting by setting), and one that does not converge fails with
-`UnconvergedSolveError` and writes no result.
+`UnconvergedSolveError` and writes no result. A spatial setting with no normalisable saddle point (the damping
+back-off cannot reach one) is a result instead: it is recorded in `<setting>/meanfield/no_saddle.json`, shown as
+`no-saddle` by `exp status --stage solve`, exits 0, and is skipped by later runs unless `--retry-no-saddle`.
 
 The results notebook and `fct.report` support the modularity experiment (they need the axes `net.L`, `net.phi` and
 `train.rate_lambda`).
