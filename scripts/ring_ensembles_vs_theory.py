@@ -20,7 +20,6 @@ from pathlib import Path
 
 from fct import linear_ring as lr
 from fct import ring_view as rv
-from fct.meanfield import solve_path
 
 CSV_HEADER = (
     "index", "parametrisation", "lr", "B", "statistic", "mode", "observed", "se", "prediction",
@@ -59,7 +58,7 @@ def csv_rows(run: rv.RingRun, comparison: lr.TheoryComparison) -> list[list]:
 
 def comparable(run: rv.RingRun) -> bool:
     """Trained and with a cached theory solve: a setting the CSV has rows for."""
-    return run.trained and solve_path(run.chosen.directory).exists()
+    return run.trained and rv.has_theory(run)
 
 
 def write_csv(path: Path, runs: Sequence[rv.RingRun], seed: int) -> None:

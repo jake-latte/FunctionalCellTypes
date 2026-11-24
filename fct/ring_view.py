@@ -191,14 +191,24 @@ def load_ring_theory(run: RingRun, log=print) -> TheorySolve:
     and shared by every member; on the CPU. It sits beside the predicted law (`run.law`) and
     does not need the setting to be trained. FileNotFoundError, naming the command that makes
     it, if the solve stage has not run; StaleCacheError for a solve of another config."""
+    if not has_theory(run):
+        raise FileNotFoundError(missing_theory(run))
+    return load_theory_meanfield(run.chosen.directory, run.chosen.cfg, CPU, log=log)
+
+
+def has_theory(run: RingRun) -> bool:
+    """Whether the solve stage has written `run`'s theory (fresh or stale)."""
+    return solve_path(run.chosen.directory).exists()
+
+
+def missing_theory(run: RingRun) -> str:
+    """What to say of a setting whose theory is not solved: the path and the command."""
     chosen = run.chosen
-    path = solve_path(chosen.directory)
-    if not path.exists():
-        raise FileNotFoundError(
-            f"{run_title(run)} has no mean-field theory yet ({path} does not exist); run "
-            f"`python -m fct exp run {run.root} --index {chosen.setting.index} --stage solve`"
-        )
-    return load_theory_meanfield(chosen.directory, chosen.cfg, CPU, log=log)
+    return (
+        f"{run_title(run)} has no mean-field theory yet ({solve_path(chosen.directory)} does not "
+        f"exist); run `python -m fct exp run {run.root} --index {chosen.setting.index} --stage "
+        "solve`"
+    )
 
 
 def mean_field_spectra(run: RingRun, log=print) -> Tensor:
@@ -664,7 +674,7 @@ def compare_with_theory(
 
 
 THEORY_RULES = (
-    "z is (observed - predicted) / bootstrap SE; `3 SE` is the experiments' rule (`disagrees`: "
+    "z is (observed - predicted) / bootstrap SE; `{n:g} SE` is the experiments' rule (`disagrees`: "
     "|z| > {n:g}, a candidate falsification until it persists at {f}B members); `pipeline` is "
     "the pipeline test's rule (`pipeline_fails`: |observed - predicted| beyond {n_p:g} x "
     "{margin:g} delta-method SEs at that prediction, or the bootstrap SE above {margin:g} of "
@@ -687,7 +697,7 @@ def theory_table(comparison: lr.TheoryComparison, ell: int) -> str:
     prediction: its value, z and both rules' verdicts, then a line stating the rules."""
     header = ["statistic", "mode", "observed", "bootstrap SE"]
     for check in comparison.checks:
-        header += [check.name, "z", "3 SE", "pipeline"]
+        header += [check.name, "z", f"{lr.FALSIFY_N_SE:g} SE", "pipeline"]
     rows = []
     for i, stat in enumerate(comparison.stats):
         value, se = float(comparison.values[i]), float(comparison.se[i])
@@ -707,10 +717,9 @@ def theory_section(run: RingRun, seed: int = 0, log=print) -> str:
     title = f"**{run_title(run)}** of `{run.root.name}`"
     if not run.trained:
         return f"{title}: **Not trained** (status: {run.chosen.status}), nothing to compare."
-    try:
-        comparison = compare_with_theory(run, seed, log)
-    except FileNotFoundError as err:
-        return f"{title}: no mean-field theory to compare with. {err}"
+    if not has_theory(run):
+        return f"{title}: no mean-field theory to compare with. {missing_theory(run)}"
+    comparison = compare_with_theory(run, seed, log)
     return f"{title}\n\n{theory_table(comparison, run.law.ell)}"
 
 
