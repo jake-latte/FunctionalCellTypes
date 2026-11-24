@@ -349,11 +349,15 @@ def continue_saddle(
     *,
     dampings: Sequence[float] | None = None,
     start: torch.Tensor | None = None,
+    on_step: Callable[[PathStep], object] | None = None,
 ) -> Path:
-    """Follow the saddle point from path.start towards path.stop (see the module docstring).
-    ValueError if the first solve (from `start`, default the prior) does not converge: the path
-    must start where the saddle point is reachable."""
+    """Follow the saddle point from path.start towards path.stop (see the module docstring),
+    calling `on_step` with every step as it is made (progress for long paths). ValueError if
+    the first solve (from `start`, default the prior) does not converge: the path must start
+    where the saddle point is reachable."""
+    report = on_step if on_step is not None else (lambda _step: None)
     first = solve_at(make_problem, path.start, settings, start, None, dampings)
+    report(first)
     if not first.converged:
         raise ValueError(
             f"the saddle point at the path's start {path.start:g} was not reached ({first.failure});"
@@ -371,6 +375,7 @@ def continue_saddle(
             path.max_change,
         )
         steps.append(step)
+        report(step)
         if step.accepted:
             t, last = t_try, step
             if step.sweeps <= path.easy_sweeps:
@@ -426,13 +431,15 @@ def locate_boundary(
     rtol: float = 1e-6,
     max_bisections: int = 60,
     dampings: Sequence[float] | None = None,
+    on_step: Callable[[PathStep], object] | None = None,
 ) -> Boundary:
     """Bracket the endpoint of `path` and bisect it (in the path coordinate) until
     |hi - lo| ≤ rtol |lo|; every solve is warm-started from the current `lo` and must retrace
     (`retrace_distance` ≤ path.retrace_rtol) to count as converged. The bracket starts from
     `Path.bracket`; if the path ended on refused steps alone, steps of min_step, 2 min_step,
     4 min_step, ... beyond the last accepted one are tried until one fails (`_outward`).
-    `resolved` is False if max_bisections ran out first."""
+    `resolved` is False if max_bisections ran out first. `on_step` sees every solve as it is
+    made."""
     if not rtol > 0:
         raise ValueError(f"rtol must be positive, got {rtol}")
     lo, hi = path.bracket()
@@ -443,6 +450,8 @@ def locate_boundary(
             make_problem, p, settings, lo.point.Phi_hat, lo, dampings, path.path.retrace_rtol
         )
         steps.append(step)
+        if on_step is not None:
+            on_step(step)
         return step
 
     if hi is None:

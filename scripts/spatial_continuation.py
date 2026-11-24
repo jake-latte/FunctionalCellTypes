@@ -21,7 +21,8 @@ Files, per parameter, in --out (default tmp/spatial_continuation, created):
   <preset>_<setting>_<param>_boundary.csv  one row: the start, whether the path reached its stop,
                                            the bracket (lo, hi, estimate, relative width,
                                            resolved), the classification and its evidence.
-A summary is printed to stdout. Nothing else is written, no network is trained.
+A summary is printed to stdout, and one line per solve to stderr as it runs. Nothing else is
+written, no network is trained.
 """
 
 import argparse
@@ -95,14 +96,29 @@ def continue_parameter(
         settings = dataclasses.replace(settings, max_sweeps=max_sweeps)
     dampings = spatial_dampings(settings)
     first = solvable_start(make, start, settings)
-    path = ct.continue_saddle(make, ct.ParamPath(first, stop), settings, dampings=dampings)
+    path = ct.continue_saddle(
+        make, ct.ParamPath(first, stop), settings, dampings=dampings, on_step=progress
+    )
     if path.reached_stop:
         return Outcome(name, first, path, None, None)
-    boundary = ct.locate_boundary(make, path, settings, rtol=rtol, dampings=dampings)
+    boundary = ct.locate_boundary(
+        make, path, settings, rtol=rtol, dampings=dampings, on_step=progress
+    )
     return Outcome(name, first, path, boundary, ct.classify_endpoint(path, boundary))
 
 
 # ----------------------------------------------------------------------------- output
+def progress(step: ct.PathStep) -> None:
+    """One line per solve on stderr."""
+    if step.accepted:
+        what = (
+            f"margin {step.min_margin:.4g}, tr Phi {sum(step.trace_Phi):.5g}, {step.sweeps} sweeps"
+        )
+    else:
+        what = step.refused or step.failure
+    print(f"  {step.param:.10g}: {what}", file=sys.stderr, flush=True)
+
+
 def path_rows(outcome: Outcome) -> list[dict]:
     bisection = outcome.boundary.steps if outcome.boundary is not None else ()
     return [{"stage": "path"} | s.row() for s in outcome.path.steps] + [
