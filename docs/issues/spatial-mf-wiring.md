@@ -24,21 +24,22 @@ flag stays on C; a spatial solve version in the hash. Scope L = 1, 2. The exp B 
 2. At γ = 0, `config_linear_problem` of the ring gives C + δI = `ansatz_free_kernel` to 1e-8. The
    oracle gives C (the K-weighted kernel), not the plain Φ, so C is what is compared.
 3. L = 2 (ring) matches the direct spatial solve to 1e-9.
-4. A random-embedding config (`phase_transition`-like: d = 2, lambda_max, non-scalar K_in and
-   K_out, B = 1) solves at L = 1 (the preset's β) and at L = 2 (β = 100; see Open).
+4. A random-embedding config (`phase_transition`-like but shrunk: N = 12, P = 16, d = 2,
+   lambda_max, non-scalar K_in and K_out, B = 1) solves at L = 1 (the preset's β) and at L = 2
+   (β = 100; see Open).
 5. `fct exp run --stage solve` on `spatial_tiny` (B = 1) with phi = id: train, then solve with the
    comparison against the net. The status is "done", `load_meanfield` reads it, and a second run says
    "already done".
-6. Back-off:
-   - `run_meanfield` on the pinned six-decade spectrum (λ log-spaced over [1e-6, 1], L = 1) at
-     N = 8 (γ = 3/8) under accel "none" fails at η = 1, 1/2 and 1/4. It logs three "halving
-     linear_eta" lines, converges at 1/8, saves and reloads η = 1/8, and matches the scalar
+6. Back-off (narrowed in review round 1: only the damping-floor kinds are retried):
+   - `run_meanfield` on the six-decade spectrum at N = 7 (γ = 3/7) with linear_eta_min = 0.15,
+     under both accelerations: η = 1 and 1/2 stop at the damping floor on a rising residual
+     (RESIDUAL_ROSE, asserted as the precondition), 1/4 converges. The recorded η equals
+     2^-(halvings logged); it is saved and reloaded; C and the saved plain Φ match the scalar
      oracle to 1e-10.
-   - The pin itself (γ = 0.4, which no integer N gives, so it goes through `solve`) fails at
-     η = 1 under both accelerations and is solved by the back-off to the oracle within 1e-10.
-   - When every damping fails, there are four halvings, then UnconvergedSolveError carrying the
-     last error and the dampings tried. The reference's failures are logged four times and
-     warned about once, and no final.pt is written.
+   - The sweep cap is not retried: no halving, "sweep cap; tried linear_eta 1" in the error,
+     the reference not retried either and warned about once, no final.pt.
+   - The pinned six-decade problem (γ = 0.4, through `solve`) fails with NOT_NORMALISABLE_WINDOW
+     under both accelerations and is NOT retried (see Review round 1).
 7. n_points = 10 < P = 32 solves on the first 10 points and matches the direct solve on them.
 8. Refusals:
    - a tanh spatial config raises NonlinearMeanFieldDeferred, and a sampled-linear one
@@ -48,9 +49,10 @@ flag stays on C; a spatial solve version in the hash. Scope L = 1, 2. The exp B 
    - the ansatz solve refuses spatial problems.
 9. `readout_predictor` equals the dense GP mean (K_out ⊗ C)(K_out ⊗ C + αI)⁻¹ vec Y to 1e-12, and
    without spatial kernels it equals the ansatz module's isotropic predictor.
-10. Hashes. Bumping SPATIAL_MEANFIELD_VERSION moves a spatial config's solve hash, not its
-    train hash, and not a non-spatial config's solve hash. tests/test_exp_hashes.py passes with
-    only the seven spatial presets' solve pins rewritten.
+10. Hashes. Bumping SPATIAL_MEANFIELD_VERSION moves a spatial phi = id config's solve hash,
+    not its train hash, not a non-spatial config's solve hash and not a spatial tanh config's.
+    tests/test_exp_hashes.py passes with only the 34 exact-linear spatial settings' solve pins
+    rewritten.
 11. The isotropic path is unchanged bit for bit: the pinned fixtures
     (`meanfield_exact_linear_readout_n.pt`, `linear_picard_history.pt`) and every existing test
     pass. The full suite passes, and ruff is clean.
@@ -91,14 +93,18 @@ flag stays on C; a spatial solve version in the hash. Scope L = 1, 2. The exp B 
 
 ## Hashes (PI decision 4)
 - `fct.config.SPATIAL_MEANFIELD_VERSION = 1` enters `section_hash` with "meanfield" only when
-  `spatial` is set.
-- The solve pins of linear_ring, linear_ring_equivalence, linear_ring_tiny, phase_transition,
-  spatial_exp, spatial_n_scan and spatial_tiny moved (every setting of each). They were
-  rewritten with `scripts/regenerate_meanfield_fixtures.preset_pins_with_new_solve_hashes`,
-  which refuses if anything other than a solve list moves. A check also confirmed that the moved
-  presets are exactly those with a spatial section.
-- No non-spatial hash moved: the other 57 preset pins, meanfield_hashes.json and the train pins
-  all pass.
+  `spatial` is set and the solve is exact linear (`is_exact_linear`; round 1: the sampled solver
+  refuses the spatial prior, so the spatial solve's version is not its).
+- Against main (d23e474) the solve pins of 34 settings moved: all of linear_ring (1),
+  linear_ring_equivalence (1), linear_ring_tiny (4) and phase_transition (20), and the 8 phi = id
+  settings of spatial_exp. Every other pin equals main's, including the tanh/relu settings of
+  spatial_exp and all of spatial_n_scan and spatial_tiny (tanh): tmp/check_pins.py compared every
+  setting with main's pins. The rewrite used
+  `scripts/regenerate_meanfield_fixtures.preset_pins_with_new_solve_hashes`, which refuses if
+  anything other than a solve list moves. (At a06e349 the version entered every spatial config,
+  so those 16 nonlinear settings had moved too; round 1 moves them back to main's values.)
+- No non-spatial hash moved: the other preset pins, meanfield_hashes.json and the train pins all
+  pass.
 - No spatial solve cache exists on disk: `_run_settings` refused before any file access, so
   nothing was ever written under a spatial solve hash.
 
@@ -150,25 +156,155 @@ flag stays on C; a spatial solve version in the hash. Scope L = 1, 2. The exp B 
 - Full suite, serial, rerun on 79a9161 after the fix (tmp/full2.log): `3796 passed, 3 skipped, 16 warnings in
   1173.99s (0:19:33)`.
 
-## Open (for the reviewer, W4a, W5 and W6)
-- **L = 2 at small α is not solved from the prior, spatial or not (W4a; MED).** On the
-  phase_transition-like config at the preset's β = 1e4 (α = 0.013, γ = 2/3), L = 2 raises "not
-  normalisable in 50 of the last 50 sweeps" at every η from 1 to 1e-3, under both accelerations,
-  and so does the same problem without spatial kernels. At β = 1e3 (α = 0.13) both still fail;
-  at β = 100 the spatial problem solves and the isotropic one does not; at β = 10 both solve
-  (tmp/probe_l2b.py, not committed). This is the deep-network step control (W4a), not a
-  wiring issue: the back-off does not cure it.
-- The back-off only retries; it does not change `_iterate`'s step control. The pin in
-  tests/test_linear_spatial.py (η = 1 fails on the six-decade spectrum) still holds for
-  `solve_linear` alone, as it should.
-- The six-decade failure at η = 1 depends sharply on γ. At γ = 0.4 (the pin) it fails under both
-  accelerations. At γ = 3/N with N = 4, 5, 6, 7, 10 it does not fail, and at N = 8 only "none"
-  fails (tmp/probe_wide.py). The `run_meanfield` back-off test therefore uses N = 8 under "none".
-- Cost: with a net (or `on_outer`), every sweep also computes the plain Φ (`spatial_solution`,
-  one pass over the modes). This adds about one evaluation per sweep and is not measured at
-  large N. If it matters, compute it only on the logged sweeps and the last one.
-- W5: the exp solve stage still refuses B > 1 (`linear_ring*` and `phase_transition` are
-  ensembles), so none of those presets is solved by `exp run` yet.
-- W6: the ring at γ = D_out/N against `predicted_spectra` and the size of the γ term; the
-  saved C (`load_spatial_meanfield`) is the quantity to compare with the ring theory.
-- The learned part is reported on C only (decision 3). The Φ learned part is not computed.
+## Open (for the PI, W4a, W5, W6 and W7)
+- **The real spatial presets mostly have no solve from the prior (HIGH, for the PI).** The table
+  under "Review round 1" solves every phi = id setting of every spatial preset at its real size.
+  - Solved: linear_ring, linear_ring_equivalence, linear_ring_tiny (all settings), and
+    phase_transition at λ_max = 0.1 (4 of 20 settings, every d).
+  - Failed: phase_transition at λ_max ≥ 0.5 (16 of 20, every d), every phi = id setting of
+    spatial_exp (8 of 8), and spatial_n_scan solved "as id" (5 of 5). All with the same kind,
+    NOT_NORMALISABLE_WINDOW. The tilts are not normalisable in each of the first 50 sweeps, and
+    at the last accepted sweep the smallest per-mode margin is far below zero (down to -1e3).
+  - The real phase_transition preset has N = 512, P = 128, D_out = 64 and α = 0.82.
+  - The reviewer ran the phase_transition settings at every damping of the back-off
+    (tmp/review-w4/preset_all.py) and none was cured.
+  - The reviewer's β-continuation (tmp/review-w4/cont*.py; d = 2, λ_max = 0.5, L = 1; I did
+    not reproduce it) shows the margin going to 0 while tr Φ grows without bound near
+    β ≈ 1.6–1.7e3. That suggests there is no normalisable saddle at the preset's β = 1e4,
+    possibly the condensation the preset is named for.
+  - Before W5–W7 the PI should decide what the theory should be for these settings: a
+    different β range, a saddle beyond the normalisable region, or a different order parameter.
+- **Correction to my round-0 L = 2 diagnosis (W4a; MED).**
+  - The "β = 1e4, α ≈ 0.013" failure I reported was on the shrunk test config (N = 12,
+    P = 16, `tests/test_spatial_meanfield_inputs.phase_config`), not on the preset.
+  - On that shrunk config at L = 2, the spatial problem fails at β = 1e4 and 1e3 at every
+    damping. The isotropic problem also fails at β = 100. Both solve at β = 10
+    (tmp/probe_l2b.py).
+  - The reviewer found that the spatial L = 2 problem has a fold at β ≈ 431.6, with a margin of
+    0.34–0.45. That is a turning point of the solution branch, not a normalisability boundary,
+    so it needs the step control (W4a) or continuation, not a smaller damping.
+  - No shipped spatial preset has L = 2.
+- **The narrowed back-off gives up the six-decade case (for the PI).** On the pinned six-decade
+  spectrum (γ = 0.4) and at γ = 3/8 and 0.35, the failure that a smaller starting η cures
+  (η = 1/8 converges) is NOT_NORMALISABLE_WINDOW (tmp/search_retry.py).
+  - The round-0 back-off cured it, and that was the acceptance case the PI named ("run_meanfield
+    must now succeed and match the scalar oracle"). Under the narrowed rule it raises.
+  - The damping-floor kinds that a smaller start does cure appear on this spectrum only when
+    linear_eta_min is raised (0.11–0.22 at γ = 3/7), which is the case the test now uses.
+  - With the default linear_eta_min = 1e-6, I found no damping-floor failure that a smaller
+    start cures.
+  - On the real presets the window failures are not cured at any damping. Retrying the window
+    kind would therefore only help the synthetic six-decade problem.
+  - Whether to add NOT_NORMALISABLE_WINDOW back to SPATIAL_RETRY_REASONS is the PI's call. I
+    have not widened the rule.
+- The step control of `_iterate` is unchanged; the pin in tests/test_linear_spatial.py still
+  holds for `solve_linear`.
+- Cost: with a net (or `on_outer`) every sweep also computes the plain Φ (`spatial_solution`,
+  one pass over the modes); not measured at large N.
+- W5: the exp solve stage still refuses B > 1 (`linear_ring*` and `phase_transition`).
+- W6: the ring against `predicted_spectra`; the saved C (`load_spatial_meanfield`) is the
+  quantity to compare.
+- The learned part is reported on C only (decision 3).
+
+## Review round 1 (reviewed a06e349: wiring correct; fix first)
+Fixes, on the same branch:
+1. **Narrowed back-off (MEDIUM).**
+   - `fct.linear_meanfield.IterationFailure` is an enum with these kinds:
+     PRIOR_NOT_NORMALISABLE, DAMPING_FLOOR (η below eta_min on non-normalisable trial tilts),
+     RESIDUAL_ROSE (η below eta_min on a rising residual), NOT_NORMALISABLE_WINDOW, SWEEP_CAP
+     and NON_FINITE_RESIDUAL.
+   - `LinearIterationError(message, reason)` carries the kind (it pickles), and
+     `Reference.reason` records why a Y = 0 solve failed. The messages are unchanged, and
+     `fct.ansatz_meanfield` raises the same kinds.
+   - `fct.meanfield.backed_off(settings, attempt, log, what)` retries only
+     `SPATIAL_RETRY_REASONS = {DAMPING_FLOOR, RESIDUAL_ROSE}`. Any other failure, or the last
+     damping's, is re-raised with a note naming its kind and the dampings tried.
+   - `spatial_reference` (the Y = 0 solve) and `_solve_spatial` both go through it, and so
+     does the table script.
+   - The test that locked in retrying the sweep cap now asserts that no retry happens. The case
+     that exercises a retried kind is described under criterion 6, and what the narrowing gives
+     up is under Open.
+2. **Correction of Open and the table (HIGH):** above and below.
+3. **LOW:**
+   - The `solve` docstring says `on_outer` also sees the sweeps of attempts that are later
+     discarded.
+   - `OuterSnapshot.spatial` is set for a spatial solve, and `exemplar.live_figures` then labels
+     the tilt "Ĉ (tilt of C)" next to the plain Φ.
+   - config.py folds the spatial version in only for an exact linear config. Versus main this
+     moves only the 34 exact-linear settings' pins (see Hashes).
+   - The `_check_spatial_matches` message is fixed.
+   - Tests:
+     - The saved plain Φ at L = 1 is checked against the scalar oracle in the shared basis.
+     - `train_mse_theory` is checked against a dense GP mean built from the saved C and the
+       sampled K_out, not against `readout_predictor`.
+     - The halving count is checked through the recorded η.
+     - New tests cover `saddle_margins` (against per-mode eigenvalues, spatial and isotropic),
+       the hash of a spatial tanh config, and pickling of the failure.
+   - Style:
+     - `_exact_record`, `_recorder` and `_solve_spatial` take one `_ExactSolve`.
+     - `SpatialRecord.from_payload` has a docstring.
+     - The hand formatting (`# fmt: skip`) is gone from the new code.
+   - New: `lin.saddle_margins(prob, point)`, the smallest per-mode λ_min(I + λ S T S) per layer
+     at a point (a diagnostic, used by the table).
+
+Ran on bb1e81a:
+- tests/test_meanfield_spatial.py (23), test_meanfield, test_linear_spatial, test_linear_meanfield,
+  test_exp_hashes, test_meanfield_pins, test_cli, test_ansatz_meanfield, test_exemplar,
+  test_cache_health_audit and test_linear_anderson: 447 passed, 1 skipped (CUDA).
+- ruff check fct tests scripts notebooks and ruff format --check: clean.
+- Full suite, serial (tmp/full3.log): `3800 passed, 3 skipped, 16 warnings in 1098.92s (0:18:18)`.
+
+### The spatial presets at their real sizes (scripts/spatial_meanfield_table.py)
+Command: `python scripts/spatial_meanfield_table.py` (CPU, 600 s cap per setting; no setting came
+near it).
+- The phi = id settings of each spatial preset run through `config_linear_problem`, the Y = 0
+  reference and the data solve, both with the narrowed back-off. B is ignored.
+- "eta" is the damping the solve converged at, or the dampings tried. The failures were not
+  retried, since NOT_NORMALISABLE_WINDOW is not a retried kind.
+- "min margin" is the smallest per-mode λ_min(I + λ S T S) at the last accepted data sweep.
+- spatial_n_scan and spatial_tiny have no phi = id setting; they are solved "as id", a
+  hypothetical.
+
+| preset | setting | axes | phi | P | N | D_out | L | alpha | gamma | outcome | eta | reference eta | sweeps | seconds | min margin |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| linear_ring | 0 | beta=10.0 | id | 256 | 512 | 4 | 1 | 102 | 0.00781 | solved | 1 | 1 | 8 | 2 | 0.233 |
+| linear_ring_equivalence | 0 | beta=10.0 | id | 256 | 512 | 4 | 1 | 102 | 0.00781 | solved | 1 | 1 | 8 | 1 | 0.233 |
+| linear_ring_tiny | 0 | parametrisation=penalty, lr=3.75e-05 | id | 32 | 16 | 4 | 1 | 512 | 0.25 | solved | 1 | 1 | 3 | 0 | 1 |
+| linear_ring_tiny | 1 | parametrisation=penalty, lr=0.0003125 | id | 32 | 16 | 4 | 1 | 512 | 0.25 | solved | 1 | 1 | 3 | 0 | 1 |
+| linear_ring_tiny | 2 | parametrisation=whitened, lr=3.75e-05 | id | 32 | 16 | 4 | 1 | 512 | 0.25 | solved | 1 | 1 | 3 | 0 | 1 |
+| linear_ring_tiny | 3 | parametrisation=whitened, lr=0.0003125 | id | 32 | 16 | 4 | 1 | 512 | 0.25 | solved | 1 | 1 | 3 | 0 | 1 |
+| phase_transition | 0 | d=1, lambda_max=0.1 | id | 128 | 512 | 64 | 1 | 0.819 | 0.125 | solved | 1 | 1 | 1 | 1 | 0.983 |
+| phase_transition | 1 | d=1, lambda_max=0.5 | id | 128 | 512 | 64 | 1 | 0.819 | 0.125 | NOT_NORMALISABLE_WINDOW | 1 | 1 | 50 | 1 | -1.1 |
+| phase_transition | 2 | d=1, lambda_max=0.75 | id | 128 | 512 | 64 | 1 | 0.819 | 0.125 | NOT_NORMALISABLE_WINDOW | 1 | 1 | 50 | 1 | -9.87 |
+| phase_transition | 3 | d=1, lambda_max=0.9 | id | 128 | 512 | 64 | 1 | 0.819 | 0.125 | NOT_NORMALISABLE_WINDOW | 1 | 1 | 50 | 1 | -21.6 |
+| phase_transition | 4 | d=1, lambda_max=0.99 | id | 128 | 512 | 64 | 1 | 0.819 | 0.125 | NOT_NORMALISABLE_WINDOW | 1 | 1 | 50 | 1 | -32 |
+| phase_transition | 5 | d=2, lambda_max=0.1 | id | 128 | 512 | 64 | 1 | 0.819 | 0.125 | solved | 1 | 1 | 2 | 1 | 0.936 |
+| phase_transition | 6 | d=2, lambda_max=0.5 | id | 128 | 512 | 64 | 1 | 0.819 | 0.125 | NOT_NORMALISABLE_WINDOW | 1 | 1 | 50 | 1 | -8.05 |
+| phase_transition | 7 | d=2, lambda_max=0.75 | id | 128 | 512 | 64 | 1 | 0.819 | 0.125 | NOT_NORMALISABLE_WINDOW | 1 | 1 | 50 | 1 | -44.6 |
+| phase_transition | 8 | d=2, lambda_max=0.9 | id | 128 | 512 | 64 | 1 | 0.819 | 0.125 | NOT_NORMALISABLE_WINDOW | 1 | 1 | 50 | 1 | -93.2 |
+| phase_transition | 9 | d=2, lambda_max=0.99 | id | 128 | 512 | 64 | 1 | 0.819 | 0.125 | NOT_NORMALISABLE_WINDOW | 1 | 1 | 50 | 0 | -137 |
+| phase_transition | 10 | d=3, lambda_max=0.1 | id | 128 | 512 | 64 | 1 | 0.819 | 0.125 | solved | 1 | 1 | 2 | 1 | 0.837 |
+| phase_transition | 11 | d=3, lambda_max=0.5 | id | 128 | 512 | 64 | 1 | 0.819 | 0.125 | NOT_NORMALISABLE_WINDOW | 1 | 1 | 50 | 2 | -53.3 |
+| phase_transition | 12 | d=3, lambda_max=0.75 | id | 128 | 512 | 64 | 1 | 0.819 | 0.125 | NOT_NORMALISABLE_WINDOW | 1 | 1 | 50 | 1 | -270 |
+| phase_transition | 13 | d=3, lambda_max=0.9 | id | 128 | 512 | 64 | 1 | 0.819 | 0.125 | NOT_NORMALISABLE_WINDOW | 1 | 1 | 50 | 2 | -552 |
+| phase_transition | 14 | d=3, lambda_max=0.99 | id | 128 | 512 | 64 | 1 | 0.819 | 0.125 | NOT_NORMALISABLE_WINDOW | 1 | 1 | 50 | 2 | -794 |
+| phase_transition | 15 | d=4, lambda_max=0.1 | id | 128 | 512 | 64 | 1 | 0.819 | 0.125 | solved | 1 | 1 | 2 | 1 | 0.429 |
+| phase_transition | 16 | d=4, lambda_max=0.5 | id | 128 | 512 | 64 | 1 | 0.819 | 0.125 | NOT_NORMALISABLE_WINDOW | 1 | 1 | 50 | 1 | -214 |
+| phase_transition | 17 | d=4, lambda_max=0.75 | id | 128 | 512 | 64 | 1 | 0.819 | 0.125 | NOT_NORMALISABLE_WINDOW | 1 | 1 | 50 | 2 | -1.02e+03 |
+| phase_transition | 18 | d=4, lambda_max=0.9 | id | 128 | 512 | 64 | 1 | 0.819 | 0.125 | NOT_NORMALISABLE_WINDOW | 1 | 1 | 50 | 1 | -0.039 |
+| phase_transition | 19 | d=4, lambda_max=0.99 | id | 128 | 512 | 64 | 1 | 0.819 | 0.125 | NOT_NORMALISABLE_WINDOW | 1 | 1 | 50 | 1 | -3.46 |
+| spatial_exp | 0 | phi=id, n_latents=2, length_scale=0.05 | id | 128 | 512 | 64 | 1 | 16.4 | 0.125 | NOT_NORMALISABLE_WINDOW | 1 | 1 | 50 | 0 | -1.29 |
+| spatial_exp | 1 | phi=id, n_latents=2, length_scale=0.1 | id | 128 | 512 | 64 | 1 | 16.4 | 0.125 | NOT_NORMALISABLE_WINDOW | 1 | 1 | 50 | 1 | -5.06 |
+| spatial_exp | 2 | phi=id, n_latents=2, length_scale=0.15 | id | 128 | 512 | 64 | 1 | 16.4 | 0.125 | NOT_NORMALISABLE_WINDOW | 1 | 1 | 50 | 0 | -10.4 |
+| spatial_exp | 3 | phi=id, n_latents=2, length_scale=0.2 | id | 128 | 512 | 64 | 1 | 16.4 | 0.125 | NOT_NORMALISABLE_WINDOW | 1 | 1 | 50 | 1 | -81.5 |
+| spatial_exp | 4 | phi=id, n_latents=4, length_scale=0.05 | id | 128 | 512 | 64 | 1 | 16.4 | 0.125 | NOT_NORMALISABLE_WINDOW | 1 | 1 | 50 | 0 | -4.59 |
+| spatial_exp | 5 | phi=id, n_latents=4, length_scale=0.1 | id | 128 | 512 | 64 | 1 | 16.4 | 0.125 | NOT_NORMALISABLE_WINDOW | 1 | 1 | 50 | 1 | -13.3 |
+| spatial_exp | 6 | phi=id, n_latents=4, length_scale=0.15 | id | 128 | 512 | 64 | 1 | 16.4 | 0.125 | NOT_NORMALISABLE_WINDOW | 1 | 1 | 50 | 0 | -22.6 |
+| spatial_exp | 7 | phi=id, n_latents=4, length_scale=0.2 | id | 128 | 512 | 64 | 1 | 16.4 | 0.125 | NOT_NORMALISABLE_WINDOW | 1 | 1 | 50 | 1 | -159 |
+| spatial_n_scan | 0 | N=64 | tanh (as id) | 164 | 64 | 64 | 1 | 63 | 1 | NOT_NORMALISABLE_WINDOW | 1 | 1 | 50 | 0 | -0.0154 |
+| spatial_n_scan | 1 | N=128 | tanh (as id) | 164 | 128 | 64 | 1 | 63 | 0.5 | NOT_NORMALISABLE_WINDOW | 1 | 1 | 50 | 0 | -0.223 |
+| spatial_n_scan | 2 | N=256 | tanh (as id) | 164 | 256 | 64 | 1 | 63 | 0.25 | NOT_NORMALISABLE_WINDOW | 1 | 1 | 50 | 1 | -1.52 |
+| spatial_n_scan | 3 | N=512 | tanh (as id) | 164 | 512 | 64 | 1 | 63 | 0.125 | NOT_NORMALISABLE_WINDOW | 1 | 1 | 50 | 1 | -6.66 |
+| spatial_n_scan | 4 | N=1024 | tanh (as id) | 164 | 1024 | 64 | 1 | 63 | 0.0625 | NOT_NORMALISABLE_WINDOW | 1 | 1 | 50 | 1 | -5.7 |
+| spatial_tiny | 0 | N=4 | tanh (as id) | 16 | 4 | 6 | 1 | 0.0192 | 1.5 | solved | 1 | 1 | 11 | 0 | 1.08 |
+| spatial_tiny | 1 | N=8 | tanh (as id) | 16 | 8 | 6 | 1 | 0.0192 | 0.75 | solved | 1 | 1 | 13 | 0 | 1 |
