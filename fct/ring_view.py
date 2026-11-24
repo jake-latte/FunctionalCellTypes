@@ -30,6 +30,7 @@ from fct.exp import (
     preset,
     same_value,
 )
+from fct.meanfield import TheorySolve, load_theory_meanfield
 from fct.monitor import spectrum_records
 from fct.phase_view import ensemble_statistics
 from fct.spatial_exp import ExpSetting, select_setting, settings_table
@@ -177,6 +178,22 @@ def load_shown(
     if twin_values is not None:
         shown["twin"] = load_ring_setting(twin_root or root, twin_values)
     return shown
+
+
+def load_ring_theory(run: RingRun, log=print) -> TheorySolve:
+    """The cached mean-field theory of `run`'s setting (`fct.meanfield.load_theory_meanfield`:
+    the plain Phi, C, the spectra and the damping), solved once by the experiment's solve stage
+    and shared by every member; on the CPU. It sits beside the predicted law (`run.law`) and
+    does not need the setting to be trained. FileNotFoundError, naming the command that makes
+    it, if the solve stage has not run; StaleCacheError for a solve of another config."""
+    chosen = run.chosen
+    try:
+        return load_theory_meanfield(chosen.directory, chosen.cfg, CPU, log=log)
+    except FileNotFoundError as err:
+        raise FileNotFoundError(
+            f"{run_title(run)} has no mean-field theory yet ({err}); run "
+            f"`python -m fct exp run {run.root} --index {chosen.setting.index} --stage solve`"
+        ) from err
 
 
 def trained(runs: Mapping[str, RingRun]) -> dict[str, RingRun]:

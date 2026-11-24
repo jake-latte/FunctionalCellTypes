@@ -54,6 +54,7 @@ from fct.exp import (
     expand,
     extend_experiment,
     init_root,
+    is_theory_solve,
     load_exp,
     mark_sgld_step_rule,
     overridden_axis_fields,
@@ -488,6 +489,12 @@ def cmd_exp_status(args: argparse.Namespace) -> int:
         if (n := sum(state == kind for _, state, _, _ in states))
     )
     print("{} done, {} partial, {} missing, {} stale".format(*counts) + tail)
+    theory = [s.index for s in expand(exp) if is_theory_solve(setting_config(exp, s))]
+    if args.stage == "solve" and theory:
+        print(
+            f"settings {theory} are ensembles (net.B > 1): their solve is the theory alone, "
+            "without a network, shared by every member"
+        )
     return 0
 
 

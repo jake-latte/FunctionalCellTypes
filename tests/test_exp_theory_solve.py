@@ -18,6 +18,7 @@ import torch
 
 import fct.linear_meanfield as lin
 from fct import ring_view
+from fct.cache import read_config_hash
 from fct.cli import main
 from fct.data import make_dataset
 from fct.exp import (
@@ -40,7 +41,6 @@ from fct.meanfield import (
     meanfield_hash,
     theory_hash,
 )
-from fct.cache import read_config_hash
 from fct.train import with_ensemble_size
 from tests.test_spatial_meanfield_inputs import phase_config
 
@@ -245,4 +245,3 @@ def test_the_ring_view_says_how_to_make_a_missing_theory(tmp_path):
     (run, *_) = ring_view.load_ring_settings(tmp_path)
     with pytest.raises(FileNotFoundError, match=r"exp run .* --index 0 --stage solve"):
         ring_view.load_ring_theory(run)
-

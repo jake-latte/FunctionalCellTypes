@@ -10,7 +10,9 @@ with the monitor `monitor_kind` picks (the MIR by default).
 `run_setting(..., stage="solve")` instead solves the mean-field saddle point of the same
 setting into its `meanfield/` directory, with the experiment's `meanfield` section (problem fields
 plus the `solver` group; it never enters a training hash, so the same exp.json defines both
-stages and an exp.json without it keeps its training hashes and directory names).
+stages and an exp.json without it keeps its training hashes and directory names). An ensemble
+setting (net.B > 1) is solved once for the theory alone, without a network
+(`fct.meanfield.run_theory_meanfield`), and every member is compared with that one solve.
 
 An exp.json without `axes` is the 36-setting modularity experiment (task x layers x phi x
 rate_lambda), kept with its original directory names ROOT/<task>/L{L}_{phi}_r{rate}/. An experiment
@@ -89,6 +91,8 @@ from fct.meanfield import (
     record_matches,
     require_exact_linear,
     run_meanfield,
+    run_theory_meanfield,
+    theory_hash,
 )
 from fct.monitor import make_monitor
 from fct.schema import LatentBound, exclude_at_default, per_latent_bounds
@@ -286,7 +290,8 @@ class ExpConfig(StrictModel):
     `spatial` is the spatial weight prior (`fct.spatial.SpatialConfig`) shared by every setting;
     a `spatial.<path>` axis varies one of its fields and needs the section to be set. The solve
     stage solves a spatial setting of a linear network (net.phi = "id") with its spatial kernels
-    (`fct.meanfield.run_meanfield`); a nonlinear one is refused, as without the section.
+    (`fct.meanfield.run_meanfield`, or `run_theory_meanfield` for an ensemble); a nonlinear one
+    is refused, as without the section.
     """
 
     description: str | None = None
@@ -1198,7 +1203,9 @@ def setting_status(root: Path, exp: ExpConfig, setting: Setting, stage: Stage = 
     written under those and the meanfield section. Otherwise as `_artefact_status`: stale
     is a final.pt written under another config (or unreadable), partial a checkpoint without a
     final.pt, else missing. A finished solve that ran without the net is also stale once the
-    net is trained (`_solved_without_net`): it lacks the comparison with the net. "train" also
+    net is trained (`_done_without_net`): it lacks the comparison with the net. An ensemble's
+    solve (net.B > 1) is the theory alone (`is_theory_solve`): its key is `theory_hash` and a
+    trained ensemble never makes it stale. "train" also
     counts the members of final.pt against net.B (`_train_status`): a smaller ensemble of the
     same config awaits its extension (partial), a larger one is stale."""
     _check_stage(stage)
@@ -1209,13 +1216,26 @@ def setting_status(root: Path, exp: ExpConfig, setting: Setting, stage: Stage = 
     return _solve_state(paths, cfg)[0]
 
 
+def is_theory_solve(cfg: Config) -> bool:
+    """Whether the solve stage solves cfg for the theory alone, without a network: for an
+    ensemble (net.B > 1), whose members are all compared with the one theory."""
+    return cfg.net.B > 1
+
+
+def _solve_key(cfg: Config) -> str:
+    """The hash the solve stage writes cfg's meanfield/final.pt under: `theory_hash` for a
+    theory-only solve, else `meanfield_hash`."""
+    return theory_hash(cfg) if is_theory_solve(cfg) else meanfield_hash(cfg)
+
+
 def _solve_state(paths: CachePaths, cfg: Config) -> tuple[Status, list[str]]:
     """The solve stage's status and, when it is "unhealthy", the audit's findings, from one
-    read of meanfield/final.pt. As `_artefact_status`, and stale also when its record is not the
-    one `run_meanfield` writes for cfg (`fct.meanfield.record_matches`, which `load_meanfield`
-    checks too) or a trained net exists that the solve did not compare with
-    (`_done_without_net`); a done solve whose history fails the current health checks (`audit_history`) is "unhealthy", one whose history is of no
-    known solver (or none) "malformed"."""
+    read of meanfield/final.pt. As `_artefact_status` against `_solve_key`, and stale also when
+    its record is not the one `run_meanfield` writes for cfg (`fct.meanfield.record_matches`,
+    which `load_meanfield` checks too) or, for a single network, a trained net exists that the
+    solve did not compare with (`_done_without_net`); a done solve whose history fails the
+    current health checks (`audit_history`) is "unhealthy", one whose history is of no known
+    solver (or none) "malformed"."""
     final = paths.meanfield / "final.pt"
     if not final.exists():
         return ("partial" if latest_checkpoint(paths.meanfield) is not None else "missing"), []
@@ -1223,11 +1243,12 @@ def _solve_state(paths: CachePaths, cfg: Config) -> tuple[Status, list[str]]:
         payload = read_payload(final)
     except ValueError:  # an unreadable final.pt cannot be reused, whatever config it had
         return "stale", []
-    if payload.get("config_hash") != meanfield_hash(cfg):
+    if payload.get("config_hash") != _solve_key(cfg):
         return "stale", []
     if not record_matches(payload, cfg):  # as load_meanfield refuses it, after the hash
         return "stale", []
-    if (paths.train / "final.pt").exists() and payload.get("net_Phi") is None:
+    lacks_net = (paths.train / "final.pt").exists() and payload.get("net_Phi") is None
+    if lacks_net and not is_theory_solve(cfg):
         return "stale", []
     history = payload.get("history")
     if history is None:
@@ -1286,9 +1307,10 @@ def _done_without_net(paths: CachePaths, cfg: Config) -> bool:
     """A solve finished under the CURRENT config that ran with no net, while a trained net now
     exists: its hash and its record (`fct.meanfield.record_matches`) are the config's and it has
     a history, so a solve of another config or action is never taken for this case (it stays
-    stale and refused); only the stored kernels of the net (absent) tell."""
+    stale and refused); only the stored kernels of the net (absent) tell. Never for a
+    theory-only solve (`is_theory_solve`), which is solved without a net by design."""
     final = paths.meanfield / "final.pt"
-    if not (paths.train / "final.pt").exists() or not final.exists():
+    if is_theory_solve(cfg) or not (paths.train / "final.pt").exists() or not final.exists():
         return False
     try:
         payload = read_payload(final)
@@ -1518,12 +1540,11 @@ def run_setting(
 ) -> None:
     """Run one stage of setting `index` in its cache directory; resumes a partial run, skips a
     done one. "train" trains the net; "solve" solves the mean-field saddle point, comparing
-    with the trained net if there is one (see `_solve_setting`).
+    with the trained net if there is one (see `_solve_setting`), or, for an ensemble setting
+    (net.B > 1), solves the theory alone once, trained or not (`run_theory_meanfield`).
 
     StaleCacheError if the stage was finished under another config or loss definition: its
-    results would silently stand in for a run of the current one. ExpError for the solve
-    stage of an ensemble setting (net.B > 1), before anything is written, whether or not it is
-    trained yet: the solve compares with one trained network. NonlinearMeanFieldDeferred /
+    results would silently stand in for a run of the current one. NonlinearMeanFieldDeferred /
     SampledLinearSingleSiteDisabled for the solve stage of a setting the solver does not solve
     (`fct.meanfield.require_exact_linear`), also before anything is written.
 
@@ -1535,11 +1556,6 @@ def run_setting(
     setting = get_setting(exp, index)
     directory = setting_dir(root, setting)
     cfg = setting_config(exp, setting)
-    if stage == "solve" and cfg.net.B > 1:
-        raise ExpError(
-            f"setting {index}: the solve compares with one trained network, but the setting "
-            f"is an ensemble of net.B={cfg.net.B}; solving ensembles is not supported"
-        )
     if stage == "solve":
         require_exact_linear(cfg.net.phi, cfg.meanfield)
     if stage == "train":
@@ -1590,6 +1606,9 @@ def run_setting(
     dataset = get_dataset(directory, cfg)
     if stage == "train":
         _train_setting(cfg, dataset, directory, log)
+    elif is_theory_solve(cfg):
+        log(f"setting {index}: an ensemble of net.B={cfg.net.B}: solving the theory alone, once")
+        run_theory_meanfield(cfg, dataset, directory, log=log)
     else:
         _solve_setting(cfg, dataset, directory, log)
 
@@ -1635,8 +1654,8 @@ def _solve_setting(
     """Solve the setting's saddle point. The trained net, if train/final.pt exists, adds the
     comparison with the net to the history; without one the solve runs on its own. The choice
     is fixed when a solve starts: resuming a checkpoint needs the same (ExpError otherwise,
-    see `_check_checkpoint_matches_net`). `run_setting` refuses ensembles (net.B > 1) before
-    this. An InadequateSamplerError propagates and leaves no final.pt."""
+    see `_check_checkpoint_matches_net`). An ensemble (net.B > 1) is not solved here but by
+    `run_theory_meanfield`. An InadequateSamplerError propagates and leaves no final.pt."""
     net = None
     if (cache_paths(directory).train / "final.pt").exists():
         net, _ = load_trained(directory, cfg, resolve_device(cfg), resolve_dtype(cfg.dtype))

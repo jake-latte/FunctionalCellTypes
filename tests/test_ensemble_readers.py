@@ -9,7 +9,6 @@ from fct.activations import identity
 from fct.cli import CliError, _load_net
 from fct.config import MeanFieldConfig, NetConfig, resolve_dtype
 from fct.exp import (
-    ExpError,
     expand,
     load_exp,
     preset,
@@ -20,7 +19,7 @@ from fct.exp import (
 )
 from fct.exp_view import load_setting_data
 from fct.lrtune import evaluate_setting
-from fct.meanfield import solve
+from fct.meanfield import NonlinearMeanFieldDeferred, solve
 from fct.model import EnsembleMLP, make_net
 from fct.monitor import MIR_MONITOR_KEYS
 from fct.report import SettingResult, load_setting_result
@@ -83,19 +82,20 @@ def test_the_cli_refuses_an_ensemble(root):
         _load_net(directory, cfg)
 
 
-def test_the_exp_solve_stage_refuses_a_trained_ensemble(root):
+def test_the_exp_solve_stage_refuses_a_trained_nonlinear_ensemble(root):
+    """An ensemble's solve is the theory alone (tests/test_exp_theory_solve.py), which exists
+    for a linear network only: a tanh ensemble is refused as a single tanh network is."""
     exp = load_exp(root)
-    with pytest.raises(ExpError, match="ensemble"):
+    with pytest.raises(NonlinearMeanFieldDeferred):
         run_setting(exp, 0, root, log=lambda _: None, stage="solve")
-    assert setting_dir(root, expand(exp)[0]).is_dir()
+    assert not (setting_dir(root, expand(exp)[0]) / "meanfield" / "final.pt").exists()
 
 
-def test_the_exp_solve_stage_refuses_an_ensemble_before_it_is_trained(tmp_path):
-    """A solve job that runs before training finishes must not solve (its result would read
-    as stale once the ensemble is trained): it refuses at once, writing nothing."""
+def test_the_exp_solve_stage_refuses_a_nonlinear_ensemble_before_it_is_trained(tmp_path):
+    """The refusal comes before anything is written."""
     exp = with_axes(preset("tiny"), {"net.B": [B]})
     save_exp(exp, tmp_path)
-    with pytest.raises(ExpError, match="ensemble"):
+    with pytest.raises(NonlinearMeanFieldDeferred):
         run_setting(exp, 0, tmp_path, log=lambda _: None, stage="solve")
     assert not setting_dir(tmp_path, expand(exp)[0]).exists()
 
