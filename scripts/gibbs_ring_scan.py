@@ -176,6 +176,10 @@ def csv_rows(results: list[Result]) -> list[dict]:
 
 
 def _pm(value: float, se: float, digits: int = 4) -> str:
+    """value +- se with at least `digits` decimals, and more where they are needed to show the
+    SE to two significant figures."""
+    if se > 0 and math.isfinite(se):
+        digits = max(digits, 1 - math.floor(math.log10(se)))
     return f"{value:.{digits}f} +- {se:.{digits}f}"
 
 
@@ -329,7 +333,7 @@ def statistics_table(r: Result) -> list[str]:
         if r.budget is not None:
             if i < len(r.budget):
                 dev = (row.exact - row.reference["predicted"]) / float(r.budget[i])
-                cells.append(f"{dev:+.2f} +- {row.se / float(r.budget[i]):.2f}")
+                cells.append(_pm(dev, row.se / float(r.budget[i]), 2))
             else:
                 cells.append("")
         lines.append("| " + " | ".join(cells) + " |")
