@@ -68,6 +68,7 @@ SEED = 0
 # The recorded exact / predicted q = 0 power of mode 1 on the smoke geometry at beta 10
 # (docs/issues/linear-ring-presets.md, "The large-N regime"), two digits, no recorded settings.
 RECORDED_Q0 = {16: 0.53, 32: 0.69, 64: 0.81, 128: 0.90, 256: 0.94}
+RECORDED_ROUNDING = 0.005  # half a unit in the second digit
 # linear_ring's preset was designed with B = 32 members; its accuracy budget is one delta-method
 # SE at B_max = 4 B (`fct.linear_ring.budget_se`).
 LINEAR_RING_BASE_B = 32
@@ -252,27 +253,42 @@ def runs_table(results: list[Result]) -> list[str]:
     return lines
 
 
+def _outside_rounding(value: float, se: float, recorded: float) -> float:
+    """How far `value` lies outside the interval a two-digit `recorded` value rounds from
+    (+-RECORDED_ROUNDING), in units of its SE; 0 inside it."""
+    return max(0.0, abs(value - recorded) - RECORDED_ROUNDING) / se
+
+
 def scan_table(results: list[Result]) -> list[str]:
-    """The q = 0 power of mode 1 on the N-scan against each reference and the recorded ratios."""
+    """The q = 0 power of mode 1 on the N-scan against each reference and the recorded ratios,
+    with each convention's distance outside the recorded value's rounding interval."""
     lines = ["## N-scan, smoke geometry at beta 10: q = 0 power of mode 1", ""]
     lines += [
         (
             "| case | exact / predicted (measured s2) | exact / predicted (formula s2) "
-            "| recorded | exact / mean field | mean field / predicted | 1 - exact (measured) "
+            "| recorded | outside it, measured (SE) | outside it, formula (SE) "
+            "| exact / mean field | mean field / predicted | 1 - exact (measured) "
             "| share of the gap the mean field explains |"
         ),
-        "|---|---|---|---|---|---|---|---|",
+        "|---|---|---|---|---|---|---|---|---|---|",
     ]
     for r in (r for r in results if r.case.group == "scan"):
         q0, N = _q0(r), r.law.cfg.net.N
         mf = q0.reference["mean_field"] / q0.reference["predicted"]
         gap, gap_se = 1 - q0.ratio["predicted"], q0.ratio_se["predicted"]
         share = (1 - mf) / gap
-        recorded = f"{RECORDED_Q0[N]:.2f}" if N in RECORDED_Q0 else "(none)"
+        recorded, outside = "(none)", ["", ""]
+        if N in RECORDED_Q0:
+            recorded = f"{RECORDED_Q0[N]:.2f}"
+            outside = [
+                f"{_outside_rounding(q0.ratio[n], q0.ratio_se[n], RECORDED_Q0[N]):.1f}"
+                for n in ("predicted", "predicted_formula")
+            ]
         lines.append(
             f"| {r.case.name} | {_pm(q0.ratio['predicted'], q0.ratio_se['predicted'])} | "
             f"{_pm(q0.ratio['predicted_formula'], q0.ratio_se['predicted_formula'])} | "
-            f"{recorded} | {_pm(q0.ratio['mean_field'], q0.ratio_se['mean_field'])} | "
+            f"{recorded} | {outside[0]} | {outside[1]} | "
+            f"{_pm(q0.ratio['mean_field'], q0.ratio_se['mean_field'])} | "
             f"{mf:.4f} | {_pm(gap, gap_se)} | {_pm(share, share * gap_se / gap, 3)} |"
         )
     return lines

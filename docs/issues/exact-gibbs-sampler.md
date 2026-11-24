@@ -81,18 +81,28 @@ Monte Carlo error).
   - `denominators`: predicted (measured or formula s^2), mean field, prior under both
     conventions;
   - `scan_statistic` (the ring statistics, then the q = 0 power of mode 1) and `compare`.
+  - `fit_remainder` and `fit_remainder_cuts`: weighted least squares of the remainder against
+    candidate forms, each with and without an offset d, at several cuts, with chi^2 and p;
+    input validated;
+  - `extrapolate` and `design_cov`: a fit's value and SE at a new width, and the covariance a
+    planned run would give, to size larger runs.
 - `scripts/gibbs_ring_scan.py` writes docs/results/gibbs_ring_scan_2026-11/gibbs_ring_scan.{csv,md}.
-  Each case's chains are cached in cache/gibbs_ring_scan, keyed on config, sizes, seed and the
-  sampler's source.
-- `fit_remainder` (in `fct/gibbs_scan.py`): weighted least squares of the remainder against
-  candidate forms, with chi^2 and p.
-- Tests: tests/test_gibbs.py (15) and tests/test_gibbs_scan.py (7). No existing module changed.
+  - Each case's chains are cached in cache/gibbs_ring_scan, keyed on config, sizes, seed and
+    the source of every fct module the chains depend on.
+  - Every case has its own noise seed.
+  - The tables include fits at every cut and a projection of what larger widths would resolve.
+- Tests: tests/test_gibbs.py (19) and tests/test_gibbs_scan.py (10). No existing module changed.
 
 ## Ground-truth tests (tests/test_gibbs.py, tests/test_gibbs_scan.py)
 - **Each conditional.** The conditional given the other layer matches the Gaussian read off
-  the repo's loss, on both parametrisations and for both layers. The mean and covariance come
-  from the Hessian and gradient of beta `compute_loss` on an `MLP` with the config's weight
-  penalty, so they are not the sampler's algebra.
+  the repo's loss, for both layers and both parametrisations.
+  - The mean and covariance come from the Hessian and gradient of beta `compute_loss` on an
+    `MLP` with the config's weight penalty and readout gain, so they are not the sampler's
+    algebra.
+  - Each case runs on two configs: the presets' identities (input and output kernels I,
+    gain 1, weight_lambda 1), and a general one with spatial input and output kernels
+    (amplitudes 1.7 and 0.6), readout gain sqrt(D_out) = 2 and weight_lambda 2.5. The test
+    asserts that the general config's kernels are not diagonal.
   - The test draws 20000 samples, standardises them by the analytic Cholesky factor, and
     checks every mean and second-moment entry within 5.5 SE (SE 1/sqrt(n), sqrt(2/n) on the
     diagonal).
@@ -113,78 +123,144 @@ Monte Carlo error).
 - **Large N.** On linear_ring (N 512, 128 chains, 400 sweeps; 10 s on the GPU, 14 s on CPU)
   every primary statistic lies within `budget_se(law, 32)` plus 3 MC SEs of
   `predicted_spectra`. The prior is more than 10 budgets away on R(1)/R(0) of mode 1.
-- **Other unit tests.** Reproducibility from the seed; `_thin_qr` at full and deficient rank;
-  `theory_spectra` at the measured s^2 equals `predicted_spectra` exactly; the formula s^2 and
-  its 1.07% effect; `scan_statistic`; `compare`; `fit_remainder` recovers known coefficients
-  and rejects a wrong form.
-- **Mutations.** A data precision off by 10%, a noise scale off by 10%, a readout scale off by
-  3%, or a sweep that passes 1.05 x xi_V to the W draw each fail between 1 and 7 tests.
+- **Other unit tests.**
+  - Reproducibility from the seed.
+  - `_thin_qr` at full and deficient rank.
+  - `theory_spectra` at the measured s^2 equals `predicted_spectra` exactly.
+  - The formula s^2 and its 1.07% effect.
+  - `scan_statistic` and `compare`.
+  - `fit_remainder`: it recovers known coefficients, rejects a wrong form, and refuses bad
+    input (an unknown form, mismatched shapes, an SE that is not positive and finite).
+  - `fit_remainder_cuts` finds a known offset; `extrapolate` and `design_cov`.
+- **Mutations, all detected.** Each was applied to `fct/gibbs.py` and both test files run (script
+  `tmp/mutate.sh`, not committed):
+
+  | mutation | tests failing |
+  |---|---|
+  | A_in dropped from Xt | 4 |
+  | readout scale c^2 / N instead of c / N | 4 |
+  | A_out dropped from the readout's linear term b_V | 2 |
+  | eigh(A_out) instead of eigh(A_out^2) | 2 |
+  | noise correction lambda^{-1/2} scaled by 0.9 | 11 |
+
+  Round 0 also detected a data precision off by 10%, a readout scale off by 3% and a sweep
+  that passes 1.05 xi_V to the W draw.
+  - **Coverage.** The general config exercises every factor of the derivation that is an
+    identity on the presets: A_in, A_out, the gain and lambda.
+  - **What is not covered.** An error in the prior's construction itself (`fct.spatial`) is not
+    covered by the conditional test, because the sampler and the loss build it the same way.
+    The beta = 0 test compares the sampled hidden prior with the theory's lambda_q (the FFT of
+    K), a separate computation.
 
 ## Results (docs/results/gibbs_ring_scan_2026-11.md; full tables in gibbs_ring_scan_2026-11/)
-Every case ran 1024 chains from the prior, 500 burn-in sweeps and 4000 recorded sweeps, noise
-seed 0 (1 for the penalty checks) and data seed 0, on an RTX 4500 Ada in float64. Wall times:
+- **Settings.** Every case ran 1024 chains from the prior, 500 burn-in sweeps and 4000 recorded
+  sweeps, on an RTX 4500 Ada in float64.
+- **Seeds.** Each case has its own noise seed (scan log2 N, penalty 100 + log2 N, plan 200 and
+  201, linear_ring 300) and data seed 0.
+- **Scope.** One data realisation per geometry (P = 32 on the smoke geometry); the SEs are
+  Monte Carlo errors given those data.
+
+Wall times:
+
 | case | time |
 |---|---|
-| scan N = 16, 32, 64, 128, 256, 512 | 14, 20, 30, 67, 193, 575 s |
-| penalty N = 16, 64 | 12, 31 s |
-| plan, beta 10 and 0.25 | 40, 40 s |
-| linear_ring | 581 s |
+| scan N = 16, 32, 64, 128, 256, 512 | 13, 19, 37, 66, 192, 571 s |
+| penalty N = 16, 64 | 12, 30 s |
+| plan, beta 10 and 0.25 | 39, 40 s |
+| linear_ring | 578 s |
 
-tau is 0.95-5.1 sweeps on every statistic. The SE from tau is 0.92-1.11 of the SE over chains.
+tau is 0.98-4.5 sweeps on every statistic. The SE from tau is 0.91-1.10 of the SE over chains.
 
 Smoke geometry (beta 10), q = 0 power of mode 1:
 
 | N | exact / predicted, measured s^2 | exact / predicted, formula s^2 | recorded | exact / mean field |
 |---|---|---|---|---|
-| 16 | 0.52819 +- 0.00040 | 0.53374 +- 0.00040 | 0.53 | 0.88399 +- 0.00067 |
-| 32 | 0.68520 +- 0.00058 | 0.69262 +- 0.00059 | 0.69 | 0.90278 +- 0.00077 |
-| 64 | 0.81483 +- 0.00079 | 0.82366 +- 0.00080 | 0.81 | 0.93535 +- 0.00091 |
-| 128 | 0.89633 +- 0.00097 | 0.90605 +- 0.00098 | 0.90 | 0.9603 +- 0.0010 |
-| 256 | 0.9434 +- 0.0012 | 0.9536 +- 0.0012 | 0.94 | 0.9764 +- 0.0012 |
-| 512 | 0.9701 +- 0.0013 | 0.9807 +- 0.0013 | | 0.9870 +- 0.0013 |
+| 16 | 0.52806 +- 0.00037 | 0.53361 +- 0.00038 | 0.53 | 0.88377 +- 0.00062 |
+| 32 | 0.68462 +- 0.00062 | 0.69203 +- 0.00063 | 0.69 | 0.90201 +- 0.00082 |
+| 64 | 0.81460 +- 0.00080 | 0.82343 +- 0.00081 | 0.81 | 0.93508 +- 0.00092 |
+| 128 | 0.8967 +- 0.0011 | 0.9065 +- 0.0011 | 0.90 | 0.9607 +- 0.0011 |
+| 256 | 0.9450 +- 0.0011 | 0.9553 +- 0.0011 | 0.94 | 0.9781 +- 0.0012 |
+| 512 | 0.9710 +- 0.0012 | 0.9815 +- 0.0012 | | 0.9878 +- 0.0012 |
 
 - **Convention: the measured s_k^2** (`predicted_spectra` as the repo computes it).
-  - It reproduces all five recorded ratios and the recorded linear_ring table to its last
-    digit.
-  - The formula convention misses N = 64 and 256 by 10.8 and 7.2 SE beyond the rounding
-    interval, and gives a band ratio prediction of 28.3 against the recorded 25.6.
-- **The remainder** r = 1 - exact / mean field is 0.116, 0.097, 0.065, 0.040, 0.024, 0.013
-  (SE 0.0007-0.0013).
-  - It is not an artefact: the convention is settled and the MC error is a tenth of it or
-    less.
-  - It vanishes with N. Its ratio per doubling falls 0.84, 0.67, 0.62, 0.59, 0.55, towards
-    the 1/2 of a 1/N law.
-  - An N-independent offset is disfavoured (p = 0.002 on N >= 64).
-  - On N >= 64 it is fitted by a/N + b/N^2 (p = 0.27) or (a + b ln N)/N (p = 0.91). Pure
-    1/N and 1/sqrt(N) are excluded.
-  - Hypothesis, not tested: fluctuations around the finite-P saddle point, O(1/N) with
-    coefficients large at P = 32.
+  - Every recorded ratio lies within 0.6 SE of its two-digit rounding interval.
+  - The recorded linear_ring table agrees to every digit, except two fourth digits that lie
+    0.8 and 1.3 SE beyond their rounding edge.
+  - The formula convention misses N = 64 and 256 by 10.4 and 9.1 SE, and predicts a band
+    ratio of 28.3 against the recorded 25.6.
+- **The remainder** r = 1 - exact / mean field is 0.116, 0.098, 0.065, 0.039, 0.022, 0.012
+  (SE 0.0006-0.0012).
+  - It is not an artefact: the convention is settled, the MC error is small against it, and
+    both sides are checked exact.
+  - An offset of 0.01 or more is excluded: every fitting form, at every cut, keeps d below
+    0.0035 +- 0.0015.
+  - Smaller offsets, -0.009 to +0.0065 within 2 SE, are not excluded, and the sign of d
+    depends on the form and the cut.
+  - Pure 1/N is excluded on N >= 64 (p = 5e-13) and marginal on N >= 128 (p = 0.05);
+    1/sqrt(N) is excluded at every cut.
+  - Two hypotheses, neither tested:
+    - (H1) it vanishes as a fluctuation correction around the finite-P saddle point, O(1/N)
+      with coefficients large at P = 32;
+    - (H2) an offset of a few 1e-3 survives, which would mean something is missing from the
+      action.
 - **The plan geometry** (N 64, P 256, n 8):
-  - beta 10: exact / predicted 0.57217 +- 0.00059 (recorded 0.57), exact / mean field
-    0.87858 +- 0.00091.
-  - beta 0.25: exact / prior 0.97025 +- 0.00068, against predicted / prior 1.0081: the sign
-    is wrong in the theory, as recorded, but the miss is 3.8% of the prediction (4.1% under
-    the formula), not "about 5%". The mean field accounts for all of it, exact / mean field
-    1.0011 +- 0.0007.
-- **linear_ring:** every primary statistic is 0.48-0.78 budgets below `predicted_spectra` (the
-  band ratio +0.11), the recorded "0.1 to 0.8 SE"; the MC error is under 0.01 budget.
+  - beta 10: exact / predicted 0.57255 +- 0.00059 (recorded 0.57), exact / mean field
+    0.87916 +- 0.00091.
+  - beta 0.25: exact / prior 0.96995 +- 0.00067, against predicted / prior 1.0081. The sign is
+    wrong in the theory, as recorded, but the miss is 3.8% of the prediction (4.1% under the
+    formula), not "about 5%". The mean field accounts for all of it: exact / mean field
+    1.0008 +- 0.0007, and within 0.01% on every other statistic.
+- **linear_ring:** every primary statistic is 0.49-0.78 budgets below `predicted_spectra` (the
+  band ratio +0.10), the recorded "0.1 to 0.8 SE". The MC error is under 0.006 budget.
 
-## What was run
-- `pytest tests/test_gibbs.py tests/test_gibbs_scan.py`: 22 passed (26 s with the GPU;
-  the N = 512 test alone takes 14 s on CPU).
+## What was run (round 1)
+- `pytest tests/test_gibbs.py`: 19 passed; `pytest tests/test_gibbs_scan.py`: 10 passed.
 - `pytest tests/test_ring_meanfield.py tests/test_linear_ring.py`: 36 passed.
 - `ruff check .`, and `ruff format --check` on the new files: clean.
+- `tmp/mutate.sh`: all five mutations detected (table above).
 - The full suite was not run: no existing module changed (fct/exp.py and fct/meanfield.py
   untouched).
-- `python scripts/gibbs_ring_scan.py`: about 27 min of GPU time (cases above, N = 512 run as
-  `--only "scan N=512"`), then re-rendered from the cache. Outputs committed.
+- `python scripts/gibbs_ring_scan.py`: every case rerun with the new seeds and cache key, about
+  27 min of GPU time. Outputs regenerated and committed.
 
 ## Unresolved
-- **The form of the remainder.** (a + b ln N)/N and a/N + b/N^2 both fit N >= 64. N = 1024
-  with 4096 chains (about 2.5 GPU hours) would separate them, at r = 0.0077 against 0.0060.
-  The SLURM command is in the results note; it was not submitted.
-- **Whether the remainder is the one-loop fluctuation correction** is a hypothesis. Testing it
-  needs the Gaussian fluctuations around the finite-P saddle point, which no module computes.
-- **The plan's "about 5%" at beta 0.25.** The plan does not say which statistic it is. The
-  exact q = 0 power misses the prediction by 3.8% (formula 4.1%) and lies 3.0% below the
-  prior.
+- **Whether the remainder vanishes (H1) or leaves an offset of a few 1e-3 (H2), and its form.**
+  - The projection in the results note sizes the run that would settle both: N = 1024 with
+    16384 chains, about 10 GPU hours (an upper bound).
+  - It would separate (a + b ln N)/N from a/N + b/N^2 at 2.4-6 sigma, and give SE(d)
+    0.0005-0.0009.
+  - With 4096 chains the separation is only about 1.6-3.4 sigma.
+  - The SLURM command is in the note; it was not submitted.
+- **The data dependence.** Only one data seed and P = 32 were run on the smoke geometry.
+- **Whether H1's fluctuation correction is the mechanism.** Testing it needs the Gaussian
+  fluctuations around the finite-P saddle point, which no module computes.
+- **The plan's "about 5%" at beta 0.25.** The plan does not say which statistic it is. The exact
+  q = 0 power misses the prediction by 3.8% (formula 4.1%) and lies 3.0% below the prior.
+
+## Review rounds
+- **Round 1** (review of c8fa0a7: the sampler is correct; fix first, on the claims and the
+  tests).
+  - **Claims.** "Vanishes with N" and "offset disfavoured, p = 0.002" rested on one form and a
+    cut chosen after seeing the data.
+    - The fits are now made at every cut (N >= 16, 32, 64, 128), each form with and without
+      an offset (`fit_remainder_cuts`; `fits_table` only renders).
+    - The note and this issue now say that an offset >= 0.01 is excluded and a few 1e-3 is
+      not, and state vanishing (H1) and a small offset (H2) as hypotheses.
+    - The reviewer's offsets were from the round-0 seeds; the rerun gives the fits above.
+  - **Tests.** Four wrong-code mutations survived because every test had A_in = A_out = I,
+    c = 1 and lambda = 1. The conditional test now also runs on a general config, and all four
+    fail (table above).
+  - **The N = 1024 proposal.** It is recomputed from the measured SE growth (1.14 per
+    doubling), with the forms' extrapolation SEs. 4096 chains gives 1.6 sigma on N >= 64;
+    16384 chains is what separates the forms and bounds an offset. The SLURM command is
+    updated.
+  - **Cache key.** It now hashes fct/gibbs, spatial, data, tasks, spectrum, model, config
+    and exp.
+  - **NaN.** The runs table reports a NaN tau, drift or SE ratio explicitly.
+  - **Seeds.** Every case has its own noise seed. The whole scan was rerun (old caches
+    invalid), so every number above is from independent runs. The rerun moved the remainder
+    by at most 1.5 SE.
+  - **`fit_remainder`** validates shapes, SEs and the form name.
+  - **Scope** (one data realisation, P = 32) is stated in the note and here.
+  - **Style.** Docstrings for `gibbs.operators` and every script function; lines wrapped to
+    100; the symmetry check's floor named (`sys.float_info.min`).
