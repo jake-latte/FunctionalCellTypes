@@ -125,11 +125,16 @@ def theory_spectra(cfg: Config, dataset: Dataset, solution: lin.SpatialSolution)
     return mode_power(solution, lam, theory_frame(cfg, dataset).U)
 
 
+class RingSolve(NamedTuple):
+    D: np.ndarray  # (K, N) tuning-map spectra, on the axes of `predicted_spectra(...).d`
+    gamma: float  # the readout weight the solve was run at
+
+
 def solve_spectra(
     cfg: Config, dataset: Dataset, gamma: float | None = None, tol: float | None = None
-) -> np.ndarray:
-    """(K, N): the tuning-map spectra of the exact spatial solve of cfg (`config_linear_problem`),
-    at its own readout weight gamma = D_out / N unless `gamma` is given (0 is the theory's
+) -> RingSolve:
+    """The tuning-map spectra of the exact spatial solve of cfg (`config_linear_problem`) and the
+    gamma it was solved at: the config's own D_out / N unless `gamma` is given (0 is the theory's
     N -> infinity limit), to the residual `tol` (the config's linear_tol if None)."""
     problem, settings = config_linear_problem(cfg, dataset)
     if gamma is not None:
@@ -137,7 +142,9 @@ def solve_spectra(
     if tol is not None:
         settings = replace(settings, tol=tol)
     point = lin.solve_linear(problem, settings)
-    return theory_spectra(cfg, dataset, lin.spatial_solution(problem, point))
+    return RingSolve(
+        theory_spectra(cfg, dataset, lin.spatial_solution(problem, point)), problem.gamma
+    )
 
 
 class StatisticRatio(NamedTuple):

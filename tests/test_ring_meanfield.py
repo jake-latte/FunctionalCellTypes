@@ -105,14 +105,16 @@ def _settings(name):
 )
 def test_the_solve_at_gamma_zero_is_predicted_spectra(exp, index):
     case = predicted_law(exp, index)
-    D = rm.solve_spectra(case.cfg, case.dataset, gamma=0.0)
+    D = rm.solve_spectra(case.cfg, case.dataset, gamma=0.0).D
     predicted = predicted_spectra(case.cfg, case.dataset).d
     np.testing.assert_allclose(D, predicted, rtol=IDENTITY_RTOL, atol=0)
 
 
 def test_the_readout_term_lowers_the_coarse_power_of_the_first_mode():
     case = predicted_law(preset("linear_ring_tiny"), 0)
-    D = rm.solve_spectra(case.cfg, case.dataset)  # the config's own gamma = D_out / N = 1/4
+    solve = rm.solve_spectra(case.cfg, case.dataset)  # the config's own gamma
+    assert solve.gamma == pytest.approx(4 / 16)  # D_out / N
+    D = solve.D
     predicted = predicted_spectra(case.cfg, case.dataset).d
     assert D[0, 0] < predicted[0, 0]
 
