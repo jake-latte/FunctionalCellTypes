@@ -98,7 +98,7 @@ The order parameter stays one P × P kernel per layer, the K-weighted C_l = (1/N
   - save C, Φ and the spectra;
   - update docs/tests (exp.py:286, design.md:1005,1410, cli.py:77,219, tests/test_meanfield.py:891, tests/test_cli.py:310,328);
   - optionally add a spatial solve version to the hash.
-- **W5** (infrastructure): ensembles. The exp solve stage refuses net.B > 1 (exp.py:1537), which catches `linear_ring*` and `phase_transition` first. Either lift that gate or compute the theory in the view, as `linear_variants_view` does.
+- **W5** (infrastructure; in review, docs/issues/spatial-mf-ensembles.md: the solve stage solves an ensemble setting's theory once, keyed by `theory_hash`): ensembles. The exp solve stage refuses net.B > 1 (exp.py:1537), which catches `linear_ring*` and `phase_transition` first. Either lift that gate or compute the theory in the view, as `linear_variants_view` does.
 - **W6** (data-science): on `linear_ring`, check that the solve at γ → 0 reproduces `predicted_spectra`. Report the size of the γ term, which explains the 0.53–0.94 exact/predicted ratio in linear-ring-presets.md, and compare with the SGLD ensembles.
 - **W7** (data-science): `phase_transition`, with random embeddings and non-scalar K_in/K_out: theory against samples.
 
