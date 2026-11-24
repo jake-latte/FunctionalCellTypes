@@ -23,7 +23,7 @@ from fct import gibbs
 from fct.data import make_dataset
 from fct.exp import ExpConfig, expand, preset, setting_config
 from fct.linear_theory import solve_mode, theory_parameters
-from fct.model import MLP
+from fct.model import MLP, readout_gain
 from fct.monitor import make_spectrum_monitor
 from fct.spatial import build_spaces, whitening_factors
 from fct.spectrum import mode_spectra
@@ -36,15 +36,26 @@ F64, CPU = torch.float64, torch.device("cpu")
 N_SE = 5.5
 
 
-def _config(N: int, beta: float, parametrisation: str, P: int = 32):
+def _config(N: int, beta: float, parametrisation: str, P: int = 32, general: bool = False):
     """linear_ring_tiny at width N (box = N, so the hidden length scale stays 2 sites), beta and
-    the given parametrisation; its smaller lr, which no Gibbs draw uses but the step checks read."""
+    the given parametrisation; its smaller lr, which no Gibbs draw uses but the step checks read.
+
+    `general` departs from every identity the presets have, so that no factor of the sampler can
+    hide behind a 1: spatial input and output kernels (not amplitude * I, with amplitudes 1.7
+    and 0.6), the readout gain sqrt(D_out) (c = 2 at n = 4) and weight_lambda 2.5."""
     tree = preset("linear_ring_tiny").model_dump()
+    spatial = dict(tree["spatial"], box=float(N))
+    if general:
+        spatial["input"] = dict(spatial["input"], kernel={"length_scale": 1.5, "amplitude": 1.7})
+        spatial["output"] = dict(spatial["output"], kernel={"length_scale": 2.5, "amplitude": 0.6})
+        # lr only feeds the penalty's run-start step check, which the stiffer kernels fail at the
+        # preset's lr; no Gibbs draw reads it
+        tree.update(readout="sqrt_D_over_N", weight_lambda=2.5, lr=1e-8)
     tree.update(
         N=N,
         P=P,
         beta=beta,
-        spatial=dict(tree["spatial"], box=float(N)),
+        spatial=spatial,
         axes={"spatial.parametrisation": [parametrisation]},
     )
     exp = ExpConfig.model_validate(tree)
@@ -84,7 +95,7 @@ class _BetaLoss(torch.nn.Module):
             whitening = whitening_factors(build_spaces(cfg.spatial, m=m, N=N, L=1, n_out=n))
         self.net = MLP.from_weights(
             torch.zeros(N, m, dtype=F64), [], torch.zeros(N, n, dtype=F64), 1.0,
-            lambda h: h, whitening=whitening,
+            lambda h: h, whitening=whitening, gain=readout_gain(cfg.net.readout, n),
         )  # fmt: skip
         self.penalty = make_weight_penalty(cfg, self.net)
         self.coefficients = loss_coefficients(cfg.train)
@@ -139,11 +150,17 @@ def assert_gaussian(samples: torch.Tensor, mean: torch.Tensor, cov: torch.Tensor
 # ------------------------------------------------------------------ the conditionals
 
 
+@pytest.mark.parametrize("general", [False, True], ids=["preset", "general"])
 @pytest.mark.parametrize("parametrisation", ["penalty", "whitened"])
 @pytest.mark.parametrize("name", ["U", "V"])
-def test_each_conditional_is_the_gaussian_of_the_repo_loss(parametrisation, name):
-    cfg, dataset = _config(8, 10.0, parametrisation)
+def test_each_conditional_is_the_gaussian_of_the_repo_loss(parametrisation, name, general):
+    cfg, dataset = _config(8, 10.0, parametrisation, general=general)
     problem = gibbs.problem_from_config(cfg, dataset)
+    if general:  # the departures from the identities are really there
+        assert problem.readout_gain == 2.0 and problem.weight_lambda == 2.5
+        for A in (problem.A_in, problem.A_out):
+            off = A - torch.diag(torch.diagonal(A))
+            assert off.abs().max() > 0.05 * A.abs().max()
     ops = gibbs.operators(problem)
     gen = torch.Generator().manual_seed(1)
     fixed = gibbs.prior_state(ops, 1, gen)  # the other layer, held fixed

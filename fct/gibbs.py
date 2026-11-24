@@ -25,7 +25,7 @@ Write Xt = X A_in / sqrt(m) (P, m) and K_h = A_h A_h (N, N).
 
 xi_W given xi_V. Z = Xt xi_W^T G with G = (c / N) K_h xi_V A_out (N, n), so
 
-    precision  lambda I + a (G G^T) (x) (Xt^T Xt)      acting as xi -> lambda xi + a G G^T xi Xt^T Xt
+    precision  lambda I + a (G G^T) (x) (Xt^T Xt)       (xi -> lambda xi + a G G^T xi Xt^T Xt)
     linear     b_W = a G Y^T Xt                         (N, m); mean = precision^{-1} b_W
 
 xi_V given xi_W. Z = F xi_V A_out with F = (c / N) H A_h = Xt J^T, J = (c / N) K_h xi_W (N, m),
@@ -40,7 +40,8 @@ n (W given V) or m (V given W): Q_a (N, r) comes from a thin QR of G or J and an
 eigendecomposition. On the span of Q_a (x) Q_b the precision is diagonal, lambda + a f_a f_b;
 off it, it is lambda and the linear term vanishes (b lies in the span of G or J), so the draw is
 
-    xi = E / sqrt(lambda) + Q_a [ (Q_a^T b Q_b) / prec + (Q_a^T E Q_b) (prec^{-1/2} - lambda^{-1/2}) ] Q_b^T
+    xi = E / sqrt(lambda)
+         + Q_a [ (Q_a^T b Q_b) / prec + (Q_a^T E Q_b) (prec^{-1/2} - lambda^{-1/2}) ] Q_b^T
 
 with one standard normal E of xi's shape: exact, with no N x N factorisation. A sweep draws W then
 V; C chains run as one batch (leading axis), independently.
@@ -61,6 +62,7 @@ config and its in-memory dataset. No file I/O.
 from __future__ import annotations
 
 import math
+import sys
 from collections.abc import Callable
 from dataclasses import dataclass, fields, replace
 from typing import NamedTuple
@@ -148,8 +150,9 @@ def _check_square_root(name: str, A: Tensor, size: int | None) -> None:
     if rows != cols or (size is not None and rows != size):
         want = "square" if size is None else f"({size}, {size})"
         raise ValueError(f"{name} must be {want}, got {tuple(A.shape)}")
-    scale = float(A.abs().max())
-    if float((A - A.T).abs().max()) > SYMMETRY_RTOL * max(scale, 1e-300):
+    # floored at the smallest normal float, so an all-zero A (symmetric) does not fail 0 > 0
+    scale = max(float(A.abs().max()), sys.float_info.min)
+    if float((A - A.T).abs().max()) > SYMMETRY_RTOL * scale:
         raise ValueError(f"{name} must be a symmetric square root of its kernel")
 
 
@@ -220,6 +223,9 @@ class GibbsOperators(NamedTuple):
 
 
 def operators(problem: GibbsProblem) -> GibbsOperators:
+    """The fixed matrices and constants of `problem` that every sweep uses: the data precision
+    a, the readout scale c / N, Xt, K_h and the eigendecompositions of Xt^T Xt and A_out^2,
+    computed once so that a sweep does only the chain-dependent work."""
     p = problem
     P, m = p.X.shape
     n = p.Y.shape[1]
