@@ -80,12 +80,15 @@ The full tables are in docs/results/ring_ensembles_vs_theory_2026-11.md.
   It is labelled as not a scientific result: at beta 0.25 the preset does not test the data
   term.
 - **Resolution of the real runs.** On linear_ring the two predictions differ by at most 0.29 SE
-  at B = 32 (0.58 at B = 128). So the 3-SE rule cannot prefer either; that would take about
-  3400 members. The shift has the sign of the offset recorded in linear_ring's description.
+  at B = 32 (0.58 at B = 128), so the 3-SE rule cannot prefer either. A 3-SE gap (about 50%
+  power) needs about 3400 members, a 5-SE gap (about 84%) about 9600. On mode 1 of the whitened
+  linear_ring the recorded lr bias (-1.2 to -1.3 SE at B_max) is twice the mean-field shift
+  (-0.58) and in the same direction; linear_ring_equivalence (penalty) is the cleaner
+  comparison, and modes 2 and 3 (shift -0.35 to -0.43 SE) the less confounded statistics.
 
 ## Tests and checks run
 - tests/test_ring_ensembles_vs_theory.py: 17 passed (before the implementation: ImportError at
-  collection).
+  collection); 23 after review round 1.
 - Run one file at a time: test_linear_ring 19 passed, test_ring_view 31, test_ring_meanfield
   17, test_linear_ring_estimator 15, test_exp_theory_solve 12, test_notebook_format 11, and
   test_build_linear_ring 15 (with its slow executions; its fixture now solves setting 0's
@@ -110,11 +113,52 @@ section "Awaiting the PI's SLURM runs". In short:
 
 ## Unresolved
 - linear_ring_equivalence needs about 22 GPU hours (its description) against the scripts' 8 h
-  walltime. It resumes from its checkpoints (every 10^6 epochs), so it needs about three
-  submissions. A longer `-t` would need a change to jobs/fct_exp.sh.
+  walltime. With no end-of-walltime save, a timed-out job keeps only its last checkpoint
+  (every 10^6 epochs, about 2.2 h), so an 8 h job keeps 3 x 10^6 epochs: at least 4 jobs, about
+  30 GPU hours of allocation. Plan on 4-5 submissions, or request a longer `-t` (a change to
+  jobs/fct_exp.sh).
 - The brief quoted 9-13 GPU hours per parametrisation. The preset descriptions say about 2
   minutes for linear_ring (whitened) and about 22 hours for linear_ring_equivalence (penalty).
   The note uses the descriptions.
 - At the presets' B the real runs cannot separate the two predictions (see Results). Separating
   them needs far larger B, or a geometry where gamma = D_out / N is larger (a smaller N). That
   choice is the PI's.
+
+## Review round 1 (review of 2b1346c: code correct; fix first, on docs and tests)
+1. Walltime: no end-of-walltime save, so a timed-out job keeps its last checkpoint only; an 8 h
+   job keeps 3 x 10^6 epochs and linear_ring_equivalence needs at least 4 jobs (about 30 GPU
+   hours of allocation): "4-5 submissions, or request a longer -t" in the results doc, its
+   command block and Unresolved above.
+2. Interpretation (results doc, "What the real runs can resolve"): both sample sizes (3 SE, about
+   50% power: about 3400 members; 5 SE, about 84%: about 9600); the whitened lr bias on mode 1
+   (-1.2 to -1.3 SE at B_max, twice the mean-field shift and in the same direction), so mode 1
+   of linear_ring cannot be attributed to the readout term and linear_ring_equivalence is the
+   cleaner comparison; the shift split into mode 1 (-0.57 to -0.58 SE) and modes 2-3 (-0.35 to
+   -0.43); the ground-truth rates described as systematically off the normal prediction, with
+   the likely causes, not as a match.
+3. Tests (tests/test_ring_ensembles_vs_theory.py, now 23):
+   - the nominal-rate docstring states the binomial tails (2.4e-4 at the nominal rate, 4.9e-3 at
+     twice it, for X >= 5 of 200);
+   - new `test_the_bootstrap_se_the_rule_uses_is_calibrated`: the mean bootstrap SE within 5% of
+     the delta-method SE per statistic (measured 0.98-1.00) and within 12% of the spread across
+     ensembles, 7% averaged (measured 0.94-1.10; the spread has a 5% SE);
+   - the wrong-prediction tolerance is 3 binomial SEs + 0.02 (was 4 + 0.05), and the docstring
+     says it catches an SE wrong by about 10%, not a few-percent bias;
+   - the near-trivial ordering check is replaced by `test_the_rejection_rate_rises_with_the_shift`:
+     every pair of statistics whose expected rates differ by more than 4 combined binomial SEs
+     is rejected in that order (at least five such pairs);
+   - the draw seeds are named (`DRAW_SEED`, with the values the numbers were measured at);
+   - new tests: a NaN in the cache is refused; the script's "n/a" for a zero SE; the tables use
+     the comparisons given.
+4. `cached_theory_spectra` checks `not (err <= REBUILD_RTOL)` per error, so a NaN fails loudly
+   (tested with a NaN-filled C, which `max` let through before). The tolerance comment no longer
+   calls a 1% change "O(1)".
+5. Script: z is "n/a" for a zero SE, as in the view. The comparisons are computed once
+   (`ring_view.compare_runs`) and shared by the markdown and the CSV; `theory_section` takes the
+   comparison, and `theory_tables` computes them only if none are given (the notebook's call
+   is unchanged).
+
+Ran: test_ring_ensembles_vs_theory 23 passed, test_ring_view 31, test_ring_meanfield 17,
+test_linear_ring 19, test_exp_theory_solve 12, test_build_linear_ring 15 (with its executions); ruff check and
+format --check clean; the script on the tiny ROOT reproduces the committed
+`linear_ring_tiny_pipeline.{md,csv}` byte for byte.

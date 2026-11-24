@@ -72,9 +72,10 @@ truth.
 |---|---|
 | member-mean statistics average to the truth's | yes, within 4 SE / sqrt(200), both truths |
 | their spread across ensembles / delta-method SE at the truth | 0.91-1.06 (9 statistics x 2 truths) |
-| a prediction equal to the truth, falsified by the 3-SE rule | at most 3 of 200 per statistic (nominal 0.27%, 0.54 of 200); bound in the test: 4 |
+| the bootstrap SE the 3-SE rule uses: its mean / delta-method SE | 0.98-1.00; / spread across ensembles 0.94-1.10 (tests: within 5% and 12%) |
+| a prediction equal to the truth, falsified by the 3-SE rule | at most 3 of 200 per statistic (nominal 0.27%, 0.54 of 200); bound in the test: 4 (exceeded with probability 2.4e-4 at the nominal rate, 4.9e-3 at twice it) |
 | a prediction equal to the truth, failed by the pipeline rule | never (0 of 1800 per truth) |
-| the wrong prediction, rejected at the rate its shift implies | every statistic within 4 binomial SEs + 0.05 (table below) |
+| the wrong prediction, rejected at the rate its normal shift implies | every statistic within 3 binomial SEs + 0.02 (table below); the rate is ordered by the shift |
 
 Rejection rates of the wrong prediction (truth = `predicted_spectra`). The shift is in units of
 the delta-method SE at the truth. The expected rate is Phi(-3 - |shift|) + Phi(-3 + |shift|).
@@ -95,6 +96,14 @@ With the mean field as the truth, the shifts are 0.2-2.7 SE. The 3-SE rule's mea
 were 0.46, 0.425, 0.29, 0.11 and 0.10 against expected 0.40, 0.36, 0.25, 0.15 and 0.08 on the
 five statistics shifted most. The pipeline rule is the weaker test by design: its tolerance is
 4.05 SE, so that it needs no follow-up run.
+
+The rates are within the tolerance but not a match to the noise: with `predicted_spectra` as the
+truth the measured 3-SE rate lies below the normal prediction on every strongly shifted
+statistic (by up to 0.07, on the ratio), and with the mean field as the truth mostly above it
+(by up to 0.065). The likely causes are the skew of the ratio-of-means statistics, which the
+normal approximation ignores, and the bootstrap SE's few-percent excess over the spread with
+`predicted_spectra` as the truth (1.04-1.10). The tolerance would catch an SE wrong by about 10%,
+not a few-percent miscalibration.
 
 ## Pipeline check on `linear_ring_tiny` (NOT a scientific result)
 
@@ -169,16 +178,26 @@ and R(2)/R(0) of the three modes, and at most 0.22 on the band shares, 0.06 on t
 What follows from this:
 - At B = 32 and its follow-up B = 128, the 3-SE rule cannot prefer one prediction over the
   other. Both will pass or fail together.
-- Telling them apart at 3 SE on R(1)/R(0) of mode 1 would take about 32 x (3 / 0.29)^2, about
-  3400 members.
+- A 3-SE shift gives the 3-SE rule only about 50% power. Putting the two predictions 3 SE apart
+  on R(1)/R(0) of mode 1 takes about 32 x (3 / 0.289)^2, about 3400 members; separating them
+  reliably (about 84% power, a 5-SE shift) takes about 32 x (5 / 0.289)^2, about 9600.
 - The real runs test the two predictions jointly. The mean-field column says how much of a
   deviation the readout term accounts for.
 
-The direction is worth noting, as a hypothesis for the real run to check. linear_ring's
-description records an earlier run whose statistics lay 1.5-2.3 SE at B_max below the
-prediction, with -0.5 to -1.0 SE of that attributed to the theory's finite-N error on modes 2
-and 3. The mean field moves the prediction the same way, by 0.35-0.58 SE at B_max = 128 on the
-R(Delta)/R(0) statistics.
+At B_max = 128 the mean field moves the R(Delta)/R(0) statistics by -0.57 to -0.58 SE on mode 1
+and by -0.35 to -0.43 SE on modes 2 and 3. Which run can show that:
+- **Mode 1 on linear_ring (whitened) cannot.** Its description records a bias of the whitened
+  lr on mode 1's R(1)/R(0) and R(2)/R(0) of -1.2 to -1.3 SE at B_max (lr 0.96 against 0.2):
+  twice the mean-field shift, in the same direction. A mode-1 deviation there cannot be
+  attributed to the readout term.
+- **Modes 2 and 3 are less confounded.** The same lr bias is at most 0.25 SE there. The
+  description also records an earlier run with an offset of -0.5 to -1.0 SE on modes 2 and 3,
+  present at lr 0.2 too and attributed to the theory's finite-N error. The mean field's -0.35 to
+  -0.43 SE points the same way; that it accounts for part of the offset is a hypothesis for the
+  real run.
+- **linear_ring_equivalence (penalty) is the cleaner comparison.** Its lr is 0.9 of the
+  penalty's check, which inflates only the floored modes the statistics leave out; no lr bias
+  on the kept statistics is recorded for it (none was measured, unlike the whitened path's).
 
 ## Awaiting the PI's SLURM runs
 
@@ -195,9 +214,12 @@ setting, so it needs no SLURM (block 4).
 - linear_ring takes about 10 ms per epoch on an RTX 4500 Ada, so about 2 minutes of GPU time
   for 10^4 epochs.
 - linear_ring_equivalence takes about 22 GPU hours for 10^7 epochs. That is longer than the
-  scripts' 8 h walltime (`#SBATCH -t 0-08:00`). Training resumes from its latest checkpoint,
-  every 10^6 epochs (about 2.2 h), so resubmit the same line after each timeout, about three
-  submissions in all. `--status` shows the setting as `partial` until it is done.
+  scripts' 8 h walltime (`#SBATCH -t 0-08:00`). There is no handler that saves at the end of the
+  walltime, so a timed-out job keeps only its last checkpoint, written every 10^6 epochs (about
+  2.2 h). An 8 h job therefore keeps 3 x 10^6 epochs, and 10^7 epochs need at least 4 jobs
+  (3 + 3 + 3 + 1), about 30 GPU hours of allocation, more on a slower GPU: plan on 4-5
+  submissions of the same line, or request a longer `-t`. `--status` shows the setting as
+  `partial` until it is done.
 
 **Dry runs.** The `--list`, `--status` and `--dry-run` lines below were run on ROOTs made the
 same way in a scratch directory. They printed one setting each (`0
@@ -221,7 +243,8 @@ bash jobs/fct_exp.sh linear_ring-exp --submit --index 0
 bash jobs/fct_exp.sh linear_ring_equivalence-exp --list
 bash jobs/fct_exp.sh linear_ring_equivalence-exp --dry-run --index 0
 bash jobs/fct_exp.sh linear_ring_equivalence-exp --submit --index 0
-#    ~22 GPU h against an 8 h walltime: after each job ends, check and resubmit until "done"
+#    ~22 GPU h against an 8 h walltime: 4-5 submissions; after each job ends, check and
+#    resubmit until "done"
 bash jobs/fct_exp.sh linear_ring_equivalence-exp --status
 
 # 3. The theory, once per setting, without the members (seconds on a CPU: run it locally,
