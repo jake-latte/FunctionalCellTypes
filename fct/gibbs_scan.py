@@ -25,6 +25,7 @@ from typing import NamedTuple
 
 import numpy as np
 import torch
+from scipy.stats import chi2 as chi2_law
 from torch import Tensor
 
 from fct.config import Config
@@ -166,3 +167,35 @@ def compare(
             )
         )
     return rows
+
+
+# Candidate forms of a remainder r(N), as the functions of N whose linear combination is fitted.
+REMAINDER_FORMS: dict[str, list[Callable[[np.ndarray], np.ndarray]]] = {
+    "a/N": [lambda N: 1 / N],
+    "a/sqrt(N)": [lambda N: 1 / np.sqrt(N)],
+    "a/N + d": [lambda N: 1 / N, np.ones_like],
+    "a/N + b/N^2": [lambda N: 1 / N, lambda N: 1 / N**2],
+    "(a + b ln N)/N": [lambda N: 1 / N, lambda N: np.log(N) / N],
+}
+
+
+class RemainderFit(NamedTuple):
+    coef: np.ndarray  # in the order of the form's functions
+    se: np.ndarray  # from the weighted least squares' covariance
+    chi2: float
+    dof: int
+    p: float  # P(chi^2_dof >= chi2): the probability of a worse fit if the form were right
+
+
+def fit_remainder(N: np.ndarray, r: np.ndarray, se: np.ndarray, form: str) -> RemainderFit:
+    """Weighted least squares of r (with independent SEs `se`) on the functions of
+    REMAINDER_FORMS[form] of N. ValueError unless there are more points than coefficients."""
+    basis = REMAINDER_FORMS[form]
+    if len(N) <= len(basis):
+        raise ValueError(f"{len(N)} points cannot test {form!r} ({len(basis)} coefficients)")
+    A = np.stack([f(N) for f in basis], axis=1) / se[:, None]
+    coef, *_ = np.linalg.lstsq(A, r / se, rcond=None)
+    chi2 = float(((A @ coef - r / se) ** 2).sum())
+    dof = len(N) - len(basis)
+    cov = np.linalg.inv(A.T @ A)
+    return RemainderFit(coef, np.sqrt(np.diag(cov)), chi2, dof, float(chi2_law.sf(chi2, dof)))

@@ -83,3 +83,15 @@ def test_linear_ring_is_in_the_large_n_regime():
     prior = gs.denominators(law, law.D.numpy())["prior"]
     moved = (law_statistics(law)(torch.as_tensor(prior)) - predicted).abs() / budget
     assert moved[0] > 10  # R(1)/R(0) of mode 1: the data term is far outside the budget
+
+
+def test_fit_remainder_recovers_known_coefficients_and_rejects_a_wrong_form():
+    N = np.array([16.0, 32, 64, 128, 256, 512])
+    se = np.full(N.shape, 1e-3)
+    r = (-1.5 + 1.4 * np.log(N)) / N  # exact data of the log form
+    fit = gs.fit_remainder(N, r, se, "(a + b ln N)/N")
+    np.testing.assert_allclose(fit.coef, [-1.5, 1.4], rtol=1e-10)
+    assert fit.chi2 < 1e-12 and fit.dof == 4 and fit.p > 0.99
+    assert gs.fit_remainder(N, r, se, "a/N").p < 1e-6
+    with pytest.raises(ValueError, match="cannot test"):
+        gs.fit_remainder(N[:2], r[:2], se[:2], "a/N + d")

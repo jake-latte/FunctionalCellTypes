@@ -1,11 +1,12 @@
 """The exact posterior of the linear ring (Gibbs sampler, `fct.gibbs`) against the ring theory.
 
     uv run python scripts/gibbs_ring_scan.py [--out DIR] [--cache DIR] [--device cuda:0]
-                                             [--only NAME ...] [--chains C] [--sweeps S]
+                                             [--only NAME ...] [--scan-n N ...]
+                                             [--chains C] [--burn B] [--sweeps S] [--seed SEED]
 
 Cases (`cases()`), every one at its preset's data seed:
 - "scan N=..": the smoke geometry (linear_ring_tiny, box = N, P 32, m = n = 4, K 2) at beta 10,
-  N = 16, 32, 64, 128, 256, whitened; and penalty at N = 16 and 64 as a parametrisation check;
+  N = 16, 32, 64, 128, 256, 512 whitened (--scan-n to change); and penalty at N = 16 and 64 as a parametrisation check;
 - "plan beta=..": the plan's geometry (N 64, P 256, m = n = 8, K 3, length scale 4 sites) at
   beta 10 and 0.25;
 - "linear_ring": the preset itself (N 512, P 256, K 3, beta 10, whitened).
@@ -30,19 +31,29 @@ import time
 from pathlib import Path
 from typing import NamedTuple
 
+import numpy as np
 import torch
 
 from fct import gibbs
 from fct.cache import load_or_compute
 from fct.exp import ExpConfig, preset
-from fct.gibbs_scan import DENOMINATORS, ScanRow, compare, denominators, plan_exp, smoke_exp
+from fct.gibbs_scan import (
+    DENOMINATORS,
+    REMAINDER_FORMS,
+    ScanRow,
+    compare,
+    denominators,
+    fit_remainder,
+    plan_exp,
+    smoke_exp,
+)
 from fct.linear_ring import Law, budget_se, predicted_law
 from fct.ring_meanfield import solve_spectra
 
 ROOT = Path(__file__).resolve().parents[1]
 DEFAULT_OUT = ROOT / "docs/results/gibbs_ring_scan_2026-11"
 DEFAULT_CACHE = ROOT / "cache/gibbs_ring_scan"
-SCAN_NS = (16, 32, 64, 128, 256)
+SCAN_NS = (16, 32, 64, 128, 256, 512)
 PENALTY_NS = (16, 64)
 PLAN_BETAS = (10.0, 0.25)
 # Chains, burn-in and recorded sweeps. The measured autocorrelation times are 2-4 sweeps on every
@@ -55,6 +66,8 @@ RECORDED_Q0 = {16: 0.53, 32: 0.69, 64: 0.81, 128: 0.90, 256: 0.94}
 # linear_ring's preset was designed with B = 32 members; its accuracy budget is one delta-method
 # SE at B_max = 4 B (`fct.linear_ring.budget_se`).
 LINEAR_RING_BASE_B = 32
+# The remainder's forms are also fitted on the widths from here up only.
+MIN_FIT_N = 64
 
 
 class Case(NamedTuple):
@@ -82,8 +95,8 @@ class Result(NamedTuple):
     budget: torch.Tensor | None  # linear_ring only: `budget_se` of the ring statistics
 
 
-def cases() -> list[Case]:
-    scan = [Case(f"scan N={N} whitened", "scan", smoke_exp(N)) for N in SCAN_NS]
+def cases(scan_ns: tuple[int, ...] = SCAN_NS) -> list[Case]:
+    scan = [Case(f"scan N={N} whitened", "scan", smoke_exp(N)) for N in scan_ns]
     # the penalty's prior differs from the whitened one only on the floored |q| >= 5, so on the
     # same noise it would repeat the whitened numbers; its own seed makes it an independent check
     scan += [Case(f"scan N={N} penalty", "scan", smoke_exp(N, parametrisation="penalty"), 1)
@@ -209,12 +222,64 @@ def scan_table(results: list[Result]) -> list[str]:
         mf = q0.reference["mean_field"] / q0.reference["predicted"]
         gap, gap_se = 1 - q0.ratio["predicted"], q0.ratio_se["predicted"]
         share = (1 - mf) / gap
+        recorded = f"{RECORDED_Q0[N]:.2f}" if N in RECORDED_Q0 else "(none)"
         lines.append(
             f"| {r.case.name} | {_pm(q0.ratio['predicted'], q0.ratio_se['predicted'])} | "
             f"{_pm(q0.ratio['predicted_formula'], q0.ratio_se['predicted_formula'])} | "
-            f"{RECORDED_Q0[N]:.2f} | {_pm(q0.ratio['mean_field'], q0.ratio_se['mean_field'])} | "
+            f"{recorded} | {_pm(q0.ratio['mean_field'], q0.ratio_se['mean_field'])} | "
             f"{mf:.4f} | {_pm(gap, gap_se)} | {_pm(share, share * gap_se / gap, 3)} |"
         )
+    return lines
+
+
+def _remainders(results: list[Result]) -> dict[int, tuple[float, float]]:
+    """N -> (r, SE) of r = 1 - exact / mean field, q = 0 power of mode 1, whitened N-scan."""
+    scan = {r.law.cfg.net.N: _q0(r) for r in results if r.case.name.endswith("whitened")}
+    return {N: (1 - q.ratio["mean_field"], q.ratio_se["mean_field"]) for N, q in scan.items()}
+
+
+def remainder_table(results: list[Result]) -> list[str]:
+    """The remainder r(N) = 1 - exact / mean field of the q = 0 power of mode 1 on the whitened
+    N-scan, and r(2N) / r(N), which a remainder of order 1/N puts at 1/2 (and an N-independent
+    one at 1); the cases are independent, so the ratio's SE combines theirs."""
+    scan = _remainders(results)
+    lines = ["## The remainder beyond the mean field (whitened N-scan, q = 0 power of mode 1)", ""]
+    lines += [
+        "| N | r = 1 - exact / mean field | N r | r(N) / r(N / 2) |",
+        "|---|---|---|---|",
+    ]
+    for N in sorted(scan):
+        r, se = scan[N]
+        doubling = ""
+        if N // 2 in scan:
+            r0, se0 = scan[N // 2]
+            ratio = r / r0
+            doubling = _pm(ratio, abs(ratio) * math.hypot(se / r, se0 / r0), 3)
+        lines.append(f"| {N} | {_pm(r, se)} | {_pm(N * r, N * se, 2)} | {doubling} |")
+    return lines
+
+
+def fits_table(results: list[Result]) -> list[str]:
+    """Weighted least-squares fits of candidate forms to the remainder (`fit_remainder`), on all
+    widths and on N >= MIN_FIT_N, where the smallest widths' corrections matter least."""
+    scan = _remainders(results)
+    lines = ["## Fits of the remainder r(N)", ""]
+    lines += [
+        "| widths | form | coefficients (+- SE) | chi^2 | dof | p |",
+        "|---|---|---|---|---|---|",
+    ]
+    for low in (min(scan), MIN_FIT_N):
+        Ns = [N for N in sorted(scan) if N >= low]
+        r, se = (np.array([scan[N][i] for N in Ns]) for i in (0, 1))
+        for form in REMAINDER_FORMS:
+            if len(REMAINDER_FORMS[form]) >= len(Ns):
+                continue  # as many coefficients as points: nothing is tested
+            fit = fit_remainder(np.array(Ns, dtype=float), r, se, form)
+            coefs = ", ".join(f"{c:.4g} +- {e:.2g}" for c, e in zip(fit.coef, fit.se))
+            lines.append(
+                f"| {Ns[0]}-{Ns[-1]} | {form} | {coefs} | {fit.chi2:.1f} | {fit.dof} | "
+                f"{fit.p:.2g} |"
+            )
     return lines
 
 
@@ -272,7 +337,9 @@ def statistics_table(r: Result) -> list[str]:
 
 
 def markdown(results: list[Result]) -> str:
-    parts = [runs_table(results), scan_table(results), plan_table(results)]
+    parts = [runs_table(results), scan_table(results), remainder_table(results)]
+    parts += [fits_table(results)]
+    parts += [plan_table(results)]
     parts += [["## Every statistic, per case", ""]] + [statistics_table(r) for r in results]
     return "\n\n".join("\n".join(p) for p in parts) + "\n"
 
@@ -293,15 +360,17 @@ def main() -> None:
     parser.add_argument("--cache", type=Path, default=DEFAULT_CACHE)
     parser.add_argument("--device", default="cuda:0" if torch.cuda.is_available() else "cpu")
     parser.add_argument("--only", nargs="*", help="run only the cases whose name starts so")
+    parser.add_argument("--scan-n", type=int, nargs="+", default=SCAN_NS, help="N-scan widths")
     parser.add_argument("--chains", type=int, default=CHAINS)
     parser.add_argument("--burn", type=int, default=BURN)
     parser.add_argument("--sweeps", type=int, default=SWEEPS)
     parser.add_argument("--seed", type=int, default=SEED)
     args = parser.parse_args()
     sizes = Sizes(args.chains, args.burn, args.sweeps, args.seed)
-    chosen = [c for c in cases() if not args.only or any(c.name.startswith(o) for o in args.only)]
+    available = cases(tuple(args.scan_n))
+    chosen = [c for c in available if not args.only or any(c.name.startswith(o) for o in args.only)]
     if not chosen:
-        raise SystemExit(f"no case matches {args.only}; cases: {[c.name for c in cases()]}")
+        raise SystemExit(f"no case matches {args.only}; cases: {[c.name for c in available]}")
     results = []
     for case in chosen:  # sequential: each case fills the device on its own
         results.append(evaluate(case, sizes, torch.device(args.device), args.cache))
