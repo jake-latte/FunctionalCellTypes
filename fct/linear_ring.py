@@ -31,11 +31,16 @@ member-averaged final-state spectrum: the folded spectra, the mode ratio and the
 R(Delta)/R(0) per |q| or lag, each with its bootstrap SE, and the secondary statistics (q_1/2
 and the q = 0 share, which rest on one or two frequencies and are reported, not falsifiers).
 
+The same member mean can be set beside several predictions of one setting at once
+(`compare_predictions`): `predicted_spectra` and the finite-gamma mean field, say. Each is judged
+by both rules, with the delta-method SEs of the law it predicts, on the primary statistics and
+the q = 0 shares (`compared_list`).
+
 Pure functions on tensors, except `predicted_law`, which builds the setting's dataset in memory.
 """
 
 import math
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from typing import NamedTuple
 
 import torch
@@ -173,14 +178,20 @@ def member_covariance(D: Tensor) -> Tensor:
     return D[:, :, None] * D[:, None, :] * pairs
 
 
-def delta_method_se(law: Law, B: int | None = None) -> Tensor:
-    """(3K + 1,): the standard error of each statistic of the mean of B members (the law's B
-    unless given) drawn from the predicted law, sqrt(J Sigma J^T / B) with J the Jacobian of
-    the statistics at the prediction and Sigma the block-diagonal `member_covariance`."""
-    B = law.B if B is None else B
-    J = torch.autograd.functional.jacobian(law_statistics(law), law.D)  # (3K + 1, K, N)
-    variance = torch.einsum("skq,kqr,skr->s", J, member_covariance(law.D), J)
+def delta_method_se_of(statistics: Callable[[Tensor], Tensor], D: Tensor, B: int) -> Tensor:
+    """(S,): the standard error of each of `statistics` (mean spectra (K, N) -> (S,)) of the
+    mean of B members drawn from the Gaussian law of mean spectrum D (K, N),
+    sqrt(J Sigma J^T / B) with J the Jacobian of the statistics at D and Sigma the
+    block-diagonal `member_covariance`."""
+    J = torch.autograd.functional.jacobian(statistics, D)  # (S, K, N)
+    variance = torch.einsum("skq,kqr,skr->s", J, member_covariance(D), J)
     return (variance / B).sqrt()
+
+
+def delta_method_se(law: Law, B: int | None = None) -> Tensor:
+    """(3K + 1,): `delta_method_se_of` the ring statistics at the predicted law, for B members
+    (the law's B unless given)."""
+    return delta_method_se_of(law_statistics(law), law.D, law.B if B is None else B)
 
 
 def estimate(member_spectra: Tensor, law: Law, seed: int = 0) -> tuple[Tensor, Tensor]:
@@ -369,11 +380,23 @@ def paths_disagree(
     return ((v1 - p1) - (v2 - p2)).abs() > EQUIVALENCE_N_SE * (se1.square() + se2.square()).sqrt()
 
 
-def pipeline_bounds(law: Law) -> tuple[Tensor, Tensor]:
-    """(largest accepted bootstrap SE, tolerance), each (3K + 1,), of the pipeline test:
-    PIPELINE_SE_MARGIN and PIPELINE_N_SE x PIPELINE_SE_MARGIN delta-method SEs."""
-    se_max = PIPELINE_SE_MARGIN * delta_method_se(law)
+def pipeline_bounds_at(delta_se: Tensor) -> tuple[Tensor, Tensor]:
+    """(largest accepted bootstrap SE, tolerance) of the pipeline test for delta-method SEs
+    `delta_se`: PIPELINE_SE_MARGIN and PIPELINE_N_SE x PIPELINE_SE_MARGIN of them."""
+    se_max = PIPELINE_SE_MARGIN * delta_se
     return se_max, PIPELINE_N_SE * se_max
+
+
+def pipeline_bounds(law: Law) -> tuple[Tensor, Tensor]:
+    """`pipeline_bounds_at` the predicted law's delta-method SEs, each (3K + 1,)."""
+    return pipeline_bounds_at(delta_method_se(law))
+
+
+def pipeline_fails(values: Tensor, se: Tensor, predicted: Tensor, delta_se: Tensor) -> Tensor:
+    """(S,) bool: the pipeline test fails on a statistic, |observed - predicted| beyond its
+    tolerance or the bootstrap SE above its accepted maximum (`pipeline_bounds_at`)."""
+    se_max, tolerance = pipeline_bounds_at(delta_se)
+    return ((values - predicted).abs() > tolerance) | (se > se_max)
 
 
 # ------------------------------------------------------------------ the figures' measurements
@@ -787,3 +810,93 @@ def measure_relaxation(
         band=RELAXATION_BAND,
     )
     return RelaxationView(curves, fit, stats, budget, is_stationary(fit, budget))
+
+
+# ------------------------------------------------------------------ against several predictions
+# The members' statistics set beside more than one prediction of the same setting: the ring
+# theory's `predicted_spectra` (Law.D) and the finite-gamma mean field, say (`fct.ring_meanfield`).
+# Each prediction is judged as `measure_primary` judges `predicted_spectra`, with its own
+# delta-method SE (the law it predicts sets the SE it implies).
+class PredictionCheck(NamedTuple):
+    """The member mean against one prediction's spectrum."""
+
+    name: str
+    predicted: Tensor  # (S,) `compared_statistics` of the prediction's spectrum
+    delta_se: Tensor  # (S,) `delta_method_se_of` at the prediction, for the measured B
+    disagree: Tensor  # (S,) bool, the experiments' rule (`disagrees`, bootstrap SEs)
+    pipeline_fails: Tensor  # (S,) bool, the pipeline test's rule (`pipeline_fails`)
+
+
+class TheoryComparison(NamedTuple):
+    """The statistics of the member-averaged final state, with their bootstrap SEs, against
+    every given prediction."""
+
+    stats: list[Statistic]  # `compared_list`
+    values: Tensor  # (S,)
+    se: Tensor  # (S,) bootstrap over members
+    B: int
+    checks: tuple[PredictionCheck, ...]
+
+
+def compared_list(K: int) -> list[Statistic]:
+    """The statistics compared with every prediction: `statistic_list(K)`, then the q = 0
+    share of each mode (a secondary statistic, reported beside the falsifiers)."""
+    return statistic_list(K) + [Statistic("share0", k) for k in range(1, K + 1)]
+
+
+def compared_statistics(law: Law) -> Callable[[Tensor], Tensor]:
+    """Mean spectra (..., K, N) -> (..., 3K + 1 + K) in the order of `compared_list`: the ring
+    statistics and the q = 0 shares, over the law's kept frequencies."""
+    primary, share0 = law_statistics(law), share0_statistic(law.keep)
+
+    def statistics(D: Tensor) -> Tensor:
+        return torch.cat([primary(D), share0(D)], dim=-1)
+
+    return statistics
+
+
+def check_prediction(
+    statistics: Callable[[Tensor], Tensor],
+    name: str,
+    D: Tensor,
+    measured: tuple[Tensor, Tensor],
+    B: int,
+) -> PredictionCheck:
+    """The member mean's statistics and bootstrap SEs `measured` (values, se) against the
+    prediction of spectrum D (K, N), by both rules, the SEs of the pipeline rule taken at D."""
+    values, se = measured
+    predicted = statistics(D)
+    delta_se = delta_method_se_of(statistics, D, B)
+    return PredictionCheck(
+        name=name,
+        predicted=predicted,
+        delta_se=delta_se,
+        disagree=disagrees(values, se, predicted),
+        pipeline_fails=pipeline_fails(values, se, predicted, delta_se),
+    )
+
+
+def compare_predictions(
+    law: Law, latent: Tensor, predictions: Mapping[str, Tensor], seed: int = 0
+) -> TheoryComparison:
+    """The latent rows (B, K, N) of B members' final states against each named prediction's
+    spectrum (K, N), in the order given: `compared_statistics` of the member mean, one
+    bootstrap over members (seeded with `seed`) shared by every prediction."""
+    K, N = law.D.shape
+    if not predictions:
+        raise ValueError("compare_predictions needs at least one prediction")
+    for name, D in predictions.items():
+        if tuple(D.shape) != (K, N):
+            raise ValueError(f"prediction {name!r} has shape {tuple(D.shape)}, expected ({K}, {N})")
+    if latent.ndim != 3 or tuple(latent.shape[1:]) != (K, N) or latent.shape[0] < 2:
+        raise ValueError(
+            f"need the latent rows of at least 2 members, (B, {K}, {N}), got {tuple(latent.shape)}"
+        )
+    statistics = compared_statistics(law)
+    measured = bootstrap_members(latent.to(F64), statistics, N_BOOT, seed)
+    B = latent.shape[0]
+    checks = tuple(
+        check_prediction(statistics, name, D.to(F64), measured, B)
+        for name, D in predictions.items()
+    )
+    return TheoryComparison(compared_list(K), *measured, B, checks)
