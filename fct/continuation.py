@@ -92,8 +92,8 @@ class ParamPath:
     (plain kernels, all layers); while bracketing, if `retrace_distance` exceeds
     `retrace_rtol`. The path ends when a step below `min_step` fails or is refused. With
     `predictor` each step starts from the secant extrapolation of the last two accepted
-    steps' tilts (`_predicted`; an extrapolation the prior cannot carry fails the step, which
-    is then shrunk), otherwise from the last accepted step's tilts."""
+    steps' tilts (`_predicted`), and if that solve fails, again from the last accepted step's
+    tilts (`_starts`); without it, from those alone."""
 
     start: float
     stop: float
@@ -379,12 +379,14 @@ def continue_saddle(
     while t != t_stop:
         t_try = t + direction * min(h, abs(t_stop - t))
         p_try = path.stop if t_try == t_stop else path.param(t_try)
-        guess = _predicted(path, before, last, t_try) if path.predictor else last.point.Phi_hat
-        step = _capped(
-            solve_at(make_problem, p_try, settings, guess, last, dampings), path.max_change
-        )
-        steps.append(step)
-        report(step)
+        for guess in _starts(path, before, last, t_try):
+            step = _capped(
+                solve_at(make_problem, p_try, settings, guess, last, dampings), path.max_change
+            )
+            steps.append(step)
+            report(step)
+            if step.converged:
+                break
         if step.accepted:
             t, last, before = t_try, step, last
             if step.sweeps <= path.easy_sweeps and step.change <= path.max_change / 2:
@@ -396,13 +398,21 @@ def continue_saddle(
     return Path(tuple(steps), path, reached_stop=True)
 
 
-def _predicted(
+def _starts(
     path: ParamPath, before: PathStep | None, last: PathStep, t_try: float
-) -> torch.Tensor:
-    """The secant prediction of the tilts at t_try from the last two accepted steps (the last
-    step's tilts when there is only one): linear in the path coordinate."""
-    if before is None:
-        return last.point.Phi_hat
+) -> list[torch.Tensor]:
+    """The starts a step tries in turn until one converges: the secant prediction (with
+    `predictor` and two accepted steps), then the last accepted step's tilts. In a stiff
+    stretch either can fail where the other converges."""
+    plain = last.point.Phi_hat
+    if not path.predictor or before is None:
+        return [plain]
+    return [_predicted(path, before, last, t_try), plain]
+
+
+def _predicted(path: ParamPath, before: PathStep, last: PathStep, t_try: float) -> torch.Tensor:
+    """The secant prediction of the tilts at t_try from the last two accepted steps, linear in
+    the path coordinate."""
     t_last, t_before = path.coord(last.param), path.coord(before.param)
     ratio = (t_try - t_last) / (t_last - t_before)
     return last.point.Phi_hat + ratio * (last.point.Phi_hat - before.point.Phi_hat)
