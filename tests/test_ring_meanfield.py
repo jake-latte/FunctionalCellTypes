@@ -110,6 +110,21 @@ def test_the_solve_at_gamma_zero_is_predicted_spectra(exp, index):
     np.testing.assert_allclose(D, predicted, rtol=IDENTITY_RTOL, atol=0)
 
 
+def test_identity_error_skips_frequencies_below_the_solves_round_off_zero():
+    lam = np.array([1.0, 0.5, 1e-16, 0.0])  # 1e-16 is below lin.SPECTRUM_RTOL: the solve's zero
+    predicted = np.array([[2.0, 1.0, 1e-16, 0.0]])
+    solved = np.array([[2.0, 1.0 + 1e-9, 0.0, 0.0]])
+    error = rm.identity_error(solved, predicted, lam)
+    assert error.max_relative == pytest.approx(1e-9, rel=1e-6)
+    assert error.dropped_share == pytest.approx(1e-16 / 3.0, rel=1e-6)
+
+
+def test_identity_error_refuses_power_where_the_prediction_has_none():
+    lam = np.array([1.0, 0.5])
+    with pytest.raises(ValueError, match="predicts zero"):
+        rm.identity_error(np.array([[1.0, 0.1]]), np.array([[1.0, 0.0]]), lam)
+
+
 def test_the_readout_term_lowers_the_coarse_power_of_the_first_mode():
     case = predicted_law(preset("linear_ring_tiny"), 0)
     solve = rm.solve_spectra(case.cfg, case.dataset)  # the config's own gamma

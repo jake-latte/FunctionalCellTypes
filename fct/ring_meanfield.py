@@ -147,6 +147,31 @@ def solve_spectra(
     )
 
 
+class IdentityError(NamedTuple):
+    max_relative: float  # max |solved / predicted - 1| over the resolved frequencies
+    dropped_share: float  # largest share of a mode's predicted power on the unresolved ones
+
+
+def identity_error(solved: np.ndarray, predicted: np.ndarray, lam: np.ndarray) -> IdentityError:
+    """How far two spectra (K, N) differ, on the frequencies the solve resolves: those with
+    lambda_q above lin.SPECTRUM_RTOL times the largest. The solve takes the others as exact zeros
+    (`Spectrum.of`), while `predicted_spectra` keeps their round-off-sized power (1e-19 of the
+    top on a smooth kernel), so a relative error there is 1 by construction; their share of the
+    predicted power is returned instead. ValueError if the solve has power where the prediction
+    has none."""
+    resolved = lam > lin.SPECTRUM_RTOL * lam.max()
+    stray = (predicted == 0) & (solved != 0)
+    if stray.any():
+        raise ValueError(
+            f"the solve has power {np.abs(solved[stray]).max():.3g} where the prediction "
+            "predicts zero"
+        )
+    compared = resolved[None, :] & (predicted > 0)
+    relative = np.abs(solved[compared] / predicted[compared] - 1)
+    dropped = predicted[:, ~resolved].sum(axis=1) / predicted.sum(axis=1)
+    return IdentityError(float(relative.max()), float(dropped.max()))
+
+
 class StatisticRatio(NamedTuple):
     statistic: str  # `statistic_label`, or "q0 power, mode 1"
     solved: float

@@ -1,23 +1,25 @@
 ## gamma = 0: the solve against predicted_spectra
 
-| setting | N | P | beta | max abs(D_solve / D_pred - 1) |
-|---|---|---|---|---|
-| linear_ring_tiny [0] penalty | 16 | 32 | 0.25 | 2.7e-11 |
-| linear_ring_tiny [1] penalty | 16 | 32 | 0.25 | 2.7e-11 |
-| linear_ring_tiny [2] whitened | 16 | 32 | 0.25 | 2.7e-11 |
-| linear_ring_tiny [3] whitened | 16 | 32 | 0.25 | 2.7e-11 |
-| linear_ring [0] whitened | 512 | 256 | 10 | 1.5e-12 |
-| linear_ring_equivalence [0] penalty | 512 | 256 | 10 | 1.5e-12 |
-| smoke N=16 [0] penalty | 16 | 32 | 10 | 1.1e-12 |
-| smoke N=16 [1] whitened | 16 | 32 | 10 | 1.1e-12 |
-| smoke N=32 [0] penalty | 32 | 32 | 10 | 5.5e-10 |
-| smoke N=32 [1] whitened | 32 | 32 | 10 | 5.5e-10 |
-| smoke N=64 [0] penalty | 64 | 32 | 10 | 6.2e-10 |
-| smoke N=64 [1] whitened | 64 | 32 | 10 | 6.2e-10 |
-| smoke N=128 [0] penalty | 128 | 32 | 10 | 6.2e-10 |
-| smoke N=128 [1] whitened | 128 | 32 | 10 | 6.2e-10 |
-| smoke N=256 [0] penalty | 256 | 32 | 10 | 6.2e-10 |
-| smoke N=256 [1] whitened | 256 | 32 | 10 | 6.2e-10 |
+| setting | N | P | beta | max abs(D_solve / D_pred - 1) | predicted power on q with lambda_q at round-off |
+|---|---|---|---|---|---|
+| linear_ring_tiny [0] penalty | 16 | 32 | 0.25 | 2.7e-11 | 0.0e+00 |
+| linear_ring_tiny [1] penalty | 16 | 32 | 0.25 | 2.7e-11 | 0.0e+00 |
+| linear_ring_tiny [2] whitened | 16 | 32 | 0.25 | 2.7e-11 | 0.0e+00 |
+| linear_ring_tiny [3] whitened | 16 | 32 | 0.25 | 2.7e-11 | 0.0e+00 |
+| linear_ring [0] whitened | 512 | 256 | 10 | 1.5e-12 | 0.0e+00 |
+| linear_ring_equivalence [0] penalty | 512 | 256 | 10 | 1.5e-12 | 0.0e+00 |
+| smoke N=16 [0] penalty | 16 | 32 | 10 | 1.1e-12 | 0.0e+00 |
+| smoke N=16 [1] whitened | 16 | 32 | 10 | 1.1e-12 | 0.0e+00 |
+| smoke N=32 [0] penalty | 32 | 32 | 10 | 5.5e-10 | 0.0e+00 |
+| smoke N=32 [1] whitened | 32 | 32 | 10 | 5.5e-10 | 0.0e+00 |
+| smoke N=64 [0] penalty | 64 | 32 | 10 | 6.2e-10 | 0.0e+00 |
+| smoke N=64 [1] whitened | 64 | 32 | 10 | 6.2e-10 | 0.0e+00 |
+| smoke N=128 [0] penalty | 128 | 32 | 10 | 6.2e-10 | 0.0e+00 |
+| smoke N=128 [1] whitened | 128 | 32 | 10 | 6.2e-10 | 0.0e+00 |
+| smoke N=256 [0] penalty | 256 | 32 | 10 | 6.2e-10 | 0.0e+00 |
+| smoke N=256 [1] whitened | 256 | 32 | 10 | 6.2e-10 | 0.0e+00 |
+| plan beta=0.25 [0] whitened | 64 | 256 | 0.25 | 1.5e-11 | 2.7e-13 |
+| plan beta=10 [0] whitened | 64 | 256 | 10 | 7.5e-14 | 2.5e-13 |
 
 ## The config's gamma = D_out / N: solve / predicted per statistic
 
@@ -54,3 +56,10 @@
 | linear_ring_tiny [1] penalty | 0.25 | 1.0080 | 0.9542 | 0.9466 |
 | linear_ring_tiny [2] whitened | 0.25 | 1.0080 | 0.9542 | 0.9466 |
 | linear_ring_tiny [3] whitened | 0.25 | 1.0080 | 0.9542 | 0.9466 |
+
+## The plan's full geometry (N 64, n 8): q = 0 power of mode 1
+
+| beta | gamma | predicted / prior | mean field / prior | mean field / predicted | recorded exact |
+|---|---|---|---|---|---|
+| 0.25 | 0.125 | 1.0081 | 0.9692 | 0.9614 | sign of data effect opposite to the prediction (~5%) |
+| 10 | 0.125 | 6.0240 | 3.9231 | 0.6512 | 0.57 |
