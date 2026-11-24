@@ -1138,13 +1138,28 @@ def restart(memory: deque[Step], here: Point, refused: Point | None) -> None:
     memory.append(_step_of(here))
 
 
+def _warm_start(prob: LinearProblem, start: torch.Tensor) -> Point:
+    """The point at the given tilts (L, n, n) on the block `prob` is; ValueError if they are not
+    normalisable: a warm start is the caller's choice of tilts, so a bad one is a bad argument,
+    not a failure of the iteration."""
+    try:
+        return evaluate(prob, _sym(start))
+    except NotNormalisable as err:
+        raise ValueError(
+            f"the starting tilts are not normalisable in layer {err.layer} (smallest eigenvalue "
+            f"of I + S T S {err.margin:.3g}); start from tilts the problem's prior can carry"
+        ) from None
+
+
 def _iterate(
     prob: LinearProblem,
     settings: IterationSettings,
     on_sweep: Callable[[int, Sweep], object] | None = None,
+    start: torch.Tensor | None = None,
 ) -> Sweep:
-    """The iteration from Φ̂ = 0; returns the last sweep, whose point is converged (on whatever
-    block `prob` is). At least one sweep, also when the start is the answer (no data, no rate
+    """The iteration from Φ̂ = 0, or from the tilts `start` (on `prob`'s block; `_warm_start`);
+    returns the last sweep, whose point is converged (on whatever block `prob` is). At least one
+    sweep, also when the start is the answer (no data, no rate
     tilt), so the history has the sweep that confirmed it; the first sweep has no accepted
     sweep before it and is judged on normalisability alone.
 
@@ -1154,7 +1169,7 @@ def _iterate(
     otherwise the memory `restart`s and the damped sweep is taken. The first sweep, with one
     step in memory, is a damped one. The error estimate is then residual ·
     `picard_amplification` of the memory, not `error_estimate` of the residuals."""
-    here = _start(prob)
+    here = _start(prob) if start is None else _warm_start(prob, start)
     recent: deque[float] = deque(maxlen=RESID_WINDOW)
     infinite: deque[bool] = deque(maxlen=INF_WINDOW)
     eta = settings.eta
@@ -1261,13 +1276,24 @@ def _warn_if_unresolved(sweep: Sweep, floor: float) -> None:
         )
 
 
+def _start_on_range(prob: LinearProblem, basis: Basis, start: torch.Tensor) -> torch.Tensor:
+    """The range block V_rᵀ Φ̂ V_r of starting tilts (L, P, P); ValueError for another shape."""
+    expected = (prob.L, *prob.Phi0.shape)
+    if tuple(start.shape) != expected:
+        raise ValueError(f"the starting tilts must be (L, P, P) = {expected}, got {start.shape}")
+    return basis.V_r.mT @ start.to(basis.V_r) @ basis.V_r
+
+
 def solve_linear(
     prob: LinearProblem,
     settings: IterationSettings,
     on_sweep: Callable[[int, Sweep], object] | None = None,
     reference: Reference | None = None,
+    start: torch.Tensor | None = None,
 ) -> Point:
-    """Iterate from Φ̂ = 0 to the saddle point on the range block (`reduce`); returns the
+    """Iterate from Φ̂ = 0 (or from the tilts `start`, (L, P, P), e.g. the `Point.Phi_hat` of a
+    nearby problem's solve: a warm start, projected onto this problem's range block; ValueError if
+    they are not normalisable here) to the saddle point on the range block (`reduce`); returns the
     converged point lifted to P × P, whose saddle point is (point.Phi, point.Phi_hat_new).
     `on_sweep(k, sweep)` is called with every accepted sweep k, lifted, with its error estimate
     and its learned part against `reference` (`reference_saddle`, solved here if not given).
@@ -1294,7 +1320,8 @@ def solve_linear(
         if on_sweep is not None:
             on_sweep(k, full(sweep))
 
-    final = _iterate(reduced, settings, report)
+    start_r = None if start is None else _start_on_range(prob, basis, start)
+    final = _iterate(reduced, settings, report, start_r)
     last = full(final)
     _warn_if_unresolved(last, floor(final))
     return last.point
