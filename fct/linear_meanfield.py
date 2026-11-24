@@ -211,15 +211,18 @@ class LinearIterationError(RuntimeError):
     cap was reached, the tilts kept failing to be normalisable (`_check_infinite_residuals`), or
     the residual was not finite. `reason` (`IterationFailure`) says which, for callers that
     treat them differently (`fct.meanfield.backed_off` retries the spatial solve on the
-    non-normalisable and rising-residual kinds alone); the message says it to a person. `fct.meanfield` reports it as an
-    UnconvergedSolveError."""
+    non-normalisable and rising-residual kinds alone); the message says it to a person.
+    `dampings` holds the dampings a back-off tried before giving up (empty if none did).
+    `fct.meanfield` reports it as an UnconvergedSolveError."""
 
     def __init__(self, message: str, reason: IterationFailure):
         super().__init__(message)
         self.reason = reason
+        self.dampings: tuple[float, ...] = ()
 
     def __reduce__(self):
-        return type(self), (str(self), self.reason)
+        # the instance dict carries `dampings` and any `__notes__` through a pickle
+        return type(self), (str(self), self.reason), self.__dict__
 
 
 class NotNormalisable(ArithmeticError):

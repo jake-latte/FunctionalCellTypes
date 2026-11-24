@@ -227,9 +227,9 @@ Fixes, on the same branch:
      damping's, is re-raised with a note naming its kind and the dampings tried.
    - `spatial_reference` (the Y = 0 solve) and `_solve_spatial` both go through it, and so
      does the table script.
-   - The test that locked in retrying the sweep cap now asserts that no retry happens. The case
-     that exercises a retried kind is described under criterion 6, and what the narrowing gives
-     up is under Open.
+   - The test that locked in retrying the sweep cap now asserts that no retry happens. The
+     window kind left the retried set in this round and came back in round 2 (the PM's decision,
+     recorded under Open); criterion 6 lists the tests of both.
 2. **Correction of Open and the table (HIGH):** above and below.
 3. **LOW:**
    - The `solve` docstring says `on_outer` also sees the sweeps of attempts that are later
@@ -270,9 +270,37 @@ Ran on bb1e81a:
 - The table was rerun with the new rule (below).
 - Ran: test_meanfield_spatial (25 passed alone), then test_meanfield_spatial, test_meanfield,
   test_linear_spatial, test_linear_meanfield and test_exp_hashes together (237 passed, 1 skipped
-  (CUDA)); ruff check and format clean. Only meanfield.py,
-  the tests, a docstring of linear_meanfield.py and the docs changed, so the full suite was not
-  rerun (the last one, on bb1e81a: 3800 passed, 3 skipped).
+  (CUDA)); ruff check and format clean. Only meanfield.py, the tests, a docstring of
+  linear_meanfield.py and the docs changed, so the full suite was not rerun (the last one, on
+  bb1e81a: 3800 passed, 3 skipped).
+
+## Review round 3 (confirmation review of 5e78c15: merge, after a short round)
+- `backed_off` has a parametrised unit test with a fake attempt raising each of the six kinds:
+  the window, DAMPING_FLOOR and RESIDUAL_ROSE are tried at all five dampings, the other three
+  once, and the error's `dampings` and note say so. A second test checks the first result and
+  its damping are returned.
+- The ansatz solve's raise sites carry their kinds (PRIOR_NOT_NORMALISABLE, SWEEP_CAP,
+  DAMPING_FLOOR; tested). Its window and RESIDUAL_ROSE sites are not reached by a small problem
+  here and are covered by reading only. `lin._start` raises PRIOR_NOT_NORMALISABLE at a
+  negative rate tilt, tested without a monkeypatch.
+- `saddle_margins` is tested at the first and last sweeps of a failing iteration (the shrunk
+  phase_config, L = 2, β = 1e4, rate tilt 0.3), spatial and isotropic: margins from -146 to
+  4.3, every one more than 0.5 from 1, equal to the per-mode eigenvalues to 1e-8.
+- `spatial_reference`: a failed Y = 0 solve's `Reference.failure` and the warning name the kind
+  and the dampings tried, and the Reference keeps the last attempt's sweep count.
+- `LinearIterationError` gains `dampings` (set by `backed_off`); `__reduce__` passes the
+  instance dict, so `dampings` and `__notes__` survive a pickle (tested).
+- The table script prints a failed child's stderr and reports it as "error"; the dampings come
+  from `err.dampings`, not from the note's text; the unused log is gone. Its output on
+  phase_transition is unchanged.
+- The halving tests count the data solve's halvings only ("exact linear solve failed at").
+- `OuterSnapshot.spatial` and the "Ĉ (tilt of C)" label are tested, through `run_meanfield`'s
+  snapshots and `final_figures`.
+- Docs: the misplaced design.md sentence moved to the hash bullet, the long lines wrapped, the
+  stale narrowing sentence above fixed.
+- Ran: test_meanfield_spatial (37), test_meanfield, test_linear_spatial,
+  test_ansatz_meanfield, test_exp_hashes, test_exemplar and test_linear_meanfield together:
+  331 passed, 1 skipped (CUDA); ruff check and format clean. The full suite was not rerun.
 
 ### The spatial presets at their real sizes (scripts/spatial_meanfield_table.py)
 Command: `python scripts/spatial_meanfield_table.py` (CPU, 600 s cap per setting; no setting came

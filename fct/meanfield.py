@@ -2156,15 +2156,16 @@ def backed_off[T](
     tilts, and the damping floor on a rising residual: the failures a smaller starting damping
     can cure) is logged ("`what` failed at linear_eta=...; halving linear_eta") and retried at
     the next damping. A failure of another kind (the sweep cap, a prior that is not normalisable,
-    a non-finite residual), or at the last damping, is raised with a note naming its kind and the
-    dampings tried."""
+    a non-finite residual), or at the last damping, is raised with the dampings tried in
+    `dampings` and a note naming its kind and them."""
     etas = spatial_dampings(settings)
     for i, eta in enumerate(etas):
         try:
             return attempt(replace(settings, eta=eta)), eta
         except lin.LinearIterationError as err:
             if i == len(etas) - 1 or err.reason not in SPATIAL_RETRY_REASONS:
-                tried = ", ".join(f"{e:g}" for e in etas[: i + 1])
+                err.dampings = tuple(etas[: i + 1])
+                tried = ", ".join(f"{e:g}" for e in err.dampings)
                 err.add_note(f"{err.reason.value}; tried linear_eta {tried}")
                 raise
             log(
@@ -2178,26 +2179,31 @@ def spatial_reference(
     problem: lin.LinearProblem, settings: lin.IterationSettings, log: Log
 ) -> tuple[lin.Reference, float | None]:
     """The Y = 0 reference solve, its damping backed off (`backed_off`), and the damping it
-    converged at. If it does not converge, the failed reference (ReferenceSolveFailedWarning
-    once, the learned part undefined) and None."""
+    converged at. If it does not converge, the last failed reference, its failure naming the
+    kind and the dampings tried and its sweeps those of the last attempt
+    (ReferenceSolveFailedWarning once, the learned part undefined), and None."""
+    failed: list[lin.Reference] = []
 
     def attempt(damped: lin.IterationSettings) -> lin.Reference:
         with warnings.catch_warnings():  # warned about once, below, if the back-off fails
             warnings.simplefilter("ignore", lin.ReferenceSolveFailedWarning)
             reference = lin.reference_saddle(problem, damped, log)
         if reference.Phi is None:
+            failed.append(reference)
             raise lin.LinearIterationError(reference.failure, reference.reason)
         return reference
 
     try:
         return backed_off(settings, attempt, log, "Y = 0 reference solve")
     except lin.LinearIterationError as err:
+        failure = f"{err} ({err.__notes__[-1]})"
         warnings.warn(
-            f"the Y = 0 reference solve did not converge ({err}); the learned part is undefined",
+            f"the Y = 0 reference solve did not converge ({failure}); the learned part is "
+            "undefined",
             lin.ReferenceSolveFailedWarning,
             stacklevel=2,
         )
-        return lin.Reference(None, 0, str(err), reason=err.reason), None
+        return lin.Reference(None, failed[-1].n_sweeps, failure, reason=err.reason), None
 
 
 def _solve_spatial(solve: _ExactSolve) -> SolveResult:

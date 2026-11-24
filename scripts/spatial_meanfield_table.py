@@ -4,15 +4,16 @@ real sizes? One markdown row per setting on stdout.
     uv run python scripts/spatial_meanfield_table.py [--preset NAME ...] [--timeout SECONDS]
 
 The phi = id settings of each spatial preset (default: all presets with a spatial section) are
-solved as `fct.meanfield.run_meanfield` would solve them, each on its own data: `config_linear_problem` (the
-spectral problem, every training point), the Y = 0 reference and the data solve, each with the
-damping back-off of `fct.meanfield.backed_off`. Nothing is written to disk and no network is
-trained; the ensemble size B does not enter the theory and is ignored. A preset without a
-phi = id setting has every setting solved as if net.phi were "id", marked "(as id)" in the phi
-column: a hypothetical, since the solve stage refuses a nonlinear net.
+solved as `fct.meanfield.run_meanfield` would solve them, each on its own data:
+`config_linear_problem` (the spectral problem, every training point), the Y = 0 reference and the
+data solve, each with the damping back-off of `fct.meanfield.backed_off`. Nothing is written to
+disk and no network is trained; the ensemble size B does not enter the theory and is ignored. A
+preset without a phi = id setting has every setting solved as if net.phi were "id", marked
+"(as id)" in the phi column: a hypothetical, since the solve stage refuses a nonlinear net.
 
 Each setting runs in its own process, killed after --timeout seconds (default 600) and then
-reported as "timeout". Columns: the setting's axis values; P, N, D_out, L; alpha and gamma; the
+reported as "timeout"; a child that fails has its stderr printed and is reported as "error".
+Columns: the setting's axis values; P, N, D_out, L; alpha and gamma; the
 outcome ("solved", or the `IterationFailure` of the data solve's last failure); the damping it
 converged at (or the dampings tried); the reference's damping; the data solve's accepted sweeps in
 the last attempt; wall seconds for the setting; and the smallest per-mode margin
@@ -69,12 +70,12 @@ class Row:
     alpha: float = float("nan")
     gamma: float = float("nan")
     outcome: str = ""
-    eta: str = ""
-    reference_eta: str = ""
+    # the damping the data solve converged at, or every damping it tried before failing
+    etas: list[float] = field(default_factory=list)
+    reference_eta: float | None = None  # None: the Y = 0 solve failed at every damping
     sweeps: int = 0
     seconds: float = float("nan")
     min_margin: float = float("nan")
-    log: list[str] = field(default_factory=list)
 
     def cells(self) -> list[str]:
         numbers = (self.P, self.N, self.D_out, self.L)
@@ -87,8 +88,8 @@ class Row:
             f"{self.alpha:.3g}",
             f"{self.gamma:.3g}",
             self.outcome,
-            self.eta,
-            self.reference_eta,
+            ", ".join(f"{eta:g}" for eta in self.etas),
+            "failed" if self.reference_eta is None else f"{self.reference_eta:g}",
             str(self.sweeps),
             f"{self.seconds:.0f}",
             f"{self.min_margin:.3g}",
@@ -124,6 +125,10 @@ def linear_config(name: str, index: int) -> tuple[Config, str]:
     return cfg.model_copy(update={"net": net, "device": "cpu"}), phi
 
 
+def quiet(_message: str) -> None:
+    """The solves' log, unused: the row records what the table shows."""
+
+
 def solve_setting(name: str, index: int) -> Row:
     """The row of one setting (in this process)."""
     cfg, phi = linear_config(name, index)
@@ -136,8 +141,7 @@ def solve_setting(name: str, index: int) -> Row:
     with warnings.catch_warnings():
         warnings.simplefilter("ignore", lin.PriorToWorkingPrecisionWarning)
         warnings.simplefilter("ignore", lin.ReferenceSolveFailedWarning)
-        reference, reference_eta = spatial_reference(prob, settings, row.log.append)
-        row.reference_eta = "failed" if reference_eta is None else f"{reference_eta:g}"
+        reference, row.reference_eta = spatial_reference(prob, settings, quiet)
         last: list[lin.Sweep] = []
 
         def attempt(damped: lin.IterationSettings) -> lin.Point:
@@ -145,11 +149,10 @@ def solve_setting(name: str, index: int) -> Row:
             return lin.solve_linear(prob, damped, lambda _k, sweep: last.append(sweep), reference)
 
         try:
-            _, eta = backed_off(settings, attempt, row.log.append)
-            row.outcome, row.eta = "solved", f"{eta:g}"
+            _, eta = backed_off(settings, attempt, quiet)
+            row.outcome, row.etas = "solved", [eta]
         except lin.LinearIterationError as err:
-            row.outcome = err.reason.name
-            row.eta = err.__notes__[-1].split("tried linear_eta ")[-1]
+            row.outcome, row.etas = err.reason.name, list(err.dampings)
     row.sweeps = len(last)
     if last:
         row.min_margin = float(lin.saddle_margins(prob, last[-1].point).min())
@@ -159,17 +162,27 @@ def solve_setting(name: str, index: int) -> Row:
 
 def run_isolated(name: str, index: int, timeout: float) -> Row:
     """`solve_setting` in a child process, so that a setting over `timeout` seconds is killed
-    and reported as "timeout" instead of holding up the table."""
+    and reported as "timeout" instead of holding up the table. A child that fails is reported
+    as "error", its stderr printed to this process's stderr."""
     cmd = [sys.executable, __file__, "--one", name, str(index)]
     t0 = time.time()
     try:
-        done = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout, check=True)
+        # the return code is read below, so that a failure shows the child's stderr
+        done = subprocess.run(cmd, check=False, capture_output=True, text=True, timeout=timeout)
     except subprocess.TimeoutExpired:
-        cfg, phi = linear_config(name, index)
-        row = Row(name, index, axes_label(name, index), phi, N=cfg.net.N, L=cfg.net.L)
-        row.outcome, row.seconds = "timeout", time.time() - t0
-        return row
+        return blank_row(name, index, "timeout", time.time() - t0)
+    if done.returncode != 0:
+        print(f"{name} setting {index} failed:\n{done.stderr}", file=sys.stderr, flush=True)
+        return blank_row(name, index, "error", time.time() - t0)
     return Row(**json.loads(done.stdout.strip().splitlines()[-1]))
+
+
+def blank_row(name: str, index: int, outcome: str, seconds: float) -> Row:
+    """The row of a setting whose child gave no result."""
+    cfg, phi = linear_config(name, index)
+    row = Row(name, index, axes_label(name, index), phi, N=cfg.net.N, L=cfg.net.L)
+    row.outcome, row.seconds = outcome, seconds
+    return row
 
 
 def main(argv: list[str] | None = None) -> None:

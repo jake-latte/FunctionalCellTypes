@@ -1263,12 +1263,12 @@ def spatial_reference(problem, settings, log) -> tuple[Reference, float | None] 
   isotropic solve does not back off (bit-for-bit unchanged).
 - Hash: `fct.config.SPATIAL_MEANFIELD_VERSION` (1) enters the meanfield hash only when `spatial` is set and the solve is
   exact linear (`is_exact_linear`: the sampled solver refuses the spatial prior), so a fix to the spatial solve can
-  invalidate spatial solves alone; no other hash moved.
+  invalidate spatial solves alone; no other hash moved. final.pt of a spatial solve read without spatial kernels (or
+  the reverse) is a StaleCacheError (`_check_spatial_matches`).
 - `scripts/spatial_meanfield_table.py [--preset NAME ...] [--timeout S]` solves the phi = id settings of the spatial
   presets (all settings "as id" for a preset without one) at their real sizes through `config_linear_problem` and the
   back-off, one process per setting killed after S seconds (600), and prints a markdown table: outcome or failure
-  kind, the damping used, sweeps, seconds and the smallest `saddle_margins` at the last accepted sweep. final.pt of
-  a spatial solve read without spatial kernels (or the reverse) is a StaleCacheError (`_check_spatial_matches`).
+  kind, the damping used, sweeps, seconds and the smallest `saddle_margins` at the last accepted sweep.
 
 ## ansatz_meanfield.py (the ansatz-restricted linear saddle point)
 

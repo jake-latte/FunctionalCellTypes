@@ -10,7 +10,8 @@ kernel's eigenvalues and the damping the solve used.
 References, none of them the wiring under test:
 - a direct `LinearProblem` built from `spatial_meanfield_inputs` and the network's constants
   (`network_constants`), solved by `solve_linear` and read by `spatial_solution`;
-- `linear_theory.ansatz_free_kernel` on the ring at L = 1, gamma = 0, which gives C (C~ = C + delta I);
+- `linear_theory.ansatz_free_kernel` on the ring at L = 1, gamma = 0, which gives C
+  (C~ = C + delta I);
 - the per-(data-mode, spatial-mode) scalar oracle of tests/test_linear_spatial.py on its
   six-decade spectrum, which the default damping cannot solve without backing off;
 - a dense Gaussian-process predictor over the D_out x P outputs, for the theory's train MSE.
@@ -21,6 +22,7 @@ import json
 import pickle
 import warnings
 
+import matplotlib.pyplot as plt
 import numpy as np
 import pytest
 import torch
@@ -30,10 +32,11 @@ import fct.meanfield as mf
 from fct import linear_theory as lt
 from fct import spatial_meanfield as sm
 from fct.activations import identity
-from fct.ansatz_meanfield import compare_bases, predictor
+from fct.ansatz_meanfield import ansatz_basis, compare_bases, predictor, solve_ansatz
 from fct.cli import main
 from fct.config import Config, DataConfig, MeanFieldConfig, NetConfig, TrainConfig
 from fct.data import make_dataset
+from fct.exemplar import final_figures, live_figures
 from fct.exp import expand, load_exp, setting_config, setting_dir, setting_status
 from fct.hmc import kernel_alignment
 from fct.meanfield import (
@@ -353,7 +356,7 @@ def test_run_meanfield_backs_off_a_damping_floor_reached_on_a_rising_residual(
     monkeypatch.setattr(mf, "spatial_meanfield_inputs", lambda *_args, **_kw: inputs)
     lines: list[str] = []
     result = run(cfg, ds, tmp_path, log=lines.append)
-    n_halved = sum("halving linear_eta" in line for line in lines)
+    n_halved = sum("exact linear solve failed at" in line for line in lines)
     assert n_halved > 0 and result.spatial.eta == 2.0**-n_halved
     assert result.history["exact_eta"][0] <= result.spatial.eta  # the converged attempt's
     assert load_spatial_meanfield(tmp_path, cfg, "cpu").eta == result.spatial.eta
@@ -371,7 +374,9 @@ def test_the_sweep_cap_is_not_retried(tmp_path, monkeypatch):
     lines: list[str] = []
     with (
         pytest.raises(mf.UnconvergedSolveError, match=r"sweep cap; tried linear_eta 1\)"),
-        pytest.warns(lin.ReferenceSolveFailedWarning) as warned,
+        pytest.warns(
+            lin.ReferenceSolveFailedWarning, match=r"sweep cap; tried linear_eta 1\)"
+        ) as warned,
     ):
         run(cfg, ds, tmp_path, log=lines.append)
     assert not any("halving linear_eta" in line for line in lines)
@@ -393,7 +398,7 @@ def test_run_meanfield_backs_off_the_non_normalisable_window_on_a_six_decade_spe
     monkeypatch.setattr(mf, "spatial_meanfield_inputs", lambda *_args, **_kw: inputs)
     lines: list[str] = []
     result = run(cfg, ds, tmp_path, log=lines.append)
-    halvings = [line for line in lines if "halving linear_eta" in line]
+    halvings = [line for line in lines if "exact linear solve failed at" in line]
     assert len(halvings) == 3 and all(window.value in line for line in halvings)
     assert result.spatial.eta == 1 / 8
     assert load_spatial_meanfield(tmp_path, cfg, "cpu").eta == 1 / 8
@@ -429,7 +434,7 @@ def test_the_pinned_six_decade_problem_is_solved_by_the_back_off(accel, tmp_path
             gamma=0.4,
             spatial=inputs,
         )
-    assert any("halving linear_eta" in line for line in lines)
+    assert any("exact linear solve failed at" in line for line in lines)
     assert 1 / 16 <= result.spatial.eta < 1
     assert rel(result.spatial.C[0], wide_oracle(prob, oracle)[0]) < 1e-10
 
@@ -459,10 +464,125 @@ def test_a_prior_that_is_not_normalisable_is_not_retried(tmp_path, monkeypatch):
     assert not any("halving linear_eta" in line or "failed at" in line for line in lines)
 
 
-def test_a_failure_carries_its_reason_and_pickles():
+def test_a_failure_carries_its_reason_dampings_and_notes_through_a_pickle():
     err = lin.LinearIterationError("the message", lin.IterationFailure.SWEEP_CAP)
+    err.dampings = (1.0, 0.5)
+    err.add_note("sweep cap; tried linear_eta 1, 0.5")
     again = pickle.loads(pickle.dumps(err))
     assert str(again) == "the message" and again.reason is lin.IterationFailure.SWEEP_CAP
+    assert again.dampings == (1.0, 0.5)
+    assert again.__notes__ == ["sweep cap; tried linear_eta 1, 0.5"]
+
+
+RETRIED = {
+    lin.IterationFailure.NOT_NORMALISABLE_WINDOW,
+    lin.IterationFailure.DAMPING_FLOOR,
+    lin.IterationFailure.RESIDUAL_ROSE,
+}
+
+
+@pytest.mark.parametrize("reason", list(lin.IterationFailure))
+def test_backed_off_retries_exactly_the_non_normalisable_and_rising_residual_kinds(reason):
+    """A fake attempt that fails with `reason` at every damping: a retried kind is tried at all
+    five dampings and re-raised from the last, any other kind once."""
+    settings = lin.IterationSettings(tol=1e-10, eta=1.0, eta_min=1e-6, max_sweeps=10)
+    tried: list[float] = []
+
+    def attempt(damped: lin.IterationSettings) -> None:
+        tried.append(damped.eta)
+        raise lin.LinearIterationError("fails", reason)
+
+    lines: list[str] = []
+    with pytest.raises(lin.LinearIterationError) as err:
+        mf.backed_off(settings, attempt, lines.append)
+    expected = [1.0, 0.5, 0.25, 0.125, 0.0625] if reason in RETRIED else [1.0]
+    assert tried == expected and err.value.dampings == tuple(expected)
+    assert err.value.__notes__[-1].startswith(f"{reason.value}; tried linear_eta 1")
+    assert len(lines) == len(expected) - 1
+    assert mf.SPATIAL_RETRY_REASONS == RETRIED
+
+
+def test_backed_off_returns_the_first_result_and_its_damping():
+    settings = lin.IterationSettings(tol=1e-10, eta=1.0, eta_min=1e-6, max_sweeps=10)
+
+    def attempt(damped: lin.IterationSettings) -> float:
+        if damped.eta > 0.3:
+            raise lin.LinearIterationError("fails", lin.IterationFailure.RESIDUAL_ROSE)
+        return damped.eta * 10
+
+    assert mf.backed_off(settings, attempt, silent) == (2.5, 0.25)
+
+
+def isotropic_problem(rate_tilt: float = 0.2) -> lin.LinearProblem:
+    gen = torch.Generator().manual_seed(7)
+    X = torch.randn(6, 4, generator=gen, **CPU64)
+    Y = 0.3 * torch.randn(6, 2, generator=gen, **CPU64)
+    constants = {"prior_scale": 1.5, "g": 1.1, "alpha": 0.4, "learning_prefactor": 0.5}
+    return lin.LinearProblem(
+        Phi0=lin.input_kernel(X), Y=Y, L=2, gamma=0.2, rate_tilt=rate_tilt, **constants
+    )
+
+
+def test_the_start_of_the_iteration_raises_prior_not_normalisable_for_a_negative_rate_tilt():
+    """No monkeypatch: I + rate_tilt Σ is not positive definite at a large negative rate tilt."""
+    settings = lin.IterationSettings(tol=1e-10, eta=1.0, eta_min=1e-6, max_sweeps=100)
+    with (
+        pytest.raises(lin.LinearIterationError, match="prior") as err,
+        pytest.warns(lin.ReferenceSolveFailedWarning),  # the Y = 0 solve fails the same way
+    ):
+        lin.solve_linear(isotropic_problem(rate_tilt=-100.0), settings)
+    assert err.value.reason is lin.IterationFailure.PRIOR_NOT_NORMALISABLE
+
+
+@pytest.mark.parametrize(
+    ("rate_tilt", "settings", "reason"),
+    [
+        (-100.0, {}, lin.IterationFailure.PRIOR_NOT_NORMALISABLE),
+        (0.2, {"max_sweeps": 1, "tol": 1e-14}, lin.IterationFailure.SWEEP_CAP),
+        # eta_min above eta: the damped sweep's halving loop ends at once, at its floor
+        (0.2, {"eta_min": 2.0}, lin.IterationFailure.DAMPING_FLOOR),
+    ],
+)
+def test_the_ansatz_solve_raises_the_same_kinds(rate_tilt, settings, reason):
+    prob = isotropic_problem(rate_tilt)
+    base = {"tol": 1e-10, "eta": 1.0, "eta_min": 1e-6, "max_sweeps": 1000}
+    with pytest.raises(lin.LinearIterationError) as err:
+        solve_ansatz(prob, ansatz_basis(prob, "xx"), lin.IterationSettings(**(base | settings)))
+    assert err.value.reason is reason
+
+
+def test_the_snapshot_of_a_spatial_solve_says_so_and_the_live_figure_labels_c_hat(tmp_path):
+    cfg = ring(PENALTY)
+    ds = dataset_of(cfg)
+    snapshots: list[mf.OuterSnapshot] = []
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore", lin.PriorToWorkingPrecisionWarning)
+        result = run_meanfield(
+            cfg, ds, net_of(cfg, ds), tmp_path, log=silent, on_outer=snapshots.append
+        )
+    assert snapshots and all(s.spatial for s in snapshots)
+    assert torch.allclose(snapshots[-1].Phi, result.Phi)  # the plain kernel
+
+    def titles(snapshot: mf.OuterSnapshot) -> list[str]:
+        return axis_titles(live_figures(snapshot))
+
+    assert any(t.startswith("Ĉ (tilt of C)") for t in titles(snapshots[-1]))
+    plain = snapshots[-1]._replace(spatial=False)
+    assert any(t.startswith("Φ̂") for t in titles(plain))
+    assert not any(t.startswith("Ĉ") for t in titles(plain))
+    assert any(t.startswith("Ĉ (tilt of C)") for t in titles_of_final(result))
+
+
+def titles_of_final(result) -> list[str]:
+    return axis_titles(final_figures(result))
+
+
+def axis_titles(figures) -> list[str]:
+    """The axis titles of the first (kernel) figure; every figure is closed."""
+    titles = [ax.get_title() for ax in figures[0].axes]
+    for figure in figures:
+        plt.close(figure)
+    return titles
 
 
 # ------------------------------------------------------------------ refusals
@@ -566,13 +686,16 @@ def direct_margins(prob: lin.LinearProblem, point: lin.Point) -> list[float]:
 
 @pytest.mark.parametrize("spatial", [True, False])
 def test_saddle_margins_are_the_smallest_per_mode_eigenvalues(spatial):
-    cfg = ring(PENALTY, L=2)
+    """At the first and last sweeps of a failing iteration (the shrunk phase_config, L = 2, the
+    preset's beta, rate tilt 0.3): margins far from 1, negative in some layer, as the per-mode
+    eigenvalues computed one mode at a time give them."""
+    cfg = single(phase_config(L=2))
     prob, settings = config_linear_problem(cfg, dataset_of(cfg))
-    if not spatial:
-        prob = dataclasses.replace(prob, spatial=None)
-    with warnings.catch_warnings():
-        warnings.simplefilter("ignore", lin.PriorToWorkingPrecisionWarning)
-        point = lin.solve_linear(prob, settings)
-    margins = lin.saddle_margins(prob, point)
-    np.testing.assert_allclose(margins, direct_margins(prob, point), rtol=1e-8)
-    assert (margins > 0).all()
+    prob = dataclasses.replace(prob, rate_tilt=0.3, spatial=prob.spatial if spatial else None)
+    sweeps: list[lin.Sweep] = []
+    with pytest.raises(lin.LinearIterationError):
+        lin.solve_linear(prob, settings, lambda _k, sweep: sweeps.append(sweep))
+    for sweep in (sweeps[0], sweeps[-1]):
+        margins = lin.saddle_margins(prob, sweep.point)
+        np.testing.assert_allclose(margins, direct_margins(prob, sweep.point), rtol=1e-8)
+        assert margins.min() < -1 and (abs(margins - 1) > 0.5).all()
