@@ -86,9 +86,10 @@ The full tables are in docs/results/ring_ensembles_vs_theory_2026-11.md.
 ## Tests and checks run
 - tests/test_ring_ensembles_vs_theory.py: 17 passed (before the implementation: ImportError at
   collection).
-- test_linear_ring, test_ring_view, test_ring_meanfield, test_build_linear_ring (with its slow
-  executions; its fixture now solves setting 0's theory) and test_notebook_format, each run
-  separately: see "What was run" below.
+- Run one file at a time: test_linear_ring 19 passed, test_ring_view 31, test_ring_meanfield
+  17, test_linear_ring_estimator 15, test_exp_theory_solve 12, test_notebook_format 11, and
+  test_build_linear_ring 15 (with its slow executions; its fixture now solves setting 0's
+  theory).
 - ruff check and ruff format --check on fct, tests, scripts and notebooks.
 - `jobs/fct_exp.sh` with --list, --status and --dry-run --index 0, and `jobs/fct_solve.sh` with
   --dry-run --index 0 and --status, on scratch ROOTs of linear_ring and linear_ring_equivalence:
@@ -96,8 +97,8 @@ The full tables are in docs/results/ring_ensembles_vs_theory_2026-11.md.
 - A theory-only `exp run --stage solve` of linear_ring and linear_ring_equivalence: 5-6 s each
   on the CPU.
 
-## What was run
-(filled in below by the full-suite run)
+## Full suite
+Serial, on c636318 (tmp/full.log): `3863 passed, 16 warnings in 1307.72s (0:21:47)`, EXIT 0.
 
 ## Awaiting the PI
 The SLURM runs: the exact commands are in docs/results/ring_ensembles_vs_theory_2026-11.md,
