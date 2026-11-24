@@ -1,7 +1,7 @@
 ---
 type: infrastructure
 complexity: complex
-status: in review
+status: done
 ---
 
 <!-- status: todo | in progress | in review | done | blocked |
@@ -267,3 +267,15 @@ Ran (round 2):
 - test_cli, test_ring_view and test_meanfield_spatial: 106 passed.
 - `ruff check` and `ruff format --check` on fct, tests, scripts and notebooks: clean.
 - The full suite was not rerun. The last full run, on f273d0d (tmp/full3.log), gave 3933 passed.
+
+## Merge (PM, 2026-11-24)
+Reviews:
+- First review (f1a7fae): fix first. It reproduced a false positive and found overclaiming
+  wording, a solver dependence, and cache edge cases.
+- Confirmation review (5e6b20d): every round-1 fix verified; one MED left (an inf sampler field
+  crashed the record).
+- Round 2 (a7a97c2) fixed that and the lows.
+PM full suite on a7a97c2: 3938 passed, EXIT 0.
+Context: W8b (spatial-mf-continuation) found that phase_transition setting 6's saddle condenses and
+continues past β ≈ 1.6e3, with the solver, not the saddle, stalling. So a no_saddle.json record
+means exactly what it says: no saddle REACHED from the prior by the damping back-off.
