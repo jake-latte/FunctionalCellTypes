@@ -41,14 +41,16 @@ prior) diverge along u = S v. Through A = (αI + μ C_L)⁻¹ (the readout) and 
 (the layer after), a kernel that diverges along u makes the tilt it implies vanish along u, so
 the limit of the singular mode's condition is 1 + λ λ_r |S v|² / |v|² = 0: with a rate tilt
 λ_r ≥ 0 that cannot hold, and the branch cannot reach the boundary at finite parameters; it
-ends at a fold, if anywhere. With λ_r < 0 it can, exactly where the prior's own top mode loses
-normalisability (tests/test_continuation.py uses that as the ground truth). This is an argument,
+ends at a fold, if anywhere. With λ_r < 0 it can, but only where the prior itself is at its
+normalisability boundary along v (tests/test_continuation.py uses that as the ground truth). This is an argument,
 not a proof; the classification reads the numbers and does not assume it.
 
 Bisection assumes that the warm-started solve converges (and retraces) below the endpoint and
 fails above it; an iteration failure below it (a solve that a smaller damping or step would have
-finished, or a back-solve of the retrace that fails) moves the bracket down. `dampings` retries each solve at smaller dampings before calling it
-failed, which `fct.meanfield.spatial_dampings` provides.
+finished, or a back-solve of the retrace that fails) moves the bracket down. `dampings` retries
+each solve at smaller dampings before calling it failed (`fct.meanfield.spatial_dampings`
+provides them): near a fold a warm start at η = 1 can fail on a rising residual where η = 1/2
+converges.
 """
 
 import dataclasses
