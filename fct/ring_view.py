@@ -711,18 +711,40 @@ def theory_table(comparison: lr.TheoryComparison, ell: int) -> str:
     return f"{_table(header, rows)}\n\n{comparison.B} members. {rules}"
 
 
-def theory_section(run: RingRun, seed: int = 0, log=print) -> str:
-    """One setting's `theory_table` under its title; a setting that is not trained, or whose
-    theory is not solved yet (with the command that solves it), is reported instead."""
+def comparable(run: RingRun) -> bool:
+    """Trained and with its theory solved: a setting `compare_with_theory` can compare."""
+    return run.trained and has_theory(run)
+
+
+def compare_runs(
+    runs: Mapping[str, RingRun], seed: int = 0, log=print
+) -> dict[str, lr.TheoryComparison]:
+    """`compare_with_theory` of each comparable run of `runs`, by name."""
+    return {
+        name: compare_with_theory(run, seed, log) for name, run in runs.items() if comparable(run)
+    }
+
+
+def theory_section(run: RingRun, comparison: lr.TheoryComparison | None) -> str:
+    """One setting's `theory_table` of its `comparison` under its title; a setting that is not
+    trained, or whose theory is not solved yet (with the command that solves it), is reported
+    instead. ValueError for a comparable setting given no comparison."""
     title = f"**{run_title(run)}** of `{run.root.name}`"
     if not run.trained:
         return f"{title}: **Not trained** (status: {run.chosen.status}), nothing to compare."
     if not has_theory(run):
         return f"{title}: no mean-field theory to compare with. {missing_theory(run)}"
-    comparison = compare_with_theory(run, seed, log)
+    if comparison is None:
+        raise ValueError(f"{run_title(run)} is comparable but no comparison was given")
     return f"{title}\n\n{theory_table(comparison, run.law.ell)}"
 
 
-def theory_tables(runs: Mapping[str, RingRun], seed: int = 0, log=print) -> str:
-    """`theory_section` of each of `runs`."""
-    return "\n\n".join(theory_section(run, seed, log) for run in runs.values())
+def theory_tables(
+    runs: Mapping[str, RingRun],
+    seed: int = 0,
+    log=print,
+    comparisons: Mapping[str, lr.TheoryComparison] | None = None,
+) -> str:
+    """`theory_section` of each of `runs`, with `comparisons` by name (`compare_runs` if None)."""
+    comparisons = compare_runs(runs, seed, log) if comparisons is None else comparisons
+    return "\n\n".join(theory_section(run, comparisons.get(name)) for name, run in runs.items())

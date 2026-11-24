@@ -53,11 +53,11 @@ MATCH_RTOL = 1e-12
 # sides.
 DIAGONAL_RTOL = 1e-9
 # The saved tilts are G(Phi) of the solve's last sweep, which equal the iterate the saved C was
-# computed from to the solve's residual (linear_tol 1e-10 on the presets), so the kernels
-# rebuilt from them match the saved ones to at most about that (measured 2e-14 on
+# computed from to within the solve's residual (linear_tol 1e-10 on the presets), so the kernels
+# rebuilt from them match the saved ones to about that or better (measured 2e-14 on
 # linear_ring_tiny, 3e-13 on linear_ring and linear_ring_equivalence). A cache of another problem
-# (another config, data or spectrum) misses by O(1) (a 1% change of C is caught); 1e-6 lies
-# between the two.
+# (another config, data or spectrum) misses by orders of magnitude more: even a 1% change of C
+# gives an error of 1e-2. 1e-6 lies far from both.
 REBUILD_RTOL = 1e-6
 
 
@@ -240,7 +240,8 @@ def cached_theory_spectra(cfg: Config, dataset: Dataset, theory: TheorySolve) ->
         "C": _relative(solution.C, theory.C),
         "Phi": _relative(solution.Phi, theory.Phi),
     }
-    if max(errors.values()) > REBUILD_RTOL:
+    # `not <=`, so that a NaN error (a NaN in the cache) fails too
+    if any(not (err <= REBUILD_RTOL) for err in errors.values()):
         found = ", ".join(f"{name} {err:.3g}" for name, err in errors.items())
         raise ValueError(
             f"the cached theory does not rebuild from cfg's problem (relative error {found}, "

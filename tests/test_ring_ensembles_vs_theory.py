@@ -44,6 +44,10 @@ N_ENSEMBLES = 200  # replicate ensembles of B = 256 members each
 # times: its statistics then sit 0.2 to 3.3 delta-method SEs from either truth at B = 256, so the
 # rejection rates span 0 to about two thirds, where a measured rate is informative.
 WRONG_GAIN = 5.0
+# The seed of each truth's draw of members (any fixed values; these are the ones the numbers in
+# the docstrings and docs/results/ring_ensembles_vs_theory_2026-11.md were measured with). The
+# bootstrap of ensemble r is seeded with r.
+DRAW_SEED = {"predicted_spectra": 17, "mean field": 10}
 F64 = torch.float64
 
 
@@ -74,7 +78,7 @@ def compared(request, law, spectra) -> tuple[str, list[lr.TheoryComparison]]:
     """The truth's name and the comparison of each of N_ENSEMBLES ensembles drawn from it with
     all three spectra."""
     truth = request.param
-    drawn = _ensembles(law, spectra[truth], seed=len(truth))
+    drawn = _ensembles(law, spectra[truth], seed=DRAW_SEED[truth])
     return truth, [
         lr.compare_predictions(law, drawn[r], spectra, seed=r) for r in range(N_ENSEMBLES)
     ]
@@ -138,12 +142,27 @@ def test_the_comparison_recovers_the_statistics_of_the_true_spectrum(law, spectr
         )
 
 
+def test_the_bootstrap_se_the_rule_uses_is_calibrated(law, spectra, compared):
+    """The 3-SE rule divides by the bootstrap SE, so that SE must be the true one. Its mean over
+    the ensembles is within 5% of the delta-method SE at the truth on every statistic (measured
+    0.98-1.00; the mean of 200 bootstrap SEs has a noise well under 1%), and within 12% of the
+    spread of the statistic across ensembles (measured 0.94-1.10; the spread itself has a 5%
+    relative SE at 200 ensembles), 7% averaged over the statistics (measured 1.05 and 1.00)."""
+    truth, comparisons = compared
+    mean_se = _stack(comparisons, "se").mean(0)
+    delta_se = lr.delta_method_se_of(lr.compared_statistics(law), spectra[truth], law.B)
+    torch.testing.assert_close(mean_se, delta_se, rtol=0.05, atol=0)
+    ratio = mean_se / _stack(comparisons, "values").std(0)
+    assert ((ratio - 1).abs() <= 0.12).all(), ratio
+    assert abs(float(ratio.mean()) - 1) <= 0.07, ratio
+
+
 def test_a_prediction_equal_to_the_truth_is_falsified_at_no_more_than_the_nominal_rate(compared):
     """Each statistic is falsified by the experiments' rule (|observed - predicted| > 3
     bootstrap SEs) with probability 2 Phi(-3) = 0.27% when the prediction is true: 0.54 of
-    N_ENSEMBLES expected per statistic. The bootstrap SE's own noise raises that a little, so
-    the bound is the 1e-3 upper tail of a binomial at twice the nominal rate (4 of 200), per
-    statistic. The pipeline rule (3 x 1.35 delta-method SEs, and the bootstrap SE below 1.35 of
+    N_ENSEMBLES expected per statistic. The bound is 4 of 200 per statistic: exceeding it
+    (X >= 5) has probability 2.4e-4 at the nominal rate and 4.9e-3 at twice it, which leaves
+    room for the bootstrap SE's own noise (measured: at most 3). The pipeline rule (3 x 1.35 delta-method SEs, and the bootstrap SE below 1.35 of
     them) never fails a true prediction."""
     truth, comparisons = compared
     falsified = _stack(comparisons, "disagree", truth).sum(0)
@@ -154,9 +173,17 @@ def test_a_prediction_equal_to_the_truth_is_falsified_at_no_more_than_the_nomina
 def test_a_wrong_prediction_is_rejected_at_the_rate_its_shift_implies(law, spectra, compared):
     """A prediction whose statistic sits delta = shift / SE from the truth is falsified with
     probability Phi(-3 - delta) + Phi(-3 + delta) (a normal member mean, its SE known). The
-    measured rate over N_ENSEMBLES must match it per statistic within 4 binomial SEs plus 0.05
-    for the bootstrap SE's noise and the normal approximation; the rule's power must also rise
-    with the shift."""
+    measured rate over N_ENSEMBLES must match it per statistic within 3 binomial SEs plus 0.02.
+
+    What this can and cannot detect. At the strongly shifted statistics (expected rate 0.25-0.63)
+    the tolerance is 0.11-0.13, so it catches an SE miscalibrated by about 10% (an SE 10% too
+    large turns the 0.63 of a 3.3-SE shift into 0.50) or a rule applied at the wrong number of
+    SEs, but not a few-percent bias. The measured rates do sit systematically off the normal
+    prediction (below it by up to 0.07 with predicted_spectra as the truth, mostly above it by
+    up to 0.065 with the mean field as the truth), within the tolerance; the skew of the
+    ratio-of-means statistics, which the normal approximation ignores, and the bootstrap SE's
+    few-percent excess over the spread (`test_the_bootstrap_se_the_rule_uses_is_calibrated`)
+    are the likely causes."""
     truth, comparisons = compared
     statistics = lr.compared_statistics(law)
     delta_se = lr.delta_method_se_of(statistics, spectra[truth], law.B)
@@ -165,10 +192,28 @@ def test_a_wrong_prediction_is_rejected_at_the_rate_its_shift_implies(law, spect
     n = lr.FALSIFY_N_SE
     expected = torch.special.ndtr(-n - shift) + torch.special.ndtr(-n + shift)
     measured = _stack(comparisons, "disagree", "wrong").to(F64).mean(0)
-    tolerance = 4 * (expected * (1 - expected) / N_ENSEMBLES).sqrt() + 0.05
+    binomial_se = (expected * (1 - expected) / N_ENSEMBLES).sqrt()
+    tolerance = 3 * binomial_se + 0.02
     assert ((measured - expected).abs() <= tolerance).all(), (measured, expected)
-    order = shift.argsort()
-    assert measured[order[-1]] > 0.3 > measured[order[0]]
+
+
+def test_the_rejection_rate_rises_with_the_shift(law, spectra, compared):
+    """Wherever two statistics' expected rejection rates differ by more than 4 combined binomial
+    SEs, the one shifted further is rejected more often: the rule's power is ordered by the
+    shift in SEs, whatever the statistic. At least five such pairs must exist, so the check has
+    something to order."""
+    truth, comparisons = compared
+    statistics = lr.compared_statistics(law)
+    delta_se = lr.delta_method_se_of(statistics, spectra[truth], law.B)
+    shift = ((statistics(spectra["wrong"]) - statistics(spectra[truth])) / delta_se).abs()
+    n = lr.FALSIFY_N_SE
+    expected = torch.special.ndtr(-n - shift) + torch.special.ndtr(-n + shift)
+    measured = _stack(comparisons, "disagree", "wrong").to(F64).mean(0)
+    variance = expected * (1 - expected) / N_ENSEMBLES
+    gap = expected[:, None] - expected[None, :]
+    separated = gap > 4 * (variance[:, None] + variance[None, :]).sqrt()
+    assert int(separated.sum()) >= 5
+    assert (measured[:, None] > measured[None, :])[separated].all(), (measured, expected)
 
 
 def test_the_wrong_prediction_is_flagged_in_most_ensembles(compared):
@@ -219,6 +264,9 @@ def test_a_cached_theory_of_another_problem_is_refused(ring_root):
     other = replace(theory, C=1.01 * theory.C, Phi=1.01 * theory.Phi)
     with pytest.raises(ValueError, match="does not rebuild"):
         rm.cached_theory_spectra(run.law.cfg, run.law.dataset, other)
+    poisoned = replace(theory, C=torch.full_like(theory.C, float("nan")))
+    with pytest.raises(ValueError, match="does not rebuild.*C nan"):
+        rm.cached_theory_spectra(run.law.cfg, run.law.dataset, poisoned)
     isotropic = replace(theory, spatial=None)
     with pytest.raises(ValueError, match="spatial"):
         rm.cached_theory_spectra(run.law.cfg, run.law.dataset, isotropic)
@@ -271,3 +319,19 @@ def test_the_script_prints_and_writes_the_comparison(ring_root, tmp_path, capsys
     assert rows[0].startswith("index,parametrisation,lr,B,statistic,mode,observed,se")
     assert len(rows) == 1 + 9 * 2  # setting 3: nine statistics against two predictions
     assert all(row.startswith("3,whitened,") for row in rows[1:])
+
+
+def test_the_script_writes_n_a_for_a_zero_se_as_the_view_does():
+    assert script.z_text(1.5, 1.0, 0.0) == "n/a" == rv._z(1.5, 1.0, 0.0)
+    assert script.z_text(1.5, 1.0, 0.25) == "2.0000"
+
+
+def test_the_tables_use_the_comparisons_given_and_refuse_a_missing_one(ring_root):
+    runs = {r.chosen.setting.index: r for r in rv.load_ring_settings(ring_root)}
+    shown = {"whitened": runs[WHITENED]}
+    comparisons = rv.compare_runs(shown, seed=5, log=lambda _: None)
+    assert list(comparisons) == ["whitened"]
+    table = rv.theory_table(comparisons["whitened"], runs[WHITENED].law.ell)
+    assert rv.theory_tables(shown, comparisons=comparisons).endswith(table)
+    with pytest.raises(ValueError, match="no comparison was given"):
+        rv.theory_section(runs[WHITENED], None)

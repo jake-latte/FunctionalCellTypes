@@ -15,7 +15,7 @@ statistic, prediction). CPU only; reads the ROOT, never writes into it.
 
 import argparse
 import csv
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from pathlib import Path
 
 from fct import linear_ring as lr
@@ -39,6 +39,11 @@ def selected_runs(root: Path, indices: Sequence[int] | None) -> list[rv.RingRun]
     return [by_index[i] for i in indices]
 
 
+def z_text(value: float, predicted: float, se: float) -> str:
+    """(value - predicted) / se, or "n/a" for a zero SE, as the view's tables write it."""
+    return f"{(value - predicted) / se:.4f}" if se > 0 else "n/a"
+
+
 def csv_rows(run: rv.RingRun, comparison: lr.TheoryComparison) -> list[list]:
     """One row per statistic and prediction of a setting's comparison."""
     cfg, rows = run.law.cfg, []
@@ -50,24 +55,17 @@ def csv_rows(run: rv.RingRun, comparison: lr.TheoryComparison) -> list[list]:
                 run.chosen.setting.index, cfg.spatial.parametrisation, f"{cfg.train.lr:g}",
                 comparison.B, lr.statistic_name(stat, run.law.ell), lr.statistic_mode(stat),
                 f"{value:.8g}", f"{se:.6g}", check.name, f"{predicted:.8g}",
-                f"{float(check.delta_se[i]):.6g}", f"{(value - predicted) / se:.4f}",
+                f"{float(check.delta_se[i]):.6g}", z_text(value, predicted, se),
                 int(check.disagree[i]), int(check.pipeline_fails[i]),
             ])  # fmt: skip
     return rows
 
 
-def comparable(run: rv.RingRun) -> bool:
-    """Trained and with a cached theory solve: a setting the CSV has rows for."""
-    return run.trained and rv.has_theory(run)
-
-
-def write_csv(path: Path, runs: Sequence[rv.RingRun], seed: int) -> None:
-    rows = [
-        row
-        for run in runs
-        if comparable(run)
-        for row in csv_rows(run, rv.compare_with_theory(run, seed, log=lambda _: None))
-    ]
+def write_csv(
+    path: Path, runs: Mapping[str, rv.RingRun], comparisons: Mapping[str, lr.TheoryComparison]
+) -> None:
+    """One row per statistic and prediction of every compared setting (`csv_rows`)."""
+    rows = [row for name, c in comparisons.items() for row in csv_rows(runs[name], c)]
     with path.open("w", newline="") as f:
         writer = csv.writer(f)
         writer.writerow(CSV_HEADER)
@@ -82,13 +80,15 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--csv", type=Path, help="write one row per statistic and prediction")
     parser.add_argument("--seed", type=int, default=0, help="of the bootstrap over members")
     args = parser.parse_args(argv)
-    runs = selected_runs(args.root, args.index)
-    text = rv.theory_tables(dict(enumerate(runs)), args.seed, log=lambda _: None)
+    runs = {str(i): run for i, run in enumerate(selected_runs(args.root, args.index))}
+    # one bootstrap per setting, shared by the markdown and the CSV
+    comparisons = rv.compare_runs(runs, args.seed, log=lambda _: None)
+    text = rv.theory_tables(runs, comparisons=comparisons)
     print(text)
     if args.out is not None:
         args.out.write_text(text + "\n")
     if args.csv is not None:
-        write_csv(args.csv, runs, args.seed)
+        write_csv(args.csv, runs, comparisons)
     return 0
 
 
