@@ -516,8 +516,8 @@ prior, written before `net.B` existed, bit for bit (hash, every checkpoint, fina
 changed every state_dict shape and cache. Readers that analyse one network call `select_member` and so refuse an
 ensemble unless given a member: `spatial_exp.load_exp_run(chosen, member=None)` takes one; the CLI's trained-net
 commands, `report.load_setting_result`, `exp_view.load_setting_data` and `lrtune.evaluate_setting` refuse; the
-mean-field `solve` raises for an ensemble, and the experiment's solve stage raises `ExpError` for an ensemble setting
-before writing anything, trained or not (its solve status stays "missing").
+mean-field `solve` raises for an ensemble. The experiment's solve stage solves an ensemble setting for the theory
+alone, once, without a network (`run_theory_meanfield`, see "The theory-only solve of an ensemble"), trained or not.
 
 Growing an ensemble. The members of an ensemble are its SGLD chains (each also yields several posterior samples when
 `train.sample_int > 0`, see "Posterior samples"), so an experiment that is done can be given more members
@@ -587,8 +587,9 @@ holds b0 < B members, adding K = B - b0. The contract:
   single value, as in the `phase_transition` preset: the value is in every directory name and in the exp hash), and
   any partial setting: a run part-way wrote its checkpoints for the old B, and a pending extension would no longer
   match a larger B (run them first). Settings not yet trained simply train B + K members from scratch.
-- Not covered: the solve stage refuses ensembles anyway, so a B = 1 setting's mean-field solve is stale once it is
-  extended (the net section, with B, is in the solve hash).
+- The solve stage. An ensemble's solve is the theory alone, keyed by `theory_hash` (the solve hash at net.B = 1), so
+  growing the ensemble leaves it done; a B = 1 setting's solve (made with its net, under the same key) is also read
+  as the theory once the setting is extended.
 
 Posterior samples (`train.sample_int > 0`, `fct/samples.py`). Each SGLD chain (ensemble member) yields several
 posterior samples: the parameters of every member at the epochs `samples.sample_epochs(train)` = sample_start,
@@ -1018,6 +1019,13 @@ def run_meanfield(cfg: Config, dataset: Dataset, net: MLP, cache_dir: Path, log=
     # solve_settings(cfg, P, D_out), which _config_provenance uses too. lambda_w/lambda_r from cfg.train; phi/g/L from cfg.net
     # hash = section_hash("data","net","train","meanfield") (meanfield as hash_payload); returns final.pt if present, after
     # solve's hash, record and health audit (UnhealthyCacheError unless allow_unhealthy=True logs the findings)
+def theory_hash(cfg) -> str   # meanfield_hash of cfg with net.B = 1: the key of the theory-only solve (= meanfield_hash for B = 1)
+def run_theory_meanfield(cfg, dataset, cache_dir, log=print, allow_unhealthy=False) -> SolveResult
+    # run_meanfield with net=None under theory_hash, in CACHE_DIR/meanfield/final.pt: the theory of every member of an
+    # ensemble, solved once; no NET_KEYS in its history. Same refusals and errors as run_meanfield
+def load_theory_meanfield(cache_dir, cfg, device, allow_unhealthy=False, log=print) -> TheorySolve
+    # load_meanfield's checks against theory_hash; TheorySolve(Phi (plain), C (= Phi without spatial kernels), Phi_hat,
+    # spatial: SpatialRecord | None, eta (the spatial record's, else the config's linear_eta), history)
 def linear_problem(X, Y, L, lambda_w, lambda_r, g, cfg: MeanFieldConfig, readout_gain=1.0, *, gamma, spatial=None) -> linear_meanfield.LinearProblem
     # require_exact_linear(identity, cfg) first; the problem solve iterates for these arguments (phi = id), built by the same code (_make_problem): for other
     # solvers of the same action (ansatz_meanfield), whose constants must be the exact solve's
@@ -1214,10 +1222,33 @@ def saddle_margins(prob, point) -> np.ndarray   # (L,) min over modes of lambda_
 def readout_predictor(prob, C_last) -> Tensor   # (P, D_out) the posterior mean of a readout of covariance K_out (x) C_L,
     # ridge alpha: output o of Y U_out is mu_o C_L A_o y_o, rotated back; without spatial kernels Phi_L (alpha I + Phi_L)^-1 Y
 
+### The theory-only solve of an ensemble
+
+The theory depends on no member and not on the ensemble size, but a solve with a net is tied to one network (its
+history's `align_net`, `dist_net` and `train_mse_net`). So the exp solve stage solves an ensemble setting (net.B > 1,
+`exp.is_theory_solve`) once, without a network: `run_theory_meanfield(cfg, dataset, dir)`, trained or not, and never
+again when the members are trained (`_done_without_net` does not apply). Nonlinear and sampled settings are refused as
+for one network (`require_exact_linear`), before anything is written. A setting with no saddle point fails alone: `exp
+run` reports its `UnconvergedSolveError` (the failure's kind and the dampings tried) on one line, goes on with the other
+settings and exits 1 listing the failed indices; the setting's solve stays "missing".
+
+Cache key: `theory_hash(cfg) = meanfield_hash(cfg with net.B = 1)`. B enters the net section's hash when it is not 1
+(`HASH_OMITTED_AT_DEFAULT`), so `meanfield_hash` of an ensemble would move when `exp extend` grows it; the key at B = 1
+does not, and it is an existing key, so no hash moves. The other sections stay in it (train fields such as lr and the
+seeds do not change the theory, but a key without them would be a new hash; each setting simply solves once). For
+B = 1 the two keys are equal, so a single network's solve and its theory share meanfield/final.pt, and once such a
+setting is extended its solve (with its net) is read as the theory. `exp status --stage solve` reports an ensemble's
+theory solve as done or missing like any solve, and names the settings whose solve is the theory alone.
+
+Readers: `load_theory_meanfield` (any B), and `ring_view.load_ring_theory(run)`, which offers it beside the predicted
+law (`linear_theory.predicted_spectra`) and raises FileNotFoundError naming `exp run ROOT --index i --stage solve` when
+the solve stage has not run.
+
 ### The spatial solve from a config
 
 `run_meanfield`, `config_linear_problem` and the exp solve stage solve a config with a `spatial` section when the net
-is linear (net.phi = "id", linear_single_site "exact"; B = 1 in exp, whose ensemble gate is unchanged). The inputs are
+is linear (net.phi = "id", linear_single_site "exact"; for an ensemble setting in exp, the theory alone, see "The
+theory-only solve of an ensemble"). The inputs are
 `spatial_meanfield.spatial_meanfield_inputs(cfg, dataset, n_points)` on the points solved (built on the CPU, moved to
 the solve's device): Phi0 = X K_in X^T / D_in, the hidden spectra and the output kernel, all of the kernels the run
 samples. `solve(..., spatial=inputs)` and `linear_problem(..., spatial=inputs)` take them as a keyword; the constants
@@ -1550,7 +1581,7 @@ def get_setting(exp, index) -> Setting                 # ExpError (a ValueError)
 def setting_dir(root, setting) -> Path                   # ROOT / setting.relpath (see Layout)
 def data_config(exp, task) -> DataConfig               # D_in from data.task_dims (2*G*G, 81, or n_features), never repeated in the experiment
 def setting_config(exp, setting) -> Config             # base config for the setting's task (net seed = seeds.net, monitor_* from the experiment) with each axis value written over it
-def setting_status(root, exp, setting, stage="train") -> "done" | "partial" | "missing" | "stale"   # stage "train": done = train/final.pt exists with the config hash of this setting (data, net, train, loss version; only the hash is read); stage "solve": the same for meanfield/final.pt and the hash of data, net, train, meanfield (what run_meanfield writes); stale = a final.pt with another hash, or an unreadable one; partial = a ckpt_*.pt but no final.pt, or (train) a final.pt of fewer members than net.B written under this config with that smaller B (an extended experiment; "Growing an ensemble"); done (train) also needs net.B members, and a final.pt of more is stale; missing otherwise (so also a run that has not yet reached its first checkpoint). The stages are independent: a solve is stale when the solver or the training config changed, a trained net never when only the solver did
+def setting_status(root, exp, setting, stage="train") -> "done" | "partial" | "missing" | "stale"   # stage "train": done = train/final.pt exists with the config hash of this setting (data, net, train, loss version; only the hash is read); stage "solve": the same for meanfield/final.pt and the hash of data, net, train, meanfield (what run_meanfield writes; for an ensemble, net.B > 1, `theory_hash`, the hash at net.B = 1, and a trained ensemble never makes it stale); stale = a final.pt with another hash, or an unreadable one; partial = a ckpt_*.pt but no final.pt, or (train) a final.pt of fewer members than net.B written under this config with that smaller B (an extended experiment; "Growing an ensemble"); done (train) also needs net.B members, and a final.pt of more is stale; missing otherwise (so also a run that has not yet reached its first checkpoint). The stages are independent: a solve is stale when the solver or the training config changed, a trained net never when only the solver did
 def exp_hash(exp) -> str                               # short hash of the built values of every axis (so [0, 1e-3] == [0.0, 1e-3]) plus the base task unless data.task is an axis; stored in setting.json
 def read_setting(directory, exp) -> {"index", "exp_hash", "axes"}   # a setting directory's setting.json; ExpError naming the directory if it was written under another experiment or has no exp hash
 def built_values(exp) -> {axis: [values as the built Config holds them]}   # used by exp_hash and the directory labels, so a value has one spelling in both
@@ -1567,7 +1598,8 @@ def run_setting(exp, index, root, log=print, stage="train") -> None
     #   stage "train" (`_train_setting`): train_from_config(cfg, dataset, dir, log, monitor=make_monitor(dataset, cfg)), the monitor of train.monitor_kind, built (and so failing on unsuitable data) before training; resumes a partial run exactly (see train.py);
     #     a partial setting WITH a final.pt (fewer members than net.B: the experiment was extended) runs extend_trained instead ("Growing an ensemble");
     #     ExpError, before anything is written, for a final.pt of more members than net.B; a done train setting has any leftover staging directory removed (logged)
-    #   stage "solve": run_meanfield(cfg, dataset, net, dir, log) into DIR/meanfield/, net = the trained net if train/final.pt exists (history gets the
+    #   stage "solve", ensemble (net.B > 1): run_theory_meanfield(cfg, dataset, dir, log), once, trained or not ("The theory-only solve of an ensemble");
+    #   stage "solve", one network: run_meanfield(cfg, dataset, net, dir, log) into DIR/meanfield/, net = the trained net if train/final.pt exists (history gets the
     #     net-comparison keys), else None (keys absent; "no trained net" is logged). Resumes from a solver checkpoint; the net-or-not choice is fixed
     #     once a solve has started: a checkpoint written with the other choice raises ExpError (one line, naming the file; `exp run --index` prints it
     #     and exits 1), so train before solving, or delete meanfield/. A FINISHED solve that ran without the net is `stale` in the status once
@@ -1845,7 +1877,7 @@ python -m fct plot-example CACHE_DIR                                 # result-in
 python -m fct exp init ROOT [--preset tiny|full] [--set n_epochs=100 ...] [--force]   # writes ROOT/exp.json; --set takes dotted keys like `init`
 python -m fct exp list ROOT      # "<index> <task>/L{L}_{phi}_r{rate}" per setting
 python -m fct exp count ROOT     # 36
-python -m fct exp status ROOT [--stage train|solve]   # "<index> done|partial|missing|stale <members>/<B> <dir>" per setting (members of train/final.pt, "-" without one; B the setting's net.B), then "N done, N partial, N missing, N stale"
+python -m fct exp status ROOT [--stage train|solve]   # "<index> done|partial|missing|stale <members>/<B> <dir>" per setting (members of train/final.pt, "-" without one; B the setting's net.B), then "N done, N partial, N missing, N stale"; with --stage solve, a last line names the ensemble settings (net.B > 1), whose solve is the theory alone
 python -m fct exp run ROOT [--index i] [--stage train|solve]   # train (default) or solve setting i (a SLURM array task); without --index, all settings in order; trains the members an extended setting lacks
 python -m fct exp extend ROOT --by K   # rewrite exp.json with B + K ("wrote ...: B 2 -> 5; ..."); refusals (K < 1, a net.B axis, a partial setting) are one stderr line, exit 1
 ```
@@ -2292,7 +2324,7 @@ The computation layer of the phase-transition notebook: one setting of a `phase_
 
 `notebooks/build_linear_ring.py` builds `linear_ring.ipynb` (source only; executed copies go to the ignored `tmp/`): one setting of a linear-ring experiment (`ROOT`, `SETTING`) and, beside it, `TWIN_SETTING` in `TWIN_ROOT` (default `ROOT`), normally the same point under the other parametrisation. The defaults are `linear_ring_tiny`'s diagonal (settings 0 and 3); for `linear_ring` against `linear_ring_equivalence` give the two ROOTs. Other parameters: `BURN_IN` (start of the relaxation fit, default half the run), `BASE_B` (`{"setting": B0, "twin": B0}`, ints, overriding the base B the budget is computed at; None reads each from its experiment, `recorded_base_B`), `SWEEP_AXIS` (a numeric axis for the band-share figure, default the setting index), `EXACT` / `TWIN_EXACT` (the exact posterior's statistics, in `statistic_list` order, for `regime_accurate`), `SEED` (the bootstrap's).
 
-- The analysis is `fct.linear_ring` (`measure_final`, `measure_relaxation`, `band_share_estimate`); `fct.ring_view` loads (`load_ring_settings`, `load_shown`; `RingRun`'s `final_spectra`, `final_latent`, `relaxation_records` give the record layout), joins (`measure_run`), builds the sweeps (grouped by ROOT and the axes they hold fixed, so a twin in the same ROOT gets its own) and writes the tables; every figure is a `fct.draw` `plot_*` (`plot_ensemble_loss`, `plot_relaxation`, `plot_spectrum`, `plot_share_sweep`, `plot_spectrum_ratio`, `plot_autocorrelation`, `plot_angle_histogram`), drawn one panel per shown setting by `draw.fig_panels`. Code cells hold library calls only (a test refuses loops, comprehensions and definitions), and the markdown's thresholds are filled in from the library's constants at build time.
+- The analysis is `fct.linear_ring` (`measure_final`, `measure_relaxation`, `band_share_estimate`); `fct.ring_view` loads (`load_ring_settings`, `load_shown`; `load_ring_theory(run)`, the cached theory-only mean-field solve of the setting, offered beside the predicted law and not yet used by the statistics; `RingRun`'s `final_spectra`, `final_latent`, `relaxation_records` give the record layout), joins (`measure_run`), builds the sweeps (grouped by ROOT and the axes they hold fixed, so a twin in the same ROOT gets its own) and writes the tables; every figure is a `fct.draw` `plot_*` (`plot_ensemble_loss`, `plot_relaxation`, `plot_spectrum`, `plot_share_sweep`, `plot_spectrum_ratio`, `plot_autocorrelation`, `plot_angle_histogram`), drawn one panel per shown setting by `draw.fig_panels`. Code cells hold library calls only (a test refuses loops, comprehensions and definitions), and the markdown's thresholds are filled in from the library's constants at build time.
 - One sample per member: everything is read off the member-averaged final-state spectrum (the last record) with the bootstrap over members; the records before it feed only the relaxation diagnostic. Per-member values are not shown.
 - The summary table lists every primary statistic with `disagrees`, the secondary q_1/2 (flagged beyond `Q_HALF_TOLERANCE`) and q = 0 shares, and, at K = 3 only, the hexatic modulus (flagged above `HEXATIC_MAX`); a q_1/2 that cannot be formed (a spectrum rising to Nyquist) is listed unavailable with its reason; the regime column is `regime_accurate` of `EXACT`, else "not assessed". With two settings, `equivalence_table` applies `paths_disagree` and states the number of statistics compared.
 - The intro states that `predicted_spectra` is the N -> infinity mean-field limit and that the whitened lr's bias on mode 1 exceeds the accuracy budget at `linear_ring`'s base point; the numbers are quoted from each experiment's description (`regime_sentences`), or from its preset's when `exp init` replaced the description with a note of overrides (`regime_markdown`).

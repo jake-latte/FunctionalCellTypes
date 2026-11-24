@@ -92,10 +92,11 @@ fields the spatial presets set (`L`, `g`, `phi`, `B`, `weight_lambda`, `rate_lam
 library values, and an axis of the same name wins (`phase_transition` sets its ensemble size, `B = 8`, through a `net.B` axis). The spatial presets are `spatial_tiny`, `spatial_n_scan`, `spatial_exp` and `phase_transition`; the
 description in each JSON file (see Presets) carries the details and caveats. The results notebook of `phase_transition`
 is `notebooks/phase_transition_exp.ipynb` (`fct/phase_view.py`, built by `notebooks/build_phase_transition_exp.py`; see
-below); it has no solve stage yet, and the modularity readers (`fct.report`) refuse B > 1 and need `net.L`, `net.phi`
+below); its solve stage solves each setting's theory once for the whole ensemble (see design.md, "The theory-only
+solve of an ensemble"), and the modularity readers (`fct.report`) refuse B > 1 and need `net.L`, `net.phi`
 and `rate_lambda` axes. A directory name shows a dict-valued axis value as a short
-hash. The mean-field solver knows only the iid prior, so `exp run --stage solve` on a spatial setting fails with its
-one-line message. `net.phi` is one of `tanh`, `relu`, `sigmoid` or `id` (phi(h) = h: a linear network);
+hash. `exp run --stage solve` solves a spatial setting of a linear net (`net.phi = "id"`) with its spatial kernels;
+on a nonlinear one it fails with a one-line message. `net.phi` is one of `tanh`, `relu`, `sigmoid` or `id` (phi(h) = h: a linear network);
 the presets keep their activations, and a variant with `id` is `--axis 'net.phi=["tanh","relu","id"]'`.
 
 **Presets.** A preset is a base experiment stored as data: one JSON file per preset in `fct/presets/`, writing out every
