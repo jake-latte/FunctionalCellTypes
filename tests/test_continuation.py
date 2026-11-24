@@ -6,17 +6,21 @@ rotated targets Y U_out share a basis, each data mode solves its own scalar equa
 (`mode_equations`), so the endpoint of a path is a scalar root found here by scipy, not by the
 code under test.
 
-- A normalisability boundary (L = 1): with a negative rate tilt λ_r and no readout determinant
-  (γ = 0) the tilts are ĉ ≤ 0, so the saddle's top-mode margin is at most the prior's,
+- A normalisability boundary (L = 1): a test construct, since a config cannot set a negative
+  rate tilt and with λ_r ≥ 0 no boundary is reachable (`fct.continuation`'s proposition). It
+  checks the bracketing and the classifier's arithmetic on the prior's own boundary. With a
+  negative rate tilt λ_r and no readout determinant (γ = 0) the tilts are ĉ ≤ 0, so the saddle's top-mode margin is at most the prior's,
   1 + κ λ_top σ λ_r, and the saddle exists, unique, for every spectrum scale κ below the root of
   that margin, κ* = 1 / (λ_top σ_max |λ_r|), where it goes to 0 with C diverging.
 - A fold (L = 2, β): the branch turns back at β_f, the root of F(v; β) = 0 together with
   det ∂F/∂v = 0, with the margin about 0.41.
-- No endpoint in β at L = 1 with λ_r ≥ 0: a diverging C along a mode makes the tilt it implies
-  vanish there (`fct.continuation`'s docstring), and in the shared basis the scalar equation of
-  a data mode had exactly one root at every one of 12150 parameter sets scanned
-  (docs/issues/spatial-mf-continuation.md): continuation runs to the stop and agrees with the
-  scalar oracle.
+- No endpoint in β at L = 1 with λ_r ≥ 0: the margins are bounded below at every saddle point
+  (`fct.continuation`'s proposition), and in the shared basis the scalar equation of a data
+  mode had exactly one root at each of 12150 parameter sets (scripts/l1_root_count_scan.py;
+  evidence, not a proof): continuation runs to the stop and agrees with the scalar oracle.
+- The bracketing and the classifier's guards: a failed step that converges when solved again
+  from the last accepted one does not end the path; a failed solve back is not a jump; and a
+  steep crossover where ||(I - J)⁻¹|| stays bounded is not a fold.
 """
 
 import dataclasses
@@ -143,6 +147,9 @@ def prior_margin(kappa: float) -> float:
 
 
 def test_the_normalisability_boundary_in_the_spectrum_scale_is_found_and_classified():
+    """λ_r < 0 is a test construct (the config forbids it): it puts the boundary where the
+    prior's own top mode loses normalisability, a root known in closed form, to check the
+    bracketing and the classifier's arithmetic."""
     kappa_star = scipy.optimize.brentq(prior_margin, 0.1, 100.0, xtol=1e-15, rtol=1e-15)
     assert kappa_star == pytest.approx(1 / (1.5 * 1.0 * 0.2), rel=1e-14)
 
@@ -381,3 +388,67 @@ def test_a_step_record_flattens_its_per_layer_traces():
     row = path.steps[-1].row()
     assert {"param", "converged", "min_margin", "trace_C_0", "trace_C_1", "trace_Phi_1"} <= set(row)
     assert row["converged"] == 1 and np.isfinite(row["dPhi_dparam"])
+
+
+# ----------------------------------------------------------------------------- the guards
+def no_end_problem(beta: float) -> lin.LinearProblem:
+    return NO_END.problem(alpha=1 / beta)
+
+
+def test_a_failed_step_that_converges_from_the_last_accepted_one_does_not_end_the_path():
+    """A path whose last step failed (here: made to fail) on a branch that goes on: the
+    bracketing solves the failed step again from the last accepted one, finds no failure
+    before the stop, and refuses to call it an endpoint."""
+    full = ct.continue_saddle(no_end_problem, ct.ParamPath(1.0, 4.0), SETTINGS)
+    assert full.reached_stop
+    accepted = full.accepted[:3]
+    beyond = accepted[-1].param * 1.05
+    failed = ct.PathStep(beyond, False, 0, failure="made to fail", failure_kind=ct.UNSOLVED)
+    stopped = ct.Path((*accepted, failed), full.path, reached_stop=False)
+    with pytest.raises(ValueError, match="do not mark an endpoint"):
+        ct.locate_boundary(no_end_problem, stopped, SETTINGS)
+
+
+def test_a_failed_solve_back_is_labelled_as_such_and_not_as_a_jump():
+    previous = ct.solve_at(no_end_problem, 2.0, SETTINGS)
+
+    def make(beta: float) -> lin.LinearProblem:
+        # at the previous β the prior cannot carry the new step's tilts: the solve back fails
+        if beta == 2.0:
+            return dataclasses.replace(no_end_problem(beta), rate_tilt=-1e6)
+        return no_end_problem(beta)
+
+    step = ct.solve_at(make, 2.1, SETTINGS, previous.point.Phi_hat, previous, retrace_rtol=1e-5)
+    assert not step.converged and step.failure_kind == ct.RETRACE_FAILED
+    assert "jump" not in step.failure
+    kept = ct.solve_at(no_end_problem, 2.1, SETTINGS, previous.point.Phi_hat, previous, None, 1e-5)
+    assert kept.converged
+
+
+def synthetic_step(param, margin, slope, amplification, accepted=True) -> ct.PathStep:
+    return ct.PathStep(
+        param, accepted, 10, min_margin=margin, trace_C=(1.0,), trace_Phi=(1.0,),
+        dPhi_dparam=slope, amplification=amplification,
+        failure="" if accepted else "eta 1: sweep cap",
+        failure_kind="" if accepted else ct.UNSOLVED,
+    )  # fmt: skip
+
+
+@pytest.mark.parametrize("amplification_diverges", [False, True])
+def test_a_steep_crossover_with_a_regular_jacobian_is_not_a_fold(amplification_diverges):
+    """Approaching p* = 2: the margin stays near 0.3 and dΦ/dp grows like d^(-1/2), as at a fold
+    and as in a steep crossover. Only a diverging ||(I - J)⁻¹|| makes it a fold."""
+    p_star = 2.0
+    d = np.logspace(-2.5, -6, 12) * p_star
+
+    def amp(dist):
+        return 0.05 / math.sqrt(dist) if amplification_diverges else 1.0
+
+    steps = [synthetic_step(p_star - x, 0.3 + 0.01 * math.sqrt(x), 1 / math.sqrt(x), amp(x))
+             for x in d]  # fmt: skip
+    hi = synthetic_step(p_star + 1e-7, math.nan, math.nan, math.nan, accepted=False)
+    path = ct.Path(tuple(steps[:1]), ct.ParamPath(1.0, 3.0), reached_stop=False)
+    boundary = ct.Boundary(steps[-1], hi, (*steps[1:], hi), path.path, 1e-6, resolved=True)
+    verdict = ct.classify_endpoint(path, boundary)
+    assert verdict.kind == ("fold" if amplification_diverges else "undetermined"), verdict.evidence
+    assert verdict.evidence["dPhi_exponent"] == pytest.approx(-0.5, abs=0.05)

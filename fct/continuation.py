@@ -36,15 +36,24 @@ near the end:
   branch goes on and the iteration failed (warm-started solves of a smooth branch can hit the
   sweep cap at isolated parameters), so that is not called a fold.
 
-Where a branch can end. Approaching the normalisability boundary means some mode's
-I + λ S T S becoming singular along a vector v, and then (a_K) makes C (and the next layer's
-prior) diverge along u = S v. Through A = (αI + μ C_L)⁻¹ (the readout) and through (b_K)
-(the layer after), a kernel that diverges along u makes the tilt it implies vanish along u, so
-the limit of the singular mode's condition is 1 + λ λ_r |S v|² / |v|² = 0: with a rate tilt
-λ_r ≥ 0 that cannot hold, and the branch cannot reach the boundary at finite parameters; it
-ends at a fold, if anywhere. With λ_r < 0 it can, but only where the prior itself is at its
-normalisability boundary along v (tests/test_continuation.py uses that as the ground truth). This is an argument,
-not a proof; the classification reads the numbers and does not assume it.
+Where a branch can end (proposition, proof sketch). Take γ ≥ 0, λ_r ≥ 0 and μ_o ≥ 0. At a
+saddle point let ε_{l,q} = λ_min(I + λ_q S T_{l,q} S) be the margin of mode q (weight w_q) of
+layer l, v its unit eigenvector and u = S v. Since M_q⁻¹ ⪰ v vᵀ / ε, (a_K) gives
+C_l ⪰ (w_q λ_q² / ε) u uᵀ. With λ_r ≥ 0, ε = vᵀ M_q v ≥ 1 + λ_q² uᵀ Ĉ_l u.
+- Top layer: the γ term of (c_K) is PSD, and by Cauchy-Schwarz in A_o with
+  uᵀ A_o u ≤ |u|² / (α + μ_o κ |u|²), κ = w_q λ_q² / ε, uᵀ Ĉ_L u ≥ -(2c/α) ‖Y‖²_F ε / (w_q λ_q²).
+  With 2c/α = β / (P D_out): ε_{L,q} ≥ 1 / (1 + β ‖Y‖²_F / (P D_out w_q)).
+- Inner layers: (b_K) is Σ_{q'} w_{q'} s λ_{q'} Σ'^{-½}(I - M'_{q'}⁻¹)Σ'^{-½}, Σ' = s λ_{q'} C_l,
+  so uᵀ Ĉ_l u ≥ -Σ_{q'} w_{q'} s λ_{q'} max(0, 1/ε_{l+1,q'} - 1) uᵀ Σ'⁻¹ u, and
+  uᵀ Σ'⁻¹ u ≤ ε / (s λ_{q'} w_q λ_q²) by the bound on C_l. Hence
+  ε_{l,q} ≥ 1 / (1 + Σ_{q'} w_{q'} max(0, 1/ε_{l+1,q'} - 1) / w_q).
+By induction from the top every per-mode margin at every saddle point is bounded below by a
+finite function of β, ‖Y‖ and the weights, so no branch reaches the normalisability boundary at
+finite parameters, at any L: it can end only at a fold (or run to infinity). Checked
+numerically on phase_transition setting 6 (docs/issues/spatial-mf-continuation.md). With
+λ_r < 0 the boundary is reachable, but only where the prior itself loses normalisability
+(tests/test_continuation.py uses that as a test construct). The classification reads the
+numbers and does not assume any of this.
 
 Bisection assumes that the warm-started solve converges (and retraces) below the endpoint and
 fails above it; an iteration failure below it (a solve that a smaller damping or step would have
@@ -75,12 +84,23 @@ Scale = Literal["log", "linear"]
 # without kernels makes `solve_linear` skip it (the learned part is then NaN, and not warned of).
 NO_REFERENCE = lin.Reference(None, 0, "not solved: continuation does not use the learned part")
 
+# Why a step failed (`PathStep.failure_kind`): no damping converged (or the start was not
+# normalisable here); the step converged but, solved back from it, the last point was not
+# recovered (a jump to another branch); the solve back itself failed, which says nothing about
+# a jump.
+UNSOLVED = "unsolved"
+JUMP = "jump"
+RETRACE_FAILED = "retrace solve failed"
+
 # The classification's thresholds on the exponents of the margin, of tr Φ and of dΦ/dp in the
 # distance to the endpoint (see `classify_endpoint`).
 BOUNDARY_MARGIN_EXPONENT = 0.5
 FOLD_MARGIN_EXPONENT = 0.25
 DIVERGING_TRACE_EXPONENT = -0.5
 DIVERGING_SLOPE_EXPONENT = -0.25
+# A fold also needs the amplification ≈ ||(I - J)⁻¹|| to diverge (exponent ≤
+# DIVERGING_SLOPE_EXPONENT) and to have reached at least this at the end: I - J is singular there.
+FOLD_AMPLIFICATION = 10.0
 
 
 @dataclass(frozen=True)
@@ -88,9 +108,13 @@ class ParamPath:
     """A path from `start` to `stop` in the path coordinate t = ln p ("log", p > 0) or t = p
     ("linear"): the first step in t, its bounds, and the factors it is grown by (after an easy
     step: at most `easy_sweeps` sweeps and a change of at most max_change / 2) and shrunk by
-    (after a failed or refused step). A converged step is refused while continuing if ||Φ - Φ_prev|| > max_change ||Φ_prev||
-    (plain kernels, all layers); while bracketing, if `retrace_distance` exceeds
-    `retrace_rtol`. The path ends when a step below `min_step` fails or is refused. With
+    (after a failed or refused step). A converged step is refused while continuing if
+    ||Φ - Φ_prev|| > max_change ||Φ_prev|| (plain kernels, all layers), and must also retrace
+    (`retrace_distance` ≤ `retrace_rtol`) when the last accepted step's amplification is at
+    least `retrace_above`; while bracketing it must always retrace. The cap alone does not
+    catch a jump to a branch less than max_change away: the retrace near a large
+    amplification (a fold) and in the bracketing is what does. The path ends when a step below
+    `min_step` fails or is refused. With
     `predictor` each step starts from the secant extrapolation of the last two accepted
     steps' tilts (`_predicted`), and if that solve fails, again from the last accepted step's
     tilts (`_starts`); without it, from those alone."""
@@ -106,6 +130,7 @@ class ParamPath:
     easy_sweeps: int = 50
     max_change: float = 0.1
     retrace_rtol: float = 1e-5
+    retrace_above: float = 100.0
     predictor: bool = True
 
     def __post_init__(self) -> None:
@@ -155,6 +180,7 @@ class PathStep:
     dPhi_dparam: float = math.nan
     amplification: float = math.nan
     failure: str = ""
+    failure_kind: str = ""
     refused: str = ""
     point: lin.Point | None = field(default=None, repr=False, compare=False)
     Phi: torch.Tensor | None = field(default=None, repr=False, compare=False)
@@ -170,6 +196,7 @@ class PathStep:
             "dPhi_dparam": self.dPhi_dparam,
             "amplification": self.amplification,
             "failure": self.failure,
+            "failure_kind": self.failure_kind,
             "refused": self.refused,
         }
         out |= {f"trace_C_{l}": v for l, v in enumerate(self.trace_C)}
@@ -268,25 +295,30 @@ def solve_at(
     """The saddle point of make_problem(param) from the tilts `start` (None: the prior), tried at
     each damping of `dampings` (default: settings.eta alone) until one converges. A failed step
     if every damping raises `LinearIterationError`, if the start is not normalisable here, or
-    (with `retrace_rtol` and a `previous` step) if the step does not retrace (`retraces`); any
-    other error propagates."""
+    (with `retrace_rtol` and a `previous` step) if the step does not retrace (`retrace_distance`;
+    `failure_kind` JUMP, or RETRACE_FAILED if the solve back failed); any other error
+    propagates."""
     try:
         prob = make_problem(param)
         point, seen = _solve_damped(prob, settings, start, dampings)
     except _Unsolved as err:
-        return PathStep(param, False, 0, failure=str(err))
+        return PathStep(param, False, 0, failure=str(err), failure_kind=UNSOLVED)
     step = _converged_step(prob, param, point, seen, previous)
     if retrace_rtol is None or previous is None:
         return step
     off = retrace_distance(make_problem, step, previous, settings, dampings)
-    if off <= retrace_rtol:
+    if off is not None and off <= retrace_rtol:
         return step
-    failure = (
-        f"jump: solved back at {previous.param:.10g} from here, the kernels are {off:.3g} "
-        f"(relative) from that step's (margin here {step.min_margin:.3g}, tr Phi "
-        f"{sum(step.trace_Phi):.4g})"
-    )
-    return PathStep(param, False, step.sweeps, failure=failure)
+    if off is None:
+        kind, failure = RETRACE_FAILED, f"the solve back at {previous.param:.10g} failed"
+    else:
+        kind = JUMP
+        failure = (
+            f"jump: solved back at {previous.param:.10g} from here, the kernels are {off:.3g} "
+            f"(relative) from that step's (margin here {step.min_margin:.3g}, tr Phi "
+            f"{sum(step.trace_Phi):.4g})"
+        )
+    return PathStep(param, False, step.sweeps, failure=failure, failure_kind=kind)
 
 
 def retrace_distance(
@@ -295,16 +327,16 @@ def retrace_distance(
     previous: PathStep,
     settings: lin.IterationSettings,
     dampings: Sequence[float] | None = None,
-) -> float:
+) -> float | None:
     """||Φ_back - Φ_prev||_F / ||Φ_prev||_F for Φ_back the plain kernels of the solve at
-    previous.param warm-started from `step`'s point (inf if it does not converge). Small on one
+    previous.param warm-started from `step`'s point (None if that solve fails). Small on one
     branch: going back retraces the step. A step that crossed a fold onto another branch
     stays on that branch going back, a finite distance away however small the step."""
     prob = make_problem(previous.param)
     try:
         point, _ = _solve_damped(prob, settings, step.point.Phi_hat, dampings)
     except _Unsolved:
-        return math.inf
+        return None
     back = lin.spatial_solution(prob, point).Phi
     return (torch.linalg.norm(back - previous.Phi) / torch.linalg.norm(previous.Phi)).item()
 
@@ -370,8 +402,8 @@ def continue_saddle(
     report(first)
     if not first.converged:
         raise ValueError(
-            f"the saddle point at the path's start {path.start:g} was not reached ({first.failure});"
-            " start where the solve converges"
+            f"the saddle point at the path's start {path.start:g} was not reached "
+            f"({first.failure}); start where the solve converges"
         )
     steps, last, before = [first], first, None
     t, t_stop, h = path.coord(path.start), path.coord(path.stop), path.step
@@ -379,9 +411,11 @@ def continue_saddle(
     while t != t_stop:
         t_try = t + direction * min(h, abs(t_stop - t))
         p_try = path.stop if t_try == t_stop else path.param(t_try)
+        retrace = path.retrace_rtol if last.amplification >= path.retrace_above else None
         for guess in _starts(path, before, last, t_try):
             step = _capped(
-                solve_at(make_problem, p_try, settings, guess, last, dampings), path.max_change
+                solve_at(make_problem, p_try, settings, guess, last, dampings, retrace),
+                path.max_change,
             )
             steps.append(step)
             report(step)
@@ -465,9 +499,13 @@ def locate_boundary(
     """Bracket the endpoint of `path` and bisect it (in the path coordinate) until
     |hi - lo| ≤ rtol |lo|; every solve is warm-started from the current `lo` and must retrace
     (`retrace_distance` ≤ path.retrace_rtol) to count as converged. The bracket starts from
-    `Path.bracket`; if the path ended on refused steps alone, steps of min_step, 2 min_step,
-    4 min_step, ... beyond the last accepted one are tried until one fails (`_outward`).
-    `resolved` is False if max_bisections ran out first. `on_step` sees every solve as it is
+    `Path.bracket`. Its upper end is solved again from the last accepted step first: a step
+    the path failed (from a predicted start, say) may converge from there, and then the bracket
+    moves on. If there is no upper end, or it converged, steps of min_step, 2 min_step,
+    4 min_step, ... beyond the lower end are tried until one fails (`_outward`). So the upper
+    end is always a solve made here from the lower end. `resolved` is True only if the bracket
+    reached rtol and its upper end is a failed solve or a jump, not a failed solve back
+    (RETRACE_FAILED, which says nothing about the branch). `on_step` sees every solve as it is
     made."""
     if not rtol > 0:
         raise ValueError(f"rtol must be positive, got {rtol}")
@@ -483,6 +521,10 @@ def locate_boundary(
             on_step(step)
         return step
 
+    if hi is not None:
+        hi = attempt(hi.param, lo)
+        if hi.converged:
+            lo, hi = hi, None
     if hi is None:
         lo, hi = _outward(path.path, lo, attempt, max_bisections)
     coord = path.path.coord
@@ -491,7 +533,8 @@ def locate_boundary(
             break
         step = attempt(path.path.param(0.5 * (coord(lo.param) + coord(hi.param))), lo)
         lo, hi = (step, hi) if step.converged else (lo, step)
-    resolved = abs(hi.param - lo.param) <= rtol * abs(lo.param)
+    narrow = abs(hi.param - lo.param) <= rtol * abs(lo.param)
+    resolved = narrow and hi.failure_kind in (UNSOLVED, JUMP)
     return Boundary(lo, hi, tuple(steps), path.path, rtol, resolved)
 
 
@@ -502,7 +545,8 @@ def _outward(
     max_tries: int,
 ) -> tuple[PathStep, PathStep]:
     """The first failed step of min_step · 2^k beyond the last converged one (k = 0, 1, ...),
-    and that converged step. ValueError if none fails before the path's stop or max_tries."""
+    and the last converged one before it. ValueError if none fails before the path's stop or
+    max_tries."""
     direction = math.copysign(1.0, path.coord(path.stop) - path.coord(path.start))
     h = path.min_step
     for _ in range(max_tries):
@@ -514,8 +558,8 @@ def _outward(
             return lo, step
         lo, h = step, 2 * h
     raise ValueError(
-        f"no failed step beyond {lo.param:g} towards the stop {path.stop:g}: the path's refused "
-        "steps do not mark an endpoint"
+        f"no failed step beyond {lo.param:g} towards the stop {path.stop:g}: the path's failed "
+        "or refused steps do not mark an endpoint"
     )
 
 
@@ -552,13 +596,15 @@ def classify_endpoint(
     """Classify the endpoint from the accepted steps (`approach`) whose distance d to it
     (|p - boundary.estimate|) lies between `near` bracket widths (closer, d is not resolved) and
     `window` |estimate|, by the power-law exponents in d of the smallest margin (ν_m), of
-    Σ_l tr Φ_l (ν_t) and of dΦ/dp (ν_s):
+    Σ_l tr Φ_l (ν_t), of dΦ/dp (ν_s) and of the amplification ≈ ||(I - J)⁻¹|| (ν_a):
 
     - ν_m ≥ BOUNDARY_MARGIN_EXPONENT and ν_t ≤ DIVERGING_TRACE_EXPONENT: the margin goes to 0
       and tr Φ diverges, a "normalisability boundary" (ν_m = 1, ν_t = -1 at a simple one);
-    - ν_m < FOLD_MARGIN_EXPONENT, the margin at the end positive and ν_s ≤
-      DIVERGING_SLOPE_EXPONENT: the margin stays bounded away from 0 while dΦ/dp diverges, a
-      "fold" (ν_s = -1/2 at a simple one);
+    - ν_m < FOLD_MARGIN_EXPONENT, the margin at the end positive, ν_s and ν_a ≤
+      DIVERGING_SLOPE_EXPONENT, and the amplification at the end ≥ FOLD_AMPLIFICATION: the
+      margin stays bounded away from 0 while dΦ/dp and ||(I - J)⁻¹|| diverge, a "fold"
+      (ν_s = ν_a = -1/2 at a simple one). A steep but smooth crossover, where the solver gives
+      up with I - J regular, is not one;
     - otherwise, or if the bracket is not resolved or the points are fewer than three or span
       fewer than `min_decades` decades of d: "undetermined".
     """
@@ -572,6 +618,7 @@ def classify_endpoint(
     margins = np.array([s.min_margin for s in keep])
     traces = np.array([sum(s.trace_Phi) for s in keep])
     slopes = np.array([s.dPhi_dparam for s in keep])
+    amplifications = np.array([s.amplification for s in keep])
     decades = float(np.log10(d.max() / d.min())) if len(d) >= 2 else 0.0
     evidence: dict[str, float | str] = {
         "estimate": estimate,
@@ -586,6 +633,7 @@ def classify_endpoint(
         "margin_exponent": _exponent(d, margins),
         "trace_exponent": _exponent(d, traces),
         "dPhi_exponent": _exponent(d, slopes),
+        "amplification_exponent": _exponent(d, amplifications),
         "amplification_end": boundary.lo.amplification,
         "failure": boundary.hi.failure,
     }
@@ -596,20 +644,27 @@ def classify_endpoint(
             f"{len(keep)} points over {decades:.2g} decades of distance (need 3 over {min_decades})"
         )
         return Classification("undetermined", evidence | {"why": why})
-    nu_m, nu_t, nu_s = (
+    nu_m, nu_t, nu_s, nu_a = (
         evidence["margin_exponent"],
         evidence["trace_exponent"],
         evidence["dPhi_exponent"],
+        evidence["amplification_exponent"],
     )
     if nu_m >= BOUNDARY_MARGIN_EXPONENT and nu_t <= DIVERGING_TRACE_EXPONENT:
         return Classification(
             "normalisability boundary", evidence | {"why": "margin -> 0, tr Phi diverges"}
         )
     if nu_m < FOLD_MARGIN_EXPONENT and boundary.lo.min_margin > 0:
-        if nu_s <= DIVERGING_SLOPE_EXPONENT:
-            why = "margin bounded away from 0, dPhi/dp diverges"
+        singular = (
+            nu_a <= DIVERGING_SLOPE_EXPONENT and boundary.lo.amplification >= FOLD_AMPLIFICATION
+        )
+        if nu_s <= DIVERGING_SLOPE_EXPONENT and singular:
+            why = "margin bounded away from 0, dPhi/dp and ||(I - J)^-1|| diverge"
             return Classification("fold", evidence | {"why": why})
-        why = "the solve stopped with a positive margin but dPhi/dp does not diverge"
+        why = (
+            "the solve stopped with a positive margin but dPhi/dp and ||(I - J)^-1|| do not "
+            "both diverge"
+        )
         return Classification("undetermined", evidence | {"why": why})
     return Classification("undetermined", evidence | {"why": "the exponents fit neither"})
 
