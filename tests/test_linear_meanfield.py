@@ -739,12 +739,12 @@ def test_a_failed_reference_solve_is_warned_about_and_leaves_the_learned_part_un
     still returns."""
     real = lin._iterate
 
-    def no_prior(reduced, settings, on_sweep=None):
+    def no_prior(reduced, settings, on_sweep=None, start=None):
         if torch.count_nonzero(reduced.Y) == 0:
             raise lin.LinearIterationError(
                 "the test's Y = 0 solve fails", lin.IterationFailure.SWEEP_CAP
             )
-        return real(reduced, settings, on_sweep)
+        return real(reduced, settings, on_sweep, start=start)
 
     monkeypatch.setattr(lin, "_iterate", no_prior)
     X = torch.randn(6, 6, generator=seeded(96), **F64)
@@ -761,10 +761,10 @@ def test_the_reference_solve_is_logged_and_not_timed_with_the_data_solve(monkeyp
     Y = 0.3 * torch.randn(6, 2, generator=seeded(97), **F64)
     real = lin._iterate
 
-    def slow_reference(reduced, settings, on_sweep=None):
+    def slow_reference(reduced, settings, on_sweep=None, start=None):
         if torch.count_nonzero(reduced.Y) == 0:
             time.sleep(0.5)
-        return real(reduced, settings, on_sweep)
+        return real(reduced, settings, on_sweep, start=start)
 
     monkeypatch.setattr(lin, "_iterate", slow_reference)
     lines = []

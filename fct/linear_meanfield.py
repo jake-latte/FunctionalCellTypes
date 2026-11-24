@@ -1159,9 +1159,9 @@ def _iterate(
 ) -> Sweep:
     """The iteration from Φ̂ = 0, or from the tilts `start` (on `prob`'s block; `_warm_start`);
     returns the last sweep, whose point is converged (on whatever block `prob` is). At least one
-    sweep, also when the start is the answer (no data, no rate
-    tilt), so the history has the sweep that confirmed it; the first sweep has no accepted
-    sweep before it and is judged on normalisability alone.
+    sweep, also when the start is the answer (no data, no rate tilt), so the history has the
+    sweep that confirmed it; the first sweep has no accepted sweep before it and is judged on
+    normalisability alone.
 
     With settings.accel "none" every sweep is a `damped_sweep`. With "anderson" a memory holds
     the last settings.depth + 1 steps (iterate and residual); a sweep is first tried as their
@@ -1320,12 +1320,8 @@ def solve_linear(
         if on_sweep is not None:
             on_sweep(k, full(sweep))
 
-    # the cold solve passes no start, so a three-argument stand-in for _iterate (tests patch one)
-    # still fits it
-    if start is None:
-        final = _iterate(reduced, settings, report)
-    else:
-        final = _iterate(reduced, settings, report, start=_start_on_range(prob, basis, start))
+    start_r = None if start is None else _start_on_range(prob, basis, start)
+    final = _iterate(reduced, settings, report, start=start_r)
     last = full(final)
     _warn_if_unresolved(last, floor(final))
     return last.point
