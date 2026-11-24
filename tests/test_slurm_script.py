@@ -79,7 +79,11 @@ def run_script(
         "FCT_PYTHON": str(python),
         **(env_extra or {}),
     }
-    for name in ("FCT_EXP_ROOT", "FCT_PROJECT", "SLURM_ARRAY_TASK_ID", "FCT_MAX_CONCURRENT"):
+    names = (
+        "FCT_EXP_ROOT", "FCT_PROJECT", "SLURM_ARRAY_TASK_ID", "FCT_MAX_CONCURRENT",
+        "FCT_RETRY_NO_SADDLE",
+    )  # fmt: skip
+    for name in names:
         if not (env_extra and name in env_extra):
             env.pop(name, None)
     return subprocess.run(
@@ -391,6 +395,33 @@ def test_solve_task_runs_the_solve_stage_and_propagates_the_exit_code(
     r = run_solve(fake_sbatch, stub, str(root), env_extra=task_env(tmp_path, STUB_RUN_EXIT="7"))
     assert r.returncode == 7, r.stderr
     assert log.read_text().splitlines() == [f"-m fct exp run {root} --index 2 --stage solve"]
+    assert sbatch_calls(fake_sbatch) == []
+
+
+def test_solve_task_passes_retry_no_saddle_when_asked(fake_sbatch, stub_python, root, tmp_path):
+    stub, log = stub_python
+    env = task_env(tmp_path, FCT_RETRY_NO_SADDLE="1")
+    r = run_solve(fake_sbatch, stub, str(root), env_extra=env)
+    assert r.returncode == 0, r.stderr
+    assert log.read_text().splitlines() == [
+        f"-m fct exp run {root} --index 2 --stage solve --retry-no-saddle"
+    ]
+    r = run_solve(fake_sbatch, stub, str(root), "--dry-run", env_extra={"FCT_RETRY_NO_SADDLE": "1"})
+    assert "--stage solve --retry-no-saddle" in r.stdout
+
+
+@pytest.mark.parametrize("value", ["1", "yes"])
+def test_retry_no_saddle_is_refused_for_training_or_a_bad_value(
+    fake_sbatch, stub_python, root, value
+):
+    r = run_script(
+        fake_sbatch,
+        stub_python[0],
+        str(root),
+        "--dry-run",
+        env_extra={"FCT_RETRY_NO_SADDLE": value},
+    )
+    assert r.returncode != 0 and "FCT_RETRY_NO_SADDLE" in r.stderr
     assert sbatch_calls(fake_sbatch) == []
 
 
