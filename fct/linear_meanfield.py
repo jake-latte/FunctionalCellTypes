@@ -1320,8 +1320,12 @@ def solve_linear(
         if on_sweep is not None:
             on_sweep(k, full(sweep))
 
-    start_r = None if start is None else _start_on_range(prob, basis, start)
-    final = _iterate(reduced, settings, report, start_r)
+    # the cold solve passes no start, so a three-argument stand-in for _iterate (tests patch one)
+    # still fits it
+    if start is None:
+        final = _iterate(reduced, settings, report)
+    else:
+        final = _iterate(reduced, settings, report, start=_start_on_range(prob, basis, start))
     last = full(final)
     _warn_if_unresolved(last, floor(final))
     return last.point
