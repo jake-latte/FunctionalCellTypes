@@ -99,7 +99,7 @@ The order parameter stays one P × P kernel per layer, the K-weighted C_l = (1/N
   - update docs/tests (exp.py:286, design.md:1005,1410, cli.py:77,219, tests/test_meanfield.py:891, tests/test_cli.py:310,328);
   - optionally add a spatial solve version to the hash.
 - **W5** (infrastructure; in review, docs/issues/spatial-mf-ensembles.md: the solve stage solves an ensemble setting's theory once, keyed by `theory_hash`): ensembles. The exp solve stage refused net.B > 1, which caught `linear_ring*` and `phase_transition` first; per the PI's decision (2026-11-24) the gate is lifted and an ensemble setting is solved once for the theory alone.
-- **W6** (data-science): on `linear_ring`, check that the solve at γ → 0 reproduces `predicted_spectra`. Report the size of the γ term, which explains the 0.53–0.94 exact/predicted ratio in linear-ring-presets.md, and compare with the SGLD ensembles.
+- **W6** (data-science): on `linear_ring`, check that the solve at γ → 0 reproduces `predicted_spectra`. Report the size of the γ term, which explains the 0.53–0.94 exact/predicted ratio in linear-ring-presets.md, and compare with the SGLD ensembles. W6a (the solve against `predicted_spectra`) is done: docs/issues/spatial-mf-ring-theory.md. W6b (against the SGLD ensembles) is in review: docs/issues/spatial-mf-ring-ensembles.md; it awaits the PI's SLURM runs of linear_ring and linear_ring_equivalence.
 - **W7** (data-science): `phase_transition`, with random embeddings and non-scalar K_in/K_out: theory against samples.
 
 ## Decisions for the PI

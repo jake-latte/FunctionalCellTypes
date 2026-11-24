@@ -54,8 +54,9 @@ MATCH_RTOL = 1e-12
 DIAGONAL_RTOL = 1e-9
 # The saved tilts are G(Phi) of the solve's last sweep, which equal the iterate the saved C was
 # computed from to the solve's residual (linear_tol 1e-10 on the presets), so the kernels
-# rebuilt from them match the saved ones to about that (measured below 1e-9 on linear_ring_tiny).
-# A cache of another problem (another config, data or spectrum) misses by O(1); 1e-6 lies
+# rebuilt from them match the saved ones to at most about that (measured 2e-14 on
+# linear_ring_tiny, 3e-13 on linear_ring and linear_ring_equivalence). A cache of another problem
+# (another config, data or spectrum) misses by O(1) (a 1% change of C is caught); 1e-6 lies
 # between the two.
 REBUILD_RTOL = 1e-6
 
