@@ -138,7 +138,11 @@ On the shrunk phase_transition ensemble (B = 8, net.L ∈ {1, 2}; L = 2 has no s
   test_ring_view, test_exp_hashes, test_exp_solve, test_ensemble_readers, test_cache_health_audit,
   test_meanfield_pins, test_exp_spatial, test_ring_ensembles_vs_theory): 375 passed.
 - `ruff check` and `ruff format --check` on fct, tests, scripts and notebooks: clean.
-- Full suite, serial (tmp/full.log): see the report.
+- Full suite, serial, on 45f8e0f (tmp/full.log): `3 failed, 3883 passed`. All three were in
+  tests/test_exp.py: their fakes of `run_setting` lacked the new `retry_no_saddle` keyword. They
+  were fixed in 4e0a167 (test_exp.py: 58 passed).
+- Full suite, serial, rerun on 4e0a167 (tmp/full2.log): `3886 passed, 16 warnings in 1470.75s
+  (0:24:30)`, EXIT 0.
 
 ## Open
 - `fct plot --which kernels` on a no-saddle cache still says "skipped kernels: missing
