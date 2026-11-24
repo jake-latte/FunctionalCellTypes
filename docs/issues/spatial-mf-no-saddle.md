@@ -7,7 +7,7 @@ status: in review
 <!-- status: todo | in progress | in review | done | blocked |
      awaiting your confirmation -->
 
-# W8a: record "no normalisable saddle" as a result of the solve stage
+# W8a: record "no saddle reached from the prior by the damping back-off" as a result of the solve stage
 
 Program: `docs/issues/spatial-linear-meanfield-program.md` (W8, "map the boundary"). Branch
 `spatial-mf-no-saddle`, from 001e1d1 (FCT main).
@@ -148,3 +148,90 @@ On the shrunk phase_transition ensemble (B = 8, net.L ∈ {1, 2}; L = 2 has no s
 - `fct plot --which kernels` on a no-saddle cache still says "skipped kernels: missing
   meanfield/final.pt" (it checks files before loading). It is harmless but does not say "no saddle".
 - The record keeps only the last attempt's sweeps and margins, not those of every damping.
+
+## Review round 1 (review of f1a7fae: fix first; the record overclaimed)
+Merged main (6ac119c, fct/gibbs*.py only) first: no conflict. The sections above describe round 0;
+where they differ, this section holds.
+
+HIGH
+1. **The false positive is fixed, and the wording now claims less.**
+   - The reviewer's case was the six-decade problem with linear_eta_min = 0.5. There
+     `spatial_dampings` gives only [1, 0.5]. The solve recorded DAMPING_FLOOR with 0 sweeps and no
+     margins, although the default back-off converges. Now a failure is recorded only when the
+     back-off tried all SPATIAL_ETA_HALVINGS + 1 = 5 dampings and the last attempt accepted at
+     least one sweep (`_not_a_finding`). Otherwise the error is a plain UnconvergedSolveError
+     whose message says why it was not recorded ("tried 2 of its 5 dampings (linear_eta_min cuts
+     it short)", or "the last attempt accepted no sweep").
+   - The reviewer's script (tmp/review-w8a/false_positive.py) now prints "Unconverged (not
+     recorded)" for that case. Both refusals have tests: the reviewer's case, and a fake iteration
+     that fails before any sweep is accepted.
+   - Wording: the outcome, NoSaddleError, the log lines, the CLI help, the ring view, design.md
+     and README now say "no saddle reached from the prior by the damping back-off"
+     (`NO_SADDLE_OUTCOME`). They no longer say "no normalisable saddle" or "the phase boundary".
+     The record notes that a warm start or a continuation may still reach a saddle.
+   - The record now has `start: "prior (cold)"` and `solver`
+     (cfg.meanfield.solver.model_dump(mode="json")).
+2. **Reach version.** `fct.no_saddle.NO_SADDLE_REACH_VERSION = 1` is written as `reach_version`.
+   Bump it with any change to the iteration, the back-off or the start. It is not in any hash. A
+   record of another version is handled like this:
+   - `exp status`: "stale";
+   - the loaders: StaleCacheError ("reach version");
+   - `run_setting`: logs "its no-saddle record is of an older solver; solving again" and solves;
+   - `solve`: removes the record and solves.
+   - Tested end to end.
+
+MEDIUM
+3. **final.pt wins.**
+   - The status ignores a record beside a final.pt (as before).
+   - `ring_view.no_saddle` returns None when final.pt exists, so `theory_section` and
+     `load_ring_theory` use the final.pt.
+   - `solve`'s cached early return removes a leftover record.
+   - Tested through the exp status, `load_theory_meanfield`, `run_theory_meanfield` and the ring
+     view.
+4. **A retry no longer leaves the old record.** A solve that starts (with a retry, or after an
+   outdated record) removes the record first (`_clear_no_saddle`), so a retry that ends in the
+   sweep cap leaves "missing". Tested.
+5. **`code_version` no longer takes a lock.**
+   - It runs `git rev-parse --short HEAD`, plus `git status --porcelain --untracked-files=no` for
+     "-dirty", both with GIT_OPTIONAL_LOCKS=0, so neither takes index.lock. `git describe` is gone.
+   - It runs only when a record is written, which is rare. I kept it inside the library rather
+     than threading a provenance argument from the CLI and exp edge through `run_setting`,
+     `run_*_meanfield` and `solve`: that would add an argument to five signatures for one string.
+   - Tests: it returns None when git is unavailable (subprocess raising FileNotFoundError), and
+     the only git commands are rev-parse and status, each with GIT_OPTIONAL_LOCKS=0.
+
+LOW
+6. DAMPING_FLOOR and RESIDUAL_ROSE are recorded end to end, through a fake `solve_linear` that runs
+   the real iteration and fails with that kind after 2 accepted sweeps (kind, sweeps 2, all
+   dampings, one margin). A failed isotropic solve (fake window failure) records nothing.
+7. A stale record: `run_setting`'s StaleCacheError names `<setting>/meanfield/no_saddle.json` and
+   says "Delete that file to solve the setting again" (not "delete the ROOT"). Tested.
+8. Job scripts:
+   - The jobs/fct_exp.sh header lists the extra solve states.
+   - jobs/fct_solve.sh says that a no-saddle task exits 0 and that resubmits skip such settings.
+   - `FCT_RETRY_NO_SADDLE=1` at `--submit` passes `--retry-no-saddle` to every task (carried by
+     `--export=ALL`). It is refused for the train stage and for any value other than 1. The dry
+     run shows the flag.
+   - Tests in tests/test_slurm_script.py.
+9. `exp run --retry-no-saddle` with `--stage train`: CliError ("applies to --stage solve only").
+   Tested.
+10. `run_setting` now returns True when the setting reached no saddle (recorded now or skipped).
+    `exp run` without `--index` ends with "k of n settings: no saddle reached from the prior by the
+    damping back-off: [indices]". Tested.
+11. Margins are written as strict JSON. A non-finite margin becomes null; `min_margin` is the
+    smallest finite one, or null (`finite_margins`). `write_record` uses `allow_nan=False`, so a
+    NaN anywhere else is a ValueError before anything is written. Both are tested.
+12. The record's I/O moved to the new fct/no_saddle.py (`read_record`, `write_record`,
+    `stale_reason`, `outdated`, `current_record`, `summary`, `finite_margins`, `code_version`).
+    fct.meanfield keeps the error, the finding, `no_saddle_state` and `current_no_saddle` (which
+    need the config's key and record). The `theory_section` docstring now says it raises
+    StaleCacheError for a stale record.
+
+Ran (round 1):
+- tests/test_exp_no_saddle.py: 33 passed.
+- Targeted: test_exp_no_saddle, test_exp_theory_solve, test_exp, test_meanfield_spatial,
+  test_ring_view, test_cli, test_exp_hashes, test_meanfield_pins and test_slurm_script: 358
+  passed.
+- `ruff check` and `ruff format --check` on fct, tests, scripts and notebooks: clean.
+- Full suite, serial, on f273d0d (tmp/full3.log): `3933 passed, 16 warnings in 2547.12s
+  (0:42:27)`, EXIT 0.

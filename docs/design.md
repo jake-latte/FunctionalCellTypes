@@ -1019,8 +1019,9 @@ def run_meanfield(cfg: Config, dataset: Dataset, net: MLP, cache_dir: Path, log=
     # solve_settings(cfg, P, D_out), which _config_provenance uses too. lambda_w/lambda_r from cfg.train; phi/g/L from cfg.net
     # hash = section_hash("data","net","train","meanfield") (meanfield as hash_payload); returns final.pt if present, after
     # solve's hash, record and health audit (UnhealthyCacheError unless allow_unhealthy=True logs the findings);
-    # NoSaddleError for a spatial solve with no normalisable saddle point, recorded in meanfield/no_saddle.json and
-    # raised from it on a later call unless retry_no_saddle ("No normalisable saddle point: a recorded result")
+    # NoSaddleError for a spatial solve that reaches no saddle point by its back-off, recorded in
+    # meanfield/no_saddle.json and raised from it on a later call unless retry_no_saddle ("No saddle reached: a
+    # recorded result")
 def theory_hash(cfg) -> str   # meanfield_hash of cfg with net.B = 1: the key of the theory-only solve (= meanfield_hash for B = 1)
 def run_theory_meanfield(cfg, dataset, cache_dir, log=print, allow_unhealthy=False, retry_no_saddle=False) -> SolveResult
     # run_meanfield with net=None under theory_hash, in CACHE_DIR/meanfield/final.pt: the theory of every member of an
@@ -1032,7 +1033,7 @@ def load_theory_meanfield(cache_dir, cfg, device, allow_unhealthy=False, log=pri
     # with its net). Per-mode moments are not saved: config_linear_problem + spatial_solution rebuild them.
     # load_meanfield / load_spatial_meanfield raise TheoryOnlySolveError (a ValueError) for an ensemble's theory-only
     # final.pt, naming load_theory_meanfield. All three raise NoSaddleError (with the record) for a solve that recorded
-    # no normalisable saddle point
+    # that it reached no saddle point
 def linear_problem(X, Y, L, lambda_w, lambda_r, g, cfg: MeanFieldConfig, readout_gain=1.0, *, gamma, spatial=None) -> linear_meanfield.LinearProblem
     # require_exact_linear(identity, cfg) first; the problem solve iterates for these arguments (phi = id), built by the same code (_make_problem): for other
     # solvers of the same action (ansatz_meanfield), whose constants must be the exact solve's
@@ -1235,8 +1236,9 @@ The theory depends on no member and not on the ensemble size, but a solve with a
 history's `align_net`, `dist_net` and `train_mse_net`). So the exp solve stage solves an ensemble setting (net.B > 1,
 `exp.is_theory_solve`) once, without a network: `run_theory_meanfield(cfg, dataset, dir)`, trained or not, and never
 again when the members are trained (`_done_without_net` does not apply). Nonlinear and sampled settings are refused as
-for one network (`require_exact_linear`), before anything is written. A setting with no normalisable saddle point is
-a result, recorded in meanfield/no_saddle.json (see "No normalisable saddle point: a recorded result"); any other
+for one network (`require_exact_linear`), before anything is written. A setting whose solve reaches no saddle point
+from the prior by the damping back-off is a result, recorded in meanfield/no_saddle.json (see "No saddle reached: a
+recorded result"); any other
 failed solve fails alone: `exp run` reports its `UnconvergedSolveError` (the failure's kind and the dampings tried) on
 one line, goes on with the other settings and exits 1 listing the failed indices; the setting's solve stays "missing".
 
@@ -1250,8 +1252,9 @@ theory solve as done or missing like any solve, and names the settings whose sol
 
 Readers: `load_theory_meanfield` (any B), and `ring_view.load_ring_theory(run)`, which offers it beside the predicted
 law (`linear_theory.predicted_spectra`) and raises FileNotFoundError naming `exp run ROOT --index i --stage solve` when
-the solve stage has not run, or NoSaddleError when the solve recorded no normalisable saddle point (`ring_view.no_saddle`;
-`theory_section` then says "no normalisable mean-field saddle point (...)" instead of the solve advice). `ring_view.mean_field_spectra(run)` reads it as tuning-map spectra
+the solve stage has not run, or NoSaddleError when the solve recorded that it reached no saddle point and wrote no
+final.pt (`ring_view.no_saddle`; `theory_section` then says "no saddle reached from the prior by the damping
+back-off in the mean-field solve (...)" instead of the solve advice). `ring_view.mean_field_spectra(run)` reads it as tuning-map spectra
 (K x N, on the axes of `predicted_spectra`): the per-mode moments are not saved, so
 `ring_meanfield.cached_theory_spectra` rebuilds them with `spatial_solution` at the saved point (C and the last
 sweep's tilts) and refuses a cache whose rebuilt C or plain Phi misses the saved one by more than `REBUILD_RTOL`.
@@ -1314,43 +1317,71 @@ def spatial_reference(problem, settings, log) -> tuple[Reference, float | None] 
   kind, the damping used, sweeps, seconds and the smallest `saddle_margins` at the last accepted sweep. It solves in
   memory and does not read the no-saddle records of an experiment (below); `exp status --stage solve` lists those.
 
-### No normalisable saddle point: a recorded result
+### No saddle reached: a recorded result
 
-A spatial exact solve that still fails after the whole damping back-off with one of `NO_SADDLE_REASONS` (=
-`SPATIAL_RETRY_REASONS`: NOT_NORMALISABLE_WINDOW, DAMPING_FLOOR, RESIDUAL_ROSE) has no normalisable saddle point the
-iteration can reach from the prior. That is a property of the setting (the phase boundary), so it is the solve's
-result, not an error to retry: `solve` raises `NoSaddleError` (an `UnconvergedSolveError`) and, with a checkpoint_dir,
-writes `meanfield/no_saddle.json` where final.pt would be. Not "no saddle", and so still plain `UnconvergedSolveError`
-with nothing recorded: the sweep cap (a slow iteration), a non-finite residual (a numerical fault), a prior that is not
-normalisable (a configuration error) and any failure of the isotropic solve, which does not back off.
+A spatial exact solve that fails at every one of the back-off's SPATIAL_ETA_HALVINGS + 1 dampings, its last attempt
+having accepted at least one sweep, with one of `NO_SADDLE_REASONS` (= `SPATIAL_RETRY_REASONS`:
+NOT_NORMALISABLE_WINDOW, DAMPING_FLOOR, RESIDUAL_ROSE) reached no saddle point from the prior by the damping back-off.
+That is the solve's result, not an error to retry: `solve` raises `NoSaddleError` (an `UnconvergedSolveError`) and,
+with a checkpoint_dir, writes `meanfield/no_saddle.json` where final.pt would be. The record claims no more than
+that: it is not a proof that no saddle point exists (a warm start or a continuation may reach one), so it records how
+the saddle was looked for, and a map of such settings can be qualified again when the solver changes. Still plain
+`UnconvergedSolveError`, nothing recorded:
+- the sweep cap (a slow iteration), a non-finite residual (a numerical fault), a prior that is not normalisable (a
+  configuration error);
+- a back-off cut short by linear_eta_min (fewer dampings tried: with linear_eta_min = 0.5 the six-decade problem stops
+  at the floor at 1 and 0.5 although the full back-off converges);
+- a last attempt that accepted no sweep (nothing reached to measure);
+- any failure of the isotropic solve, which does not back off.
 
 ```python
-NO_SADDLE_FILE = "no_saddle.json"; NO_SADDLE_REASONS = SPATIAL_RETRY_REASONS
+# fct/no_saddle.py: the record's I/O and checks (no solve, no config)
+NO_SADDLE_FILE = "no_saddle.json"
+NO_SADDLE_OUTCOME = "no saddle reached from the prior by the damping back-off"
+NO_SADDLE_REACH_VERSION = 1   # bump with any change to the iteration, the back-off or the start; not in any hash
+START_COLD = "prior (cold)"
+def read_record(path) -> dict          # ValueError if not such a record
+def write_record(path, record) -> None # strict JSON (ValueError for NaN / inf, nothing written), .tmp + rename
+def stale_reason(record, keys, wanted, check_reach=True) -> str | None; def outdated(record) -> bool
+def current_record(path, keys, wanted) -> dict | None   # StaleCacheError for any record that does not stand for the solve
+def summary(record) -> str             # "<KIND>; tried linear_eta 1, ..., 0.0625; min margin -31.6 after 50 sweeps"
+def finite_margins(margins) -> (list[float | None], float | None)   # non-finite as None; min of the finite ones
+def code_version() -> str | None       # `git rev-parse --short HEAD` (+ "-dirty" from `git status --porcelain
+                                       # --untracked-files=no`), GIT_OPTIONAL_LOCKS=0 (no index.lock); None without git
+# fct/meanfield.py
+NO_SADDLE_REASONS = SPATIAL_RETRY_REASONS
 class NoSaddleError(UnconvergedSolveError): record: dict    # pickles with its record
-# no_saddle.json (JSON, indent 1):
-#   outcome "no normalisable saddle"; kind (IterationFailure name); message; dampings (tried, in order);
-#   margins (per layer, min_q lambda_min(I + lambda_q S T S) at the last accepted sweep of the last attempt,
-#   `lin.saddle_margins`; [] if none was accepted); min_margin (None then); sweeps (accepted, last attempt);
+def no_saddle_path(cache_dir) -> Path; no_saddle_summary = no_saddle.summary
+def no_saddle_state(cache_dir, cfg) -> "absent" | "current" | "outdated" | "stale"   # under theory_hash and cfg's record
+def current_no_saddle(cache_dir, cfg) -> dict | None   # StaleCacheError for a record that is not current
+# no_saddle.json:
+#   outcome; kind (IterationFailure name); message; dampings (tried, in order); margins (per layer,
+#   min_q lambda_min(I + lambda_q S T S) at the last accepted sweep of the last attempt, `lin.saddle_margins`; a
+#   non-finite one as null); min_margin (the smallest finite one, or null); sweeps (accepted, last attempt);
 #   config_hash (the solve's key: theory_hash, = meanfield_hash at B = 1); the record a final.pt carries
 #   (action_version, n_points, gamma, the constants, readout_gain while the cfg leaves alpha or c to it);
-#   spatial_version (SPATIAL_MEANFIELD_VERSION); code_version (`git describe --always --dirty` of fct, None outside git)
-def no_saddle_path(cache_dir) -> Path; def read_no_saddle(path) -> dict   # ValueError if not such a record
-def current_no_saddle(cache_dir, cfg) -> dict | None   # the record under theory_hash and cfg's record; StaleCacheError if of another config
-def no_saddle_summary(record) -> str   # "<KIND>; tried linear_eta 1, ..., 0.0625; min margin -31.6 after 50 sweeps"
+#   reach_version; start ("prior (cold)"); solver (cfg.meanfield.solver, model_dump(mode="json"));
+#   spatial_version (SPATIAL_MEANFIELD_VERSION); code_version
 ```
 
-- Cache: the record is keyed like a final.pt (the solve's config hash and record), so a changed config makes it stale
-  (`exp status` "stale", `run_setting` and the loaders StaleCacheError). Training the net or growing the ensemble does
-  not: the theory, which has no saddle, depends on neither. A later solve of the same key raises NoSaddleError from the
-  record without solving; `retry_no_saddle=True` (`solve`, `run_meanfield`, `run_theory_meanfield`, `run_setting`;
-  `--retry-no-saddle` on `fct solve` and `fct exp run`) solves again, and the outcome replaces the record (a final.pt
-  removes it).
+- Cache: the record is keyed like a final.pt (the solve's config hash and record) and by the reach version. A changed
+  config makes it stale (`exp status` "stale"; `run_setting` and the loaders StaleCacheError, `run_setting`'s naming
+  the file to delete). A record of another reach version is "stale" in the status and for the loaders, and
+  `run_setting` (and `solve`) solve the setting again, logged. Training the net or growing the ensemble does not make
+  a record stale: the theory depends on neither.
+- A later solve of the same key raises NoSaddleError from the record without solving; `retry_no_saddle=True`
+  (`solve`, `run_meanfield`, `run_theory_meanfield`, `run_setting`; `--retry-no-saddle` on `fct solve` and
+  `fct exp run --stage solve`, refused for the train stage; `FCT_RETRY_NO_SADDLE=1` for `jobs/fct_solve.sh`) solves
+  again. A solve that starts removes the record, so it never outlives a retry that ends in another error.
+- final.pt wins: a record beside a final.pt (a solve cut short between writing the one and removing the other) is
+  ignored by the status, the loaders and the ring view, and the solve's cached path removes it.
 - Loaders: without a final.pt, `load_meanfield`, `load_spatial_meanfield` and `load_theory_meanfield` raise
   NoSaddleError with the record (accepted under the loader's key or `theory_hash`) instead of FileNotFoundError.
 - exp: `setting_status(..., "solve")` is "no-saddle" (`exp status` counts it apart: "..., N no-saddle"). `run_setting`
-  logs one line, "setting i: no normalisable saddle point (<summary>); recorded in <path>", and returns normally, so
-  `exp run` (with or without --index) and `fct solve` exit 0 for it: it is a result. A recorded setting is skipped
-  ("...; skipped (--retry-no-saddle solves it again)").
+  logs one line, "setting i: no saddle reached from the prior by the damping back-off (<summary>); recorded in
+  <path>", and returns True (False otherwise), so `exp run` (with or without --index) and `fct solve` exit 0 for it: it
+  is a result. A recorded setting is skipped ("...; skipped (--retry-no-saddle solves it again)"). `exp run` without
+  --index ends with "k of n settings: no saddle reached ...: [indices]" when there are such settings.
 
 ## ansatz_meanfield.py (the ansatz-restricted linear saddle point)
 
@@ -1632,7 +1663,7 @@ def get_setting(exp, index) -> Setting                 # ExpError (a ValueError)
 def setting_dir(root, setting) -> Path                   # ROOT / setting.relpath (see Layout)
 def data_config(exp, task) -> DataConfig               # D_in from data.task_dims (2*G*G, 81, or n_features), never repeated in the experiment
 def setting_config(exp, setting) -> Config             # base config for the setting's task (net seed = seeds.net, monitor_* from the experiment) with each axis value written over it
-def setting_status(root, exp, setting, stage="train") -> "done" | "partial" | "missing" | "stale" | "unhealthy" | "malformed" | "no-saddle"   # (the last three for the solve stage only; no-saddle: meanfield/no_saddle.json under the solve's key and record, "No normalisable saddle point: a recorded result") stage "train": done = train/final.pt exists with the config hash of this setting (data, net, train, loss version; only the hash is read); stage "solve": the same for meanfield/final.pt and the hash of data, net, train, meanfield (what run_meanfield writes; for an ensemble, net.B > 1, `theory_hash`, the hash at net.B = 1, and a trained ensemble never makes it stale); stale = a final.pt with another hash, or an unreadable one; partial = a ckpt_*.pt but no final.pt, or (train) a final.pt of fewer members than net.B written under this config with that smaller B (an extended experiment; "Growing an ensemble"); done (train) also needs net.B members, and a final.pt of more is stale; missing otherwise (so also a run that has not yet reached its first checkpoint). The stages are independent: a solve is stale when the solver or the training config changed, a trained net never when only the solver did
+def setting_status(root, exp, setting, stage="train") -> "done" | "partial" | "missing" | "stale" | "unhealthy" | "malformed" | "no-saddle"   # (the last three for the solve stage only; no-saddle: a current meanfield/no_saddle.json without a final.pt, "No saddle reached: a recorded result"; a record of another config or reach version is stale) stage "train": done = train/final.pt exists with the config hash of this setting (data, net, train, loss version; only the hash is read); stage "solve": the same for meanfield/final.pt and the hash of data, net, train, meanfield (what run_meanfield writes; for an ensemble, net.B > 1, `theory_hash`, the hash at net.B = 1, and a trained ensemble never makes it stale); stale = a final.pt with another hash, or an unreadable one; partial = a ckpt_*.pt but no final.pt, or (train) a final.pt of fewer members than net.B written under this config with that smaller B (an extended experiment; "Growing an ensemble"); done (train) also needs net.B members, and a final.pt of more is stale; missing otherwise (so also a run that has not yet reached its first checkpoint). The stages are independent: a solve is stale when the solver or the training config changed, a trained net never when only the solver did
 def exp_hash(exp) -> str                               # short hash of the built values of every axis (so [0, 1e-3] == [0.0, 1e-3]) plus the base task unless data.task is an axis; stored in setting.json
 def read_setting(directory, exp) -> {"index", "exp_hash", "axes"}   # a setting directory's setting.json; ExpError naming the directory if it was written under another experiment or has no exp hash
 def built_values(exp) -> {axis: [values as the built Config holds them]}   # used by exp_hash and the directory labels, so a value has one spelling in both
@@ -1641,7 +1672,7 @@ def find_setting_dir(root, exp, values) -> Path         # the one run setting of
 def setting_members(root, exp, setting) -> int | None   # members of train/final.pt (1 for a single network); None without a readable one
 def extend_experiment(root, by) -> ExpConfig            # rewrite exp.json with B + by (and, on the first extension only, base_B = the B before it) and return it; trains nothing (run_setting does); ExpError, exp.json unchanged, for by < 1, a net.B axis, or any partial setting (train)
 def has_settings(root) -> bool                            # ROOT already holds a setting directory; `exp init` refuses to write a new exp.json there without --force
-def run_setting(exp, index, root, log=print, stage="train", retry_no_saddle=False) -> None
+def run_setting(exp, index, root, log=print, stage="train", retry_no_saddle=False) -> bool   # True: no saddle reached
     # first validates/writes config.json and setting.json (ExpError if an existing one differs in data, net, train or the like: the experiment changed
     # under existing artefacts; this check comes BEFORE the done check, so a changed experiment raises even for a done setting; only the meanfield section
     # and net.B may differ (net.B as "Growing an ensemble" says), and config.json is then updated to the experiment's, so `python -m fct solve DIR` solves what the experiment does),
@@ -1659,8 +1690,9 @@ def run_setting(exp, index, root, log=print, stage="train", retry_no_saddle=Fals
     #     config.json is rewritten (atomically, save_config writes a .tmp sibling and renames it) BEFORE the stale check, so even a stale solve's
     #     config.json already holds the experiment's current meanfield
     #     An InadequateSamplerError (importance sampling below the ESS floor) propagates and leaves no final.pt
-    #   stage "solve", either: a NoSaddleError is logged in one line and returns normally (it is recorded in
-    #     meanfield/no_saddle.json); a "no-saddle" setting is skipped with a note unless retry_no_saddle
+    #   stage "solve", either: a NoSaddleError is logged in one line and returns True (it is recorded in
+    #     meanfield/no_saddle.json); a "no-saddle" setting is skipped with a note unless retry_no_saddle; a
+    #     record of another reach version is solved again; a stale record raises StaleCacheError naming the file
 ```
 
 CLI: `python -m fct exp init ROOT --preset lambda_exp [--axis net.L=[1,2,3]] [--set N=64 --set n_epochs=2000 ...]`. With any `--set` or `--axis` the description becomes `Preset 'NAME' with overrides: --set a.b=1; --axis c.d=[...]` (each override as given, `--set`s first); without, the preset's description is kept. The format is written and read back by one pair in `fct/exp.py`, `derived_description` and `parse_derived_description` (-> `Overrides(preset, sets, axes)`, None for any other text). `--preset` lists the files of `fct/presets` in `--help`, read lazily so that a broken folder fails only `exp init`.
@@ -1923,7 +1955,7 @@ style; a diverged run is a red cross at the top of its panel.
 ```
 python -m fct init CACHE_DIR [--set data.P=512 --set net.L=2 ...]   # writes config.json from defaults; refuses to overwrite unless --force
 python -m fct train CACHE_DIR                                        # builds the monitor of train.monitor_kind (lazily, at its first call) when train.monitor_int > 0
-python -m fct solve CACHE_DIR [--retry-no-saddle]   # no normalisable saddle: one line, recorded, exit 0
+python -m fct solve CACHE_DIR [--retry-no-saddle]   # no saddle reached by the back-off: one line, recorded, exit 0
 python -m fct plot CACHE_DIR [--which all|learning|representation|neurons|training|solver|kernels]   # result-dependent figures -> CACHE_DIR/figures/
 python -m fct plot-example CACHE_DIR                                 # result-independent figure
 
@@ -1931,7 +1963,7 @@ python -m fct exp init ROOT [--preset tiny|full] [--set n_epochs=100 ...] [--for
 python -m fct exp list ROOT      # "<index> <task>/L{L}_{phi}_r{rate}" per setting
 python -m fct exp count ROOT     # 36
 python -m fct exp status ROOT [--stage train|solve]   # "<index> done|partial|missing|stale <members>/<B> <dir>" per setting (members of train/final.pt, "-" without one; B the setting's net.B; a solve may also be unhealthy, malformed or no-saddle), then "N done, N partial, N missing, N stale" (+ ", N unhealthy", ", N malformed", ", N no-saddle" when nonzero); with --stage solve, a last line names the ensemble settings (net.B > 1), whose solve is the theory alone
-python -m fct exp run ROOT [--index i] [--stage train|solve] [--retry-no-saddle]   # train (default) or solve setting i (a SLURM array task); without --index, all settings in order; trains the members an extended setting lacks; a setting with no normalisable saddle point is recorded and exits 0, and is skipped later unless --retry-no-saddle
+python -m fct exp run ROOT [--index i] [--stage train|solve] [--retry-no-saddle]   # train (default) or solve setting i (a SLURM array task); without --index, all settings in order; trains the members an extended setting lacks; a setting whose solve reaches no saddle point from the prior by the damping back-off is recorded and exits 0, and is skipped later unless --retry-no-saddle (solve stage only)
 python -m fct exp extend ROOT --by K   # rewrite exp.json with B + K ("wrote ...: B 2 -> 5; ..."); refusals (K < 1, a net.B axis, a partial setting) are one stderr line, exit 1
 ```
 
