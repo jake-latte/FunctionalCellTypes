@@ -1199,8 +1199,17 @@ kernels C = Phi.
 Cost per sweep and layer: one eigh of Sigma_l, a Cholesky and its inverse batched over the k distinct eigenvalues on
 r x r blocks (memory and time linear in k), one batched solve for (b_K), one eigh of C_L for (c_K). A spectrum spanning
 many decades can defeat the default damping (eta = 1): the iteration raises LinearIterationError although a
-normalisable saddle point exists, and a smaller linear_eta converges (pinned in tests/test_linear_spatial.py; the
-solve from a config backs off, below).
+normalisable saddle point exists, and a smaller linear_eta converges (pinned in tests/test_linear_spatial.py). That
+failure is the non-normalisable window (below), which the back-off of the solve from a config does not retry.
+
+```python
+class IterationFailure(enum.Enum)   # LinearIterationError.reason: PRIOR_NOT_NORMALISABLE (Phi_hat = 0), DAMPING_FLOOR
+    # (eta below eta_min on non-normalisable trial tilts), RESIDUAL_ROSE (eta below eta_min on a rising residual),
+    # NOT_NORMALISABLE_WINDOW (MAX_INF_IN_WINDOW of the last INF_WINDOW sweeps), SWEEP_CAP, NON_FINITE_RESIDUAL;
+    # ansatz_meanfield raises the same kinds. LinearIterationError(message, reason); Reference.reason when the Y = 0 solve failed
+def saddle_margins(prob, point) -> np.ndarray   # (L,) min over modes of lambda_min(I + lambda S T S) at (Phi, G(Phi)), range block;
+    # without spatial kernels the one mode lambda = 1; a diagnostic (<= 0: not normalisable)
+```
 
 def readout_predictor(prob, C_last) -> Tensor   # (P, D_out) the posterior mean of a readout of covariance K_out (x) C_L,
     # ridge alpha: output o of Y U_out is mu_o C_L A_o y_o, rotated back; without spatial kernels Phi_L (alpha I + Phi_L)^-1 Y
@@ -1224,6 +1233,11 @@ class SpatialRecord: C (L, P, P); hidden: tuple[Spectrum, ...]; output_eigvals (
     # final.pt's "spatial" entry (to_payload / from_payload); per-mode blocks are not saved
 def load_spatial_meanfield(cache_dir, cfg, device, allow_unhealthy=False, log=print) -> SpatialRecord   # load_meanfield's checks
 def spatial_dampings(settings) -> list[float]   # linear_eta, linear_eta / 2, ..., / 2**SPATIAL_ETA_HALVINGS (4), none below eta_min
+def backed_off(settings, attempt: Callable[[IterationSettings], T], log, what="exact linear solve") -> tuple[T, float]
+    # attempt at each damping in turn; retried only on SPATIAL_RETRY_REASONS = {DAMPING_FLOOR, RESIDUAL_ROSE}, logged
+    # "<what> failed at linear_eta=...; halving linear_eta"; any other failure, or the last damping's, re-raised with a
+    # note "<reason>; tried linear_eta ..."
+def spatial_reference(problem, settings, log) -> tuple[Reference, float | None]   # the Y = 0 solve backed off, and its damping
 ```
 
 - What is saved: final.pt's "Phi" is the plain kernel, where an isotropic solve saves its Phi, so every reader that
@@ -1233,15 +1247,24 @@ def spatial_dampings(settings) -> list[float]   # linear_eta, linear_eta / 2, ..
   of C (the iterated order parameter; the learned-part flag stays on C, `SpatialRecord.learned_part_of`); s_det is
   (gamma / 2 D_out) sum_o ln det(I + mu_o C_L / alpha) (`readout_determinant`, of C); train_mse_theory is that of
   `readout_predictor` at C_L (the readout sees K_out (x) C_L); align_net / dist_net compare the plain Phi with the
-  net's kernels; the on_outer snapshot carries the plain Phi and G(Phi). `fct.ansatz_meanfield` (isotropic) refuses a
+  net's kernels; the on_outer snapshot carries the plain Phi and G(Phi) (`OuterSnapshot.spatial` True, so
+  `exemplar.live_figures` labels the tilt C-hat). `fct.ansatz_meanfield` (isotropic) refuses a
   spatial problem (`refuse_spatial`), and so does `linear_variants_view.solve_meanfield` through it.
-- Damping back-off (`_solve_spatial`): a data solve that raises LinearIterationError is retried at each of
-  `spatial_dampings` in turn; each failure is logged ("halving linear_eta"), the history is the converged attempt's
-  (its exact_eta shows the damping), and UnconvergedSolveError carries the last failure and the dampings tried. The
-  Y = 0 reference backs off on its own; its failures before the last are logged, the last warned about. Deterministic,
-  so the dampings used are recorded but not hashed. The isotropic solve does not back off (bit-for-bit unchanged).
-- Hash: `fct.config.SPATIAL_MEANFIELD_VERSION` (1) enters the meanfield hash only when `spatial` is set, so a fix to the
-  spatial solve can invalidate spatial solves alone; no hash of a config without a spatial section moved. final.pt of
+- Damping back-off (`_solve_spatial`, `backed_off`): a data solve that stops at its damping floor (DAMPING_FLOOR or
+  RESIDUAL_ROSE) is retried at the next of `spatial_dampings`; each retry is logged ("halving linear_eta"), the
+  history is the converged attempt's (its exact_eta shows the damping), and UnconvergedSolveError names the failure's
+  kind and the dampings tried. Not retried: the sweep cap (a smaller damping only converges more slowly), a prior that
+  is not normalisable (independent of the damping), the non-normalisable window (it counts sweeps) and a non-finite
+  residual. The Y = 0 reference backs off by the same rule (`spatial_reference`), warned about once if it fails.
+  Deterministic, so the dampings used are recorded but not hashed. on_outer sees the sweeps of failed attempts too. The
+  isotropic solve does not back off (bit-for-bit unchanged).
+- Hash: `fct.config.SPATIAL_MEANFIELD_VERSION` (1) enters the meanfield hash only when `spatial` is set and the solve is
+  exact linear (`is_exact_linear`: the sampled solver refuses the spatial prior), so a fix to the spatial solve can
+  invalidate spatial solves alone; no other hash moved.
+- `scripts/spatial_meanfield_table.py [--preset NAME ...] [--timeout S]` solves the phi = id settings of the spatial
+  presets (all settings "as id" for a preset without one) at their real sizes through `config_linear_problem` and the
+  back-off, one process per setting killed after S seconds (600), and prints a markdown table: outcome or failure
+  kind, the damping used, sweeps, seconds and the smallest `saddle_margins` at the last accepted sweep. final.pt of
   a spatial solve read without spatial kernels (or the reverse) is a StaleCacheError (`_check_spatial_matches`).
 
 ## ansatz_meanfield.py (the ansatz-restricted linear saddle point)

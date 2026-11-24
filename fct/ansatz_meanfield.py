@@ -305,20 +305,23 @@ def _damped_sweep(
     """One accepted sweep from `here`: (point, η, times η was halved before), halving η until the
     new tilts are normalisable and `_acceptable` takes the step. LinearIterationError below
     eta_min."""
-    n_halved, why = 0, ""
+    n_halved, why, reason = 0, "", lin.IterationFailure.DAMPING_FLOOR
     while eta >= settings.eta_min:
         try:
             there = _evaluate(mp, here.h + eta * (here.h_new - here.h))
         except lin.NotNormalisable as err:
             why = f"the tilts were not normalisable in layer {err.layer}"
+            reason = lin.IterationFailure.DAMPING_FLOOR
         else:
             if _acceptable(float(there.resid.max()), bound, settings.tol):
                 return there, eta, n_halved
             why = f"the residual rose to {there.resid.max():.3g}"
+            reason = lin.IterationFailure.RESIDUAL_ROSE
         eta, n_halved = eta / 2, n_halved + 1
     raise lin.LinearIterationError(
         f"ansatz solve: the damping fell below eta_min={settings.eta_min:g} ({why}; residual "
-        f"{here.resid.max():.3g})"
+        f"{here.resid.max():.3g})",
+        reason,
     )
 
 
@@ -329,7 +332,8 @@ def _start(mp: ModeProblem, P: int) -> _Point:
     except lin.NotNormalisable as err:
         raise lin.LinearIterationError(
             f"ansatz solve: the prior (h = 0) is not normalisable in layer {err.layer} "
-            f"(rate_tilt={mp.lam:g}, margin {err.margin:.3g})"
+            f"(rate_tilt={mp.lam:g}, margin {err.margin:.3g})",
+            lin.IterationFailure.PRIOR_NOT_NORMALISABLE,
         ) from None
 
 
@@ -339,7 +343,8 @@ def _check_infinite(flags: deque[bool], k: int) -> None:
     if sum(flags) >= lin.MAX_INF_IN_WINDOW:
         raise lin.LinearIterationError(
             f"ansatz solve: the tilts the kernels imply were not normalisable in {sum(flags)} of "
-            f"the last {len(flags)} sweeps (at sweep {k})"
+            f"the last {len(flags)} sweeps (at sweep {k})",
+            lin.IterationFailure.NOT_NORMALISABLE_WINDOW,
         )
 
 
@@ -366,7 +371,8 @@ def _iterate(mp: ModeProblem, P: int, settings: lin.IterationSettings) -> tuple[
             return here, history
     raise lin.LinearIterationError(
         f"ansatz solve: not converged after max_sweeps={settings.max_sweeps} sweeps (residual "
-        f"{here.resid.max():.3g}, damping {eta:g}, tol={settings.tol:g})"
+        f"{here.resid.max():.3g}, damping {eta:g}, tol={settings.tol:g})",
+        lin.IterationFailure.SWEEP_CAP,
     )
 
 

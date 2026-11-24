@@ -118,10 +118,12 @@ def example_outputs_of(net: MLP, dataset: Dataset) -> ExampleOutputs:
 def live_figures(snapshot: OuterSnapshot) -> list[Figure]:
     """The live figures of one snapshot: the kernels Φ_l and Φ̂_l, solver health and, for a
     sampled solve, sampler health (layers counted from 1 in all three). The exact linear solve
-    has no sampler, so it gets the first two."""
+    has no sampler, so it gets the first two. With spatial kernels the tilt is labelled Ĉ: it is
+    conjugate to the K-weighted C, not to the plain Φ drawn beside it."""
     step = snapshot.outer
+    tilt = "Ĉ (tilt of C)" if snapshot.spatial else "Φ̂"
     figures = [
-        fig_layer_kernels({"Φ": snapshot.Phi, "Φ̂": snapshot.Phi_hat}, title=f"outer step {step}"),
+        fig_layer_kernels({"Φ": snapshot.Phi, tilt: snapshot.Phi_hat}, title=f"outer step {step}"),
         fig_solver_health(snapshot.history),
     ]
     if any(key in snapshot.history for key in SAMPLER_HEALTH_KEYS):
@@ -178,7 +180,8 @@ def final_figures(result: SolveResult) -> list[Figure]:
     """The live figures of the finished solve (also what a loaded, already finished solve shows,
     since it runs no steps and so never calls the callback)."""
     step = int(result.history["outer_step"][-1])
-    return live_figures(OuterSnapshot(step, result.history, result.Phi, result.Phi_hat))
+    spatial = result.spatial is not None
+    return live_figures(OuterSnapshot(step, result.history, result.Phi, result.Phi_hat, spatial))
 
 
 def kernel_comparison(result: SolveResult, net: MLP, dataset: Dataset, cfg: Config) -> Figure:

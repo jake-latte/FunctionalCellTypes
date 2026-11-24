@@ -741,7 +741,9 @@ def test_a_failed_reference_solve_is_warned_about_and_leaves_the_learned_part_un
 
     def no_prior(reduced, settings, on_sweep=None):
         if torch.count_nonzero(reduced.Y) == 0:
-            raise lin.LinearIterationError("the test's Y = 0 solve fails")
+            raise lin.LinearIterationError(
+                "the test's Y = 0 solve fails", lin.IterationFailure.SWEEP_CAP
+            )
         return real(reduced, settings, on_sweep)
 
     monkeypatch.setattr(lin, "_iterate", no_prior)

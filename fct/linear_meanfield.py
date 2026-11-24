@@ -118,6 +118,7 @@ the Y = 0 reference and the learned part carry over unchanged; (c_K) is one eigh
 which every A_o is diagonal (`spatial_last_tilt`).
 """
 
+import enum
 import warnings
 from collections import deque
 from collections.abc import Callable, Sequence
@@ -187,11 +188,38 @@ class ReferenceSolveFailedWarning(RuntimeWarning):
     """The Y = 0 solve did not converge, so the learned part is undefined (NaN)."""
 
 
+class IterationFailure(enum.Enum):
+    """Why the iteration stopped short of the saddle point (`LinearIterationError.reason`)."""
+
+    # Φ̂ = 0 is not normalisable (a negative rate tilt): no damping changes that
+    PRIOR_NOT_NORMALISABLE = "prior not normalisable"
+    # η fell below eta_min while the trial tilts were not normalisable
+    DAMPING_FLOOR = "damping floor"
+    # η fell below eta_min while the trial sweeps raised the residual
+    RESIDUAL_ROSE = "residual rose"
+    # MAX_INF_IN_WINDOW of the last INF_WINDOW accepted sweeps had non-normalisable tilts G(Φ)
+    NOT_NORMALISABLE_WINDOW = "not normalisable in the window"
+    # max_sweeps sweeps without converging
+    SWEEP_CAP = "sweep cap"
+    # the fixed-point residual G(Φ) - Φ̂ was not finite
+    NON_FINITE_RESIDUAL = "non-finite residual"
+
+
 class LinearIterationError(RuntimeError):
     """The damped iteration did not reach the saddle point: the prior is not normalisable, the
-    damping fell below its floor, the sweep cap was reached, or the tilts kept failing to be
-    normalisable (`_check_infinite_residuals`). `fct.meanfield` reports it as an
+    damping fell below its floor (on non-normalisable tilts, or on a rising residual), the sweep
+    cap was reached, the tilts kept failing to be normalisable (`_check_infinite_residuals`), or
+    the residual was not finite. `reason` (`IterationFailure`) says which, for callers that
+    treat them differently (`fct.meanfield` retries the spatial solve on the damping-floor kinds
+    alone); the message says it to a person. `fct.meanfield` reports it as an
     UnconvergedSolveError."""
+
+    def __init__(self, message: str, reason: IterationFailure):
+        super().__init__(message)
+        self.reason = reason
+
+    def __reduce__(self):
+        return type(self), (str(self), self.reason)
 
 
 class NotNormalisable(ArithmeticError):
@@ -611,6 +639,18 @@ def _per_mode(spec: Spectrum, power: int) -> torch.Tensor:
     return (spec.weights * spec.values**power)[:, None, None]
 
 
+def _mode_matrices(
+    Sigma: torch.Tensor, Chat: torch.Tensor, spec: Spectrum, rate_tilt: float
+) -> tuple[torch.Tensor, torch.Tensor]:
+    """S = Σ^½ and M_k = I + λ_k S T_k S (k, n, n), T_k = λ_k Ĉ + λ_r I, for every distinct λ_k
+    of `spec`: the matrices whose positive definiteness is mode k's normalisability."""
+    S = _psd_sqrt(Sigma)
+    lam = spec.values[:, None, None]
+    eye = torch.eye(S.shape[0], dtype=S.dtype, device=S.device)
+    # λ S T_k S = λ² S Ĉ S + λ λ_r S²: the two n × n products once, not once per mode
+    return S, _sym(eye + lam * (lam * (S @ Chat @ S) + rate_tilt * (S @ S)))
+
+
 def _mode_inverses(
     Sigma: torch.Tensor, Chat: torch.Tensor, spec: Spectrum, rate_tilt: float, layer: int
 ) -> tuple[torch.Tensor, torch.Tensor]:
@@ -618,11 +658,7 @@ def _mode_inverses(
     distinct λ_k of `spec`: one eigh (for S), then one Cholesky batched over the modes, which
     decides normalisability: NotNormalisable (naming `layer` and the smallest λ_min(M_k) over the
     modes that fail) unless every mode is normalisable."""
-    S = _psd_sqrt(Sigma)
-    lam = spec.values[:, None, None]
-    eye = torch.eye(S.shape[0], dtype=S.dtype, device=S.device)
-    # λ S T_k S = λ² S Ĉ S + λ λ_r S²: the two n × n products once, not once per mode
-    M = _sym(eye + lam * (lam * (S @ Chat @ S) + rate_tilt * (S @ S)))
+    S, M = _mode_matrices(Sigma, Chat, spec, rate_tilt)
     chol, info = torch.linalg.cholesky_ex(M)
     failed = info != 0
     if failed.any():
@@ -810,6 +846,27 @@ def spatial_solution(prob: LinearProblem, point: Point) -> SpatialSolution:
     return SpatialSolution(lift(torch.stack(C)), lift(torch.stack(Phi)), basis.V_r, tuple(modes))
 
 
+def saddle_margins(prob: LinearProblem, point: Point) -> np.ndarray:
+    """Per layer, the smallest λ_min(I + λ_q S T_{l,q} S) over the spatial modes at the saddle
+    candidate of `point` (prior from point.Phi, tilts G(Φ) = point.Phi_hat_new; without spatial
+    kernels the one mode λ = 1, λ_min(I + S T S)), on the range block: how far the candidate is
+    from losing normalisability (≤ 0: it has lost it). A diagnostic, off the iteration's path.
+    `point` is lifted (P × P), as `solve_linear` and `on_sweep` give it."""
+    reduced, basis = reduce(prob)
+    if reduced.spatial is None:
+        reduced = replace(
+            reduced, spatial=_isotropic_kernels(prob.L, prob.Y.shape[1], prob.Phi0.device)
+        )
+    V = basis.V_r
+    Phi, G = V.mT @ point.Phi @ V, V.mT @ point.Phi_hat_new @ V
+    margins = []
+    for l in range(prob.L):
+        spec = reduced.spatial.hidden[l]
+        _, M = _mode_matrices(prior_cov(reduced, l, Phi), G[l], spec, prob.rate_tilt)
+        margins.append(torch.linalg.eigvalsh(M)[:, 0].min().item())
+    return np.array(margins)
+
+
 def _relative_change(new: torch.Tensor, ref: torch.Tensor) -> np.ndarray:
     """||new_l - ref_l|| / ||ref_l|| per layer; where ref_l = 0 the plain ||new_l||."""
     norm = torch.linalg.matrix_norm(ref)
@@ -912,7 +969,8 @@ def _check_infinite_residuals(flags: deque[bool], point: Point, k: int) -> None:
         f"exact linear solve: the tilts the kernels imply were not normalisable in {n_inf} "
         f"of the last {len(flags)} sweeps (MAX_INF_IN_WINDOW={MAX_INF_IN_WINDOW}); at sweep {k} "
         f"in layer(s) {layers} (smallest eigenvalue of I + S T S {point.margin:.3g}), so the "
-        "iteration from the prior does not reach the saddle point"
+        "iteration from the prior does not reach the saddle point",
+        IterationFailure.NOT_NORMALISABLE_WINDOW,
     )
 
 
@@ -922,22 +980,25 @@ def damped_sweep(
     """One accepted sweep from `here`, halving η until the new tilts are normalisable in every
     layer and `_acceptable` takes the step (bound: the largest residual of the last
     RESID_WINDOW accepted sweeps). LinearIterationError once η would fall below eta_min."""
-    n_halved, why = 0, ""
+    n_halved, why, reason = 0, "", IterationFailure.DAMPING_FLOOR
     while eta >= settings.eta_min:
         try:
             there = evaluate(prob, here.Phi_hat + eta * (here.Phi_hat_new - here.Phi_hat))
         except NotNormalisable as err:
             why = f"the tilts were not normalisable in layer {err.layer}"
+            reason = IterationFailure.DAMPING_FLOOR
         else:
             if _acceptable(there, bound, settings.tol):
                 step = _relative_change(there.Phi, here.Phi) / eta
                 return Sweep(there, step, eta, n_halved)
             why = f"the residual rose to {there.resid.max():.3g}"
+            reason = IterationFailure.RESIDUAL_ROSE
         eta, n_halved = eta / 2, n_halved + 1
     raise LinearIterationError(
         f"exact linear solve: the damping fell below linear_eta_min={settings.eta_min:g} "
         f"({why}; residual {here.resid.max():.3g}), so the iteration from the prior did not "
-        "reach the saddle point"
+        "reach the saddle point",
+        reason,
     )
 
 
@@ -954,7 +1015,8 @@ def _start(prob: LinearProblem) -> Point:
         raise LinearIterationError(
             f"exact linear solve: the prior (Phi_hat = 0) is not normalisable in layer "
             f"{err.layer}: I + rate_tilt Sigma is not positive definite "
-            f"(rate_tilt={prob.rate_tilt:g})"
+            f"(rate_tilt={prob.rate_tilt:g})",
+            IterationFailure.PRIOR_NOT_NORMALISABLE,
         ) from None
 
 
@@ -973,7 +1035,8 @@ def _step_of(point: Point) -> Step:
         raise LinearIterationError(
             "exact linear solve: the fixed-point residual G(Φ) - Φ̂ is not finite (the tilts "
             f"G(Φ) have {(~torch.isfinite(point.Phi_hat_new)).sum().item()} non-finite entries), "
-            "so the iteration cannot continue"
+            "so the iteration cannot continue",
+            IterationFailure.NON_FINITE_RESIDUAL,
         )
     return point.Phi_hat, residual
 
@@ -1120,7 +1183,8 @@ def _iterate(
     raise LinearIterationError(
         f"exact linear solve: not converged after linear_max_sweeps={settings.max_sweeps} "
         f"sweeps (residual {here.resid.max():.3g}, kernel change per unit damping "
-        f"{sweep.step.max():.3g}, damping {eta:g}; linear_tol={settings.tol:g})"
+        f"{sweep.step.max():.3g}, damping {eta:g}; linear_tol={settings.tol:g})",
+        IterationFailure.SWEEP_CAP,
     )
 
 
@@ -1141,13 +1205,15 @@ def lift(prob: LinearProblem, basis: Basis, sweep: Sweep) -> Sweep:
 @dataclass(frozen=True)
 class Reference:
     """The saddle point without data: its kernels (P × P per layer, None if the Y = 0 solve did
-    not converge), its sweeps, why it failed ("" if it did not), and its error estimate
-    (`solver_error` of its last sweep; NaN only if it failed, ValueError otherwise)."""
+    not converge), its sweeps, why it failed ("" if it did not, and the `IterationFailure` as
+    `reason`), and its error estimate (`solver_error` of its last sweep; NaN only if it failed,
+    ValueError otherwise)."""
 
     Phi: torch.Tensor | None
     n_sweeps: int
     failure: str = ""
     error: float = float("nan")
+    reason: IterationFailure | None = None
 
     def __post_init__(self) -> None:
         if self.Phi is not None and np.isnan(self.error):
@@ -1172,7 +1238,7 @@ def reference_saddle(
             stacklevel=2,
         )
         say(f"Y = 0 reference solve failed: {err}")
-        return Reference(None, n_sweeps[0], str(err))
+        return Reference(None, n_sweeps[0], str(err), reason=err.reason)
     say(f"Y = 0 reference solve converged in {n_sweeps[0]} sweeps")
     return Reference(lift_kernels(basis, last.point.Phi), n_sweeps[0], error=solver_error(last))
 

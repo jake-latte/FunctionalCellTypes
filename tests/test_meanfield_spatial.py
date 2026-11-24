@@ -18,6 +18,7 @@ References, none of them the wiring under test:
 
 import dataclasses
 import json
+import pickle
 import warnings
 
 import numpy as np
@@ -83,15 +84,20 @@ def direct(cfg: Config, ds: Dataset, n_points: int | None = None) -> lin.Spatial
     """The reference: the spectral problem built here from the inputs and the network's
     constants, solved and read without `fct.meanfield`'s wiring."""
     n = cfg.data.P if n_points is None else n_points
+    D_out = ds.y.shape[1]
     inputs = sm.spatial_meanfield_inputs(cfg, ds, n)
-    k = mf.network_constants(cfg.train.beta, cfg.train.weight_lambda, cfg.train.rate_lambda, n,
-                             ds.y.shape[1], mf.action_readout_gain(cfg.net.readout, ds.y.shape[1]))  # fmt: skip
+    gain = mf.action_readout_gain(cfg.net.readout, D_out)
+    train = cfg.train
+    k = mf.network_constants(train.beta, train.weight_lambda, train.rate_lambda, n, D_out, gain)
     prob = lin.LinearProblem(
-        Phi0=inputs.Phi0, Y=ds.y[:n].to(torch.float64), L=cfg.net.L,
-        prior_scale=k["prior_scale"], g=cfg.net.g, alpha=k["alpha"], rate_tilt=k["rate_tilt"],
-        learning_prefactor=k["learning_prefactor"], gamma=ds.y.shape[1] / cfg.net.N,
+        Phi0=inputs.Phi0,
+        Y=ds.y[:n].to(torch.float64),
+        L=cfg.net.L,
+        g=cfg.net.g,
+        gamma=D_out / cfg.net.N,
         spatial=inputs.kernels,
-    )  # fmt: skip
+        **k,
+    )
     settings = lin.IterationSettings(tol=1e-12, eta=1.0, eta_min=1e-6, max_sweeps=10_000)
     with warnings.catch_warnings():
         warnings.simplefilter("ignore", lin.PriorToWorkingPrecisionWarning)
@@ -200,7 +206,18 @@ def test_the_spatial_record_holds_c_the_spectra_the_output_eigenvalues_and_the_d
     assert not hasattr(record, "modes")  # per-mode blocks are not saved
 
 
+def dense_readout_mean(K_out: torch.Tensor, C: torch.Tensor, alpha: float, Y: torch.Tensor):
+    """The posterior mean (P, D_out) of a readout of covariance K_out ⊗ C over the D_out × P
+    outputs and ridge alpha, by one dense solve: (K_out ⊗ C)(K_out ⊗ C + alpha I)⁻¹ vec Y."""
+    P, D_out = Y.shape
+    G = torch.kron(K_out, C)  # vec over (output, point), output-major: Y.T flattened
+    eye = torch.eye(P * D_out, dtype=C.dtype)
+    return (G @ torch.linalg.solve(G + alpha * eye, Y.T.reshape(-1))).reshape(D_out, P).T
+
+
 def test_the_history_compares_the_plain_kernel_with_the_net_and_the_spatial_train_mse(tmp_path):
+    """align_net is of the plain kernel; train_mse_theory is the dense readout's mean at the
+    saved C and the sampled K_out (not `readout_predictor`, the code under test)."""
     cfg = ring(PENALTY)
     ds = dataset_of(cfg)
     net = net_of(cfg, ds)
@@ -211,15 +228,22 @@ def test_the_history_compares_the_plain_kernel_with_the_net_and_the_spatial_trai
     assert result.history["align_net"][-1][0] == pytest.approx(
         kernel_alignment(result.Phi[0], net_Phi[0]), rel=1e-12
     )
-    prob, _ = config_linear_problem(cfg, ds)
-    f = lin.readout_predictor(prob, result.spatial.C[-1])
-    mse = ((prob.Y - f) ** 2).mean().item()
-    assert result.history["train_mse_theory"][-1] == pytest.approx(mse, rel=1e-12)
+    output = sm.spatial_meanfield_inputs(cfg, ds).kernels.output
+    K_out = (output.eigvecs * output.eigvals) @ output.eigvecs.T
+    D_out = ds.y.shape[1]
+    gain = mf.action_readout_gain(cfg.net.readout, D_out)
+    t = cfg.train
+    alpha = mf.network_constants(t.beta, t.weight_lambda, t.rate_lambda, cfg.data.P, D_out, gain)[
+        "alpha"
+    ]
+    Y = ds.y.to(torch.float64)
+    f = dense_readout_mean(K_out, result.spatial.C[-1], alpha, Y)
+    mse = ((Y - f) ** 2).mean().item()
+    assert result.history["train_mse_theory"][-1] == pytest.approx(mse, rel=1e-10)
 
 
 def test_the_readout_predictor_is_the_dense_gaussian_process_mean():
-    """f = (K_out (x) C)(K_out (x) C + alpha I)^-1 vec Y over the D_out x P outputs, for a general
-    K_out; without spatial kernels it is the isotropic kernel predictor."""
+    """For a general K_out; without spatial kernels it is the isotropic kernel predictor."""
     gen = torch.Generator().manual_seed(3)
     P, D_out = 5, 3
     A = torch.randn(P, P, generator=gen, **CPU64)
@@ -230,11 +254,10 @@ def test_the_readout_predictor_is_the_dense_gaussian_process_mean():
     spatial = lin.SpatialKernels(
         hidden=(lin.Spectrum.of(torch.ones(4, **CPU64)),), output=lin.OutputKernel.of(K_out)
     )
-    prob = lin.LinearProblem(Phi0=C, Y=Y, L=1, prior_scale=1.0, g=1.0, alpha=0.3, rate_tilt=0.0,
-                             learning_prefactor=0.5, gamma=0.1, spatial=spatial)  # fmt: skip
-    G = torch.kron(K_out, C)  # vec over (output, point), output-major: Y.T flattened
-    dense = G @ torch.linalg.solve(G + 0.3 * torch.eye(P * D_out, **CPU64), Y.T.reshape(-1))
-    assert rel(lin.readout_predictor(prob, C), dense.reshape(D_out, P).T) < 1e-12
+    constants = {"prior_scale": 1.0, "g": 1.0, "rate_tilt": 0.0, "learning_prefactor": 0.5}
+    prob = lin.LinearProblem(Phi0=C, Y=Y, L=1, alpha=0.3, gamma=0.1, spatial=spatial, **constants)
+    dense = dense_readout_mean(K_out, C, 0.3, Y)
+    assert rel(lin.readout_predictor(prob, C), dense) < 1e-12
     plain = dataclasses.replace(prob, spatial=None)
     assert rel(lin.readout_predictor(plain, C), predictor(plain, C)) < 1e-14
 
@@ -247,19 +270,22 @@ def wide_config_and_inputs(N: int):
     tests: no config gives this spectrum; the config's spatial section marks it as spatial).
     Also the problem at that gamma and the oracle's bases and values."""
     prob, U, x, y, mu, spec = wide_problem()
-    meanfield = MeanFieldConfig(prior_scale=prob.prior_scale, alpha=prob.alpha,
-                                rate_tilt=prob.rate_tilt,
-                                learning_prefactor=prob.learning_prefactor)  # fmt: skip
+    meanfield = MeanFieldConfig(
+        prior_scale=prob.prior_scale,
+        alpha=prob.alpha,
+        rate_tilt=prob.rate_tilt,
+        learning_prefactor=prob.learning_prefactor,
+    )
+    train = TrainConfig(weight_lambda=1.0, rate_lambda=prob.rate_tilt, beta=1.0, optimizer="sgld")
     cfg = Config(
         data=DataConfig(P=6, D_in=6, d=3),
         net=NetConfig(N=N, L=1, phi="id", g=prob.g),
-        train=TrainConfig(weight_lambda=1.0, rate_lambda=prob.rate_tilt, beta=1.0,
-                          optimizer="sgld"),
+        train=train,
         meanfield=meanfield,
         spatial=SpatialConfig(),
         device="cpu",
         dtype="float64",
-    )  # fmt: skip
+    )
     gen = torch.Generator().manual_seed(5)
     ds = Dataset(x=torch.randn(6, 6, generator=gen, **CPU64), y=prob.Y, Q=None, period=None)
     inputs = sm.SpatialMeanfieldInputs(prob.spatial, prob.Phi0, torch.eye(6, **CPU64))
@@ -273,81 +299,121 @@ def with_linear(cfg: Config, **solver) -> Config:
     return cfg.model_copy(update={"meanfield": cfg.meanfield.model_copy(update={"solver": new})})
 
 
-def wide_oracle_C(prob: lin.LinearProblem, oracle) -> torch.Tensor:
-    """C of the wide problem in the shared data basis U, from the scalar oracle."""
+def wide_oracle(prob: lin.LinearProblem, oracle) -> tuple[torch.Tensor, torch.Tensor]:
+    """C and the plain Φ (P × P) of the wide problem at L = 1, from the scalar oracle in the
+    shared data basis U. Data mode p has the prior σ = s0 x_p and tilt ĉ_p, and spatial mode q
+    the second moment λ_q σ / (1 + λ_q σ (λ_q ĉ_p + λ_r)); C is its λ-weighted mean over the
+    modes, Φ its plain mean."""
     U, x, y, mu, spec = oracle
-    constants = (prob.prior_scale, prob.s, prob.alpha, prob.learning_prefactor, prob.rate_tilt,
-                 prob.gamma)  # fmt: skip
-    expected = np.zeros(len(x))
+    constants = (
+        prob.prior_scale,
+        prob.s,
+        prob.alpha,
+        prob.learning_prefactor,
+        prob.rate_tilt,
+        prob.gamma,
+    )
+    C, Phi = np.zeros(len(x)), np.zeros(len(x))
     for p in np.flatnonzero(x > 0):
         y_o = np.array([y[p] if o == p else 0.0 for o in range(len(y))])
-        expected[p] = mode_oracle(x[p], y_o, mu, [spec], 1, *constants)[0][0]
-    return U @ torch.diag(torch.tensor(expected, **CPU64)) @ U.T
+        c, chat = mode_oracle(x[p], y_o, mu, [spec], 1, *constants)
+        sigma = prob.prior_scale * x[p]
+        moment = spec * sigma / (1 + spec * sigma * (spec * chat[0] + prob.rate_tilt))
+        C[p], Phi[p] = c[0], moment.mean()
+        assert abs(np.mean(spec * moment) - C[p]) < 1e-12 * C[p]  # the moments are the oracle's
+
+    def in_basis(values: np.ndarray) -> torch.Tensor:
+        return U @ torch.diag(torch.tensor(values, **CPU64)) @ U.T
+
+    return in_basis(C), in_basis(Phi)
 
 
-def fails_at_eta_one(prob: lin.LinearProblem, accel: str) -> bool:
-    settings = lin.IterationSettings(tol=1e-12, eta=1.0, eta_min=1e-6, max_sweeps=10_000,
-                                     accel=accel)  # fmt: skip
+def failure_at_eta_one(prob: lin.LinearProblem, **settings) -> lin.IterationFailure | None:
+    """Why `solve_linear` fails from eta = 1 at these settings (None if it converges)."""
+    base = {"tol": 1e-12, "eta": 1.0, "eta_min": 1e-6, "max_sweeps": 10_000}
     try:
-        lin.solve_linear(prob, settings)
+        lin.solve_linear(prob, lin.IterationSettings(**(base | settings)))
     except lin.LinearIterationError as err:
-        return "not normalisable" in str(err)
-    return False
-
-
-def test_run_meanfield_backs_off_the_damping_on_a_six_decade_spectrum(tmp_path, monkeypatch):
-    """N = 8 (gamma = 3/8) under accel "none": eta = 1, 1/2 and 1/4 fail and 1/8 converges to the
-    oracle; the damping used is saved and reloaded."""
-    cfg, ds, inputs, prob, oracle = wide_config_and_inputs(N=8)
-    cfg = with_linear(cfg, linear_tol=1e-12, linear_accel="none")
-    assert fails_at_eta_one(prob, "none")  # the precondition: the back-off is needed
-    monkeypatch.setattr(mf, "spatial_meanfield_inputs", lambda *_args, **_kw: inputs)
-    lines: list[str] = []
-    result = run(cfg, ds, tmp_path, log=lines.append)
-    halvings = [line for line in lines if "halving linear_eta" in line]
-    assert len(halvings) == 3 and result.spatial.eta == 1 / 8
-    assert result.history["exact_eta"][0] == 1 / 8  # the history is the converged attempt's
-    assert load_spatial_meanfield(tmp_path, cfg, "cpu").eta == 1 / 8
-    assert rel(result.spatial.C[0], wide_oracle_C(prob, oracle)) < 1e-10
+        return err.reason
+    return None
 
 
 @pytest.mark.parametrize("accel", ["anderson", "none"])
-def test_the_pinned_six_decade_problem_is_solved_by_the_back_off(accel, tmp_path):
-    """The pin of tests/test_linear_spatial.py itself (gamma = 0.4, which no integer N gives, so
-    through `solve`, which `run_meanfield` calls): eta = 1 fails, the back-off converges to the
-    scalar oracle."""
-    cfg, ds, inputs, _, oracle = wide_config_and_inputs(N=8)
-    prob = dataclasses.replace(wide_problem()[0], gamma=0.4)
-    assert fails_at_eta_one(prob, accel)
-    meanfield = with_linear(cfg, linear_tol=1e-12, linear_accel=accel).meanfield
+def test_run_meanfield_backs_off_a_damping_floor_reached_on_a_rising_residual(
+    accel, tmp_path, monkeypatch
+):
+    """N = 7 (gamma = 3/7) with linear_eta_min = 0.15: from eta = 1 and 1/2 the damping falls to
+    its floor on a rising residual (RESIDUAL_ROSE, a kind the back-off retries) and from 1/4 it
+    converges. The damping used is saved and reloaded, and C and the plain Φ match the scalar
+    oracle."""
+    cfg, ds, inputs, prob, oracle = wide_config_and_inputs(N=7)
+    cfg = with_linear(cfg, linear_tol=1e-12, linear_accel=accel, linear_eta_min=0.15)
+    reason = failure_at_eta_one(prob, accel=accel, eta_min=0.15)
+    assert reason is lin.IterationFailure.RESIDUAL_ROSE  # the precondition: a retried kind
+    monkeypatch.setattr(mf, "spatial_meanfield_inputs", lambda *_args, **_kw: inputs)
     lines: list[str] = []
-    with warnings.catch_warnings():
-        warnings.simplefilter("ignore", lin.PriorToWorkingPrecisionWarning)
-        result = mf.solve(
-            ds.x, ds.y, 1, 1.0, prob.rate_tilt, identity, prob.g, meanfield, log=lines.append,
-            checkpoint_dir=tmp_path, config_hash="wide", gamma=0.4, spatial=inputs,
-        )  # fmt: skip
-    assert any("halving linear_eta" in line for line in lines)
-    assert 1 / 16 <= result.spatial.eta < 1
-    assert rel(result.spatial.C[0], wide_oracle_C(prob, oracle)) < 1e-10
+    result = run(cfg, ds, tmp_path, log=lines.append)
+    n_halved = sum("halving linear_eta" in line for line in lines)
+    assert n_halved > 0 and result.spatial.eta == 2.0**-n_halved
+    assert result.history["exact_eta"][0] <= result.spatial.eta  # the converged attempt's
+    assert load_spatial_meanfield(tmp_path, cfg, "cpu").eta == result.spatial.eta
+    C, Phi = wide_oracle(prob, oracle)
+    assert rel(result.spatial.C[0], C) < 1e-10
+    assert rel(result.Phi[0], Phi) < 1e-10  # the saved plain kernel, against the oracle
 
 
-def test_the_back_off_reraises_the_last_failure_when_every_damping_fails(tmp_path, monkeypatch):
+def test_the_sweep_cap_is_not_retried(tmp_path, monkeypatch):
+    """A smaller damping only converges more slowly: the sweep cap raises at once, for the data
+    solve and the Y = 0 solve (warned about once)."""
     cfg, ds, inputs, *_ = wide_config_and_inputs(N=8)
     cfg = with_linear(cfg, linear_max_sweeps=3)
     monkeypatch.setattr(mf, "spatial_meanfield_inputs", lambda *_args, **_kw: inputs)
     lines: list[str] = []
     with (
-        pytest.raises(mf.UnconvergedSolveError, match="linear_max_sweeps.*tried linear_eta"),
+        pytest.raises(mf.UnconvergedSolveError, match=r"sweep cap; tried linear_eta 1\)"),
         pytest.warns(lin.ReferenceSolveFailedWarning) as warned,
     ):
         run(cfg, ds, tmp_path, log=lines.append)
-    halvings = [line for line in lines if "halving linear_eta" in line]
-    assert len(halvings) == 4  # 1 -> 1/2 -> 1/4 -> 1/8 -> 1/16, then the last error
-    # The Y = 0 solve failed at every damping too: logged each time, warned about once
-    assert sum("Y = 0 reference solve failed at" in line for line in lines) == 4
+    assert not any("halving linear_eta" in line for line in lines)
+    assert not any("Y = 0 reference solve failed at" in line for line in lines)
     assert sum(w.category is lin.ReferenceSolveFailedWarning for w in warned) == 1
     assert not (tmp_path / "meanfield" / "final.pt").exists()
+
+
+@pytest.mark.parametrize("accel", ["anderson", "none"])
+def test_the_non_normalisable_window_is_not_retried(accel, tmp_path):
+    """The pin of tests/test_linear_spatial.py (gamma = 0.4, through `solve`): from eta = 1 the
+    tilts keep failing to be normalisable (NOT_NORMALISABLE_WINDOW), which the back-off does not
+    retry, so the solve raises. (From eta = 1/8 `solve_linear` alone converges on this problem:
+    the narrowing gives that up, see docs/issues/spatial-mf-wiring.md.)"""
+    cfg, ds, inputs, *_ = wide_config_and_inputs(N=8)
+    prob = dataclasses.replace(wide_problem()[0], gamma=0.4)
+    assert failure_at_eta_one(prob, accel=accel) is lin.IterationFailure.NOT_NORMALISABLE_WINDOW
+    meanfield = with_linear(cfg, linear_tol=1e-12, linear_accel=accel).meanfield
+    lines: list[str] = []
+    with pytest.raises(mf.UnconvergedSolveError, match="not normalisable in the window"):
+        mf.solve(
+            ds.x,
+            ds.y,
+            1,
+            1.0,
+            prob.rate_tilt,
+            identity,
+            prob.g,
+            meanfield,
+            log=lines.append,
+            checkpoint_dir=tmp_path,
+            config_hash="wide",
+            gamma=0.4,
+            spatial=inputs,
+        )
+    assert not any("halving linear_eta" in line for line in lines)
+
+
+def test_a_failure_carries_its_reason_and_pickles():
+    err = lin.LinearIterationError("the message", lin.IterationFailure.SWEEP_CAP)
+    again = pickle.loads(pickle.dumps(err))
+    assert str(again) == "the message" and again.reason is lin.IterationFailure.SWEEP_CAP
 
 
 # ------------------------------------------------------------------ refusals
@@ -387,15 +453,20 @@ def test_the_ansatz_solve_refuses_spatial_kernels():
 
 
 # ------------------------------------------------------------------ hashes
-def test_the_spatial_solve_version_moves_spatial_solve_hashes_only(monkeypatch):
+def test_the_spatial_solve_version_moves_exact_spatial_solve_hashes_only(monkeypatch):
+    """It moves the solve hash of a spatial phi = id config, not its train hash, not the solve
+    hash of a config without the section, nor that of a spatial config the sampled solver
+    would take (which refuses the spatial prior, so the spatial solve's version is not its)."""
     spatial = ring(PENALTY)
     plain = spatial.model_copy(update={"spatial": None})
-    solve_hashes = (meanfield_hash(spatial), meanfield_hash(plain))
-    train_hash = spatial.section_hash("data", "net", "train")
+    tanh = single(spatial, phi="tanh")
+    others = [plain, tanh]
+    before = [meanfield_hash(c) for c in others]
+    solve_hash, train_hash = meanfield_hash(spatial), spatial.section_hash("data", "net", "train")
     monkeypatch.setattr("fct.config.SPATIAL_MEANFIELD_VERSION", mf.SPATIAL_MEANFIELD_VERSION + 1)
-    assert meanfield_hash(spatial) != solve_hashes[0]
-    assert meanfield_hash(plain) == solve_hashes[1]
+    assert meanfield_hash(spatial) != solve_hash
     assert spatial.section_hash("data", "net", "train") == train_hash
+    assert [meanfield_hash(c) for c in others] == before
 
 
 # ------------------------------------------------------------------ the exp solve stage
@@ -420,3 +491,39 @@ def test_exp_run_stage_solve_runs_a_tiny_spatial_experiment_end_to_end(tmp_path,
     capsys.readouterr()
     assert main(["exp", "run", root, "--index", "0", "--stage", "solve"]) == 0
     assert "already done" in capsys.readouterr().out
+
+
+# ------------------------------------------------------------------ the margin diagnostic
+def direct_margins(prob: lin.LinearProblem, point: lin.Point) -> list[float]:
+    """λ_min(I + λ S T_λ S) per layer, minimised over the spatial modes one at a time, at the
+    lifted P × P point: Σ from point.Phi, T_λ = λ G + λ_r I. The null space of Σ, where the
+    matrix is I, is left out by keeping the eigenvalues of its range (Σ's rank r)."""
+    margins = []
+    r = torch.linalg.matrix_rank(prob.Phi0).item()
+    for l in range(prob.L):
+        Sigma = lin.prior_cov(prob, l, point.Phi)
+        w, V = torch.linalg.eigh(Sigma)
+        V_r, S_r = V[:, -r:], torch.diag(w[-r:].clamp(min=0).sqrt())
+        G = V_r.T @ point.Phi_hat_new[l] @ V_r
+        values = [1.0] if prob.spatial is None else prob.spatial.hidden[l].values.tolist()
+        per_mode = []
+        for lam in values:
+            T = lam * G + prob.rate_tilt * torch.eye(r, **CPU64)
+            M = torch.eye(r, **CPU64) + lam * S_r @ T @ S_r
+            per_mode.append(torch.linalg.eigvalsh(0.5 * (M + M.T))[0].item())
+        margins.append(min(per_mode))
+    return margins
+
+
+@pytest.mark.parametrize("spatial", [True, False])
+def test_saddle_margins_are_the_smallest_per_mode_eigenvalues(spatial):
+    cfg = ring(PENALTY, L=2)
+    prob, settings = config_linear_problem(cfg, dataset_of(cfg))
+    if not spatial:
+        prob = dataclasses.replace(prob, spatial=None)
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore", lin.PriorToWorkingPrecisionWarning)
+        point = lin.solve_linear(prob, settings)
+    margins = lin.saddle_margins(prob, point)
+    np.testing.assert_allclose(margins, direct_margins(prob, point), rtol=1e-8)
+    assert (margins > 0).all()

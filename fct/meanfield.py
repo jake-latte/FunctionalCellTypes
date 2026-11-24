@@ -150,12 +150,14 @@ class OuterSnapshot(NamedTuple):
     """What an `on_outer` callback sees after outer step `outer`: the kernels and the history
     so far. The kernels and the history's lists are copies, so the solver cannot be reached
     through them; the history's entries (numpy arrays) are shared and must be treated as
-    read-only."""
+    read-only. With spatial kernels (`spatial` True) Phi is the plain kernel and Phi_hat the
+    tilt conjugate to the K-weighted C, not to Phi."""
 
     outer: int
     history: History
     Phi: torch.Tensor  # (L, P, P)
     Phi_hat: torch.Tensor  # (L, P, P)
+    spatial: bool = False
 
 
 OnOuter = Callable[[OuterSnapshot], Any]
@@ -483,6 +485,8 @@ class SpatialRecord:
 
     @classmethod
     def from_payload(cls, saved: dict) -> "SpatialRecord":
+        """The record from final.pt's "spatial" entry (`to_payload`), its tensors as float64 on
+        the device they were loaded to; the spectra are validated again (`Spectrum`)."""
         hidden = tuple(
             lin.Spectrum(values.to(F64), weights.to(F64))
             for values, weights in zip(saved["hidden_values"], saved["hidden_weights"], strict=True)
@@ -1870,8 +1874,10 @@ def solve(
     With checkpoint_dir (requires config_hash): return its final.pt if present, else solve and
     write final.pt (the solve is short, so there are no intermediate checkpoints). Without
     checkpoint_dir nothing touches disk. `on_outer` is called with an `OuterSnapshot` after
-    every sweep run in this call. `net` is a single network (TypeError for an ensemble), used
-    only to compare: its kernels and train MSE enter the history.
+    every sweep run in this call, including the sweeps of a spatial attempt that fails and is
+    retried at a smaller damping (the history it is given restarts with each attempt). `net` is a
+    single network (TypeError for an ensemble), used only to compare: its kernels and train MSE
+    enter the history.
 
     `readout_gain` is the c_r of the network's output c_r Vᵀφ/N (`network_constants`); it changes
     the constants the cfg leaves to follow the network, and so the result. `gamma` = D_out / N
@@ -1942,7 +1948,8 @@ def _check_spatial_matches(payload: dict, spatial: bool, path: Path) -> None:
         solved = "with" if "spatial" in payload else "without"
         raise StaleCacheError(
             f"{path} was solved {solved} spatial kernels, but this call "
-            f"{'has' if spatial else 'has none'}; use a fresh cache directory or delete this file."
+            f"{'has spatial kernels' if spatial else 'has none'}; use a fresh cache directory "
+            "or delete this file."
         )
 
 
@@ -1991,13 +1998,34 @@ def _iteration_settings(c: SolverConfig) -> lin.IterationSettings:
     )
 
 
-def _theory_mse(prob: _Problem, problem: lin.LinearProblem, C_last: torch.Tensor) -> float:
+@dataclass(frozen=True)
+class _ExactSolve:
+    """What one exact solve reads besides the sweeps: the problem (`_Problem` and its
+    `LinearProblem`), the iteration settings, the net's kernels and train MSE (None without a
+    net), and the callbacks."""
+
+    prob: _Problem
+    problem: lin.LinearProblem
+    settings: lin.IterationSettings
+    net_Phi: torch.Tensor | None
+    mse_net: float | None
+    log: Log
+    on_outer: OnOuter | None
+
+    @property
+    def needs_plain(self) -> bool:
+        """Whether a sweep's plain kernels are used: with spatial kernels they cost a pass over
+        the modes, so they are formed only for the comparison with the net or a snapshot."""
+        return self.net_Phi is not None or self.on_outer is not None
+
+
+def _theory_mse(solve: _ExactSolve, C_last: torch.Tensor) -> float:
     """The train MSE of the theory's predictor at the last layer's order parameter: the kernel
     predictor Φ_L A Y (`_learning_pieces`), or with spatial kernels the readout of covariance
     K_out ⊗ C_L (`fct.linear_meanfield.readout_predictor`)."""
-    if problem.spatial is None:
-        return _learning_pieces(prob, C_last)[3]
-    return ((prob.Y - lin.readout_predictor(problem, C_last)) ** 2).mean().item()
+    if solve.problem.spatial is None:
+        return _learning_pieces(solve.prob, C_last)[3]
+    return ((solve.prob.Y - lin.readout_predictor(solve.problem, C_last)) ** 2).mean().item()
 
 
 def _plain_kernels(problem: lin.LinearProblem, point: lin.Point) -> torch.Tensor:
@@ -2009,14 +2037,7 @@ def _plain_kernels(problem: lin.LinearProblem, point: lin.Point) -> torch.Tensor
 
 
 def _exact_record(
-    prob: _Problem,
-    problem: lin.LinearProblem,
-    k: int,
-    elapsed: float,
-    sweep: lin.Sweep,
-    net_Phi: torch.Tensor | None,
-    mse_net: float | None,
-    plain: torch.Tensor | None,
+    solve: _ExactSolve, k: int, elapsed: float, sweep: lin.Sweep, plain: torch.Tensor | None
 ) -> dict:
     """The history entry of sweep k (per-layer quantities as numpy arrays). The residual, step,
     error estimate and learned part are those of the iterated order parameter (C with spatial
@@ -2034,46 +2055,40 @@ def _exact_record(
         "exact_n_halved": sweep.n_halved,
         "exact_accel": sweep.accelerated,
         "s_det": sweep.s_det,
-        "train_mse_theory": _theory_mse(prob, problem, sweep.point.Phi[-1]),
-        "train_mse_net": mse_net,
+        "train_mse_theory": _theory_mse(solve, sweep.point.Phi[-1]),
+        "train_mse_net": solve.mse_net,
     }
+    net_Phi, L = solve.net_Phi, solve.prob.L
     if net_Phi is not None:
-        rec["align_net"] = np.array([kernel_alignment(plain[l], net_Phi[l]) for l in range(prob.L)])
-        rec["dist_net"] = np.array([relative_fro(plain[l], net_Phi[l]) for l in range(prob.L)])
+        rec["align_net"] = np.array([kernel_alignment(plain[l], net_Phi[l]) for l in range(L)])
+        rec["dist_net"] = np.array([relative_fro(plain[l], net_Phi[l]) for l in range(L)])
     return rec
 
 
-def _recorder(
-    prob: _Problem,
-    problem: lin.LinearProblem,
-    net_Phi: torch.Tensor | None,
-    mse_net: float | None,
-    log: Log,
-    on_outer: OnOuter | None,
-) -> tuple[History, Callable[[int, lin.Sweep], None]]:
-    """An empty history and the `on_sweep` callback of one solve that fills it, logs and calls
-    `on_outer` (whose snapshot holds the plain kernels and the tilts G(Φ)); history["time"]
-    counts from this call."""
-    keys = [k for k in EXACT_HISTORY_KEYS if net_Phi is not None or k not in NET_KEYS]
+def _recorder(solve: _ExactSolve) -> tuple[History, Callable[[int, lin.Sweep], None]]:
+    """An empty history and the `on_sweep` callback of one solve attempt that fills it, logs
+    and calls `on_outer` (whose snapshot holds the plain kernels and the tilts G(Φ));
+    history["time"] counts from this call."""
+    keys = [k for k in EXACT_HISTORY_KEYS if solve.net_Phi is not None or k not in NET_KEYS]
     history: History = {k: [] for k in keys}
     t_start = time.time()
-    # With spatial kernels the plain kernels cost a pass over the modes: formed only when used
-    needs_plain = net_Phi is not None or on_outer is not None
 
     def on_sweep(k: int, sweep: lin.Sweep) -> None:
-        plain = _plain_kernels(problem, sweep.point) if needs_plain else None
-        rec = _exact_record(prob, problem, k, time.time() - t_start, sweep, net_Phi, mse_net, plain)
+        plain = _plain_kernels(solve.problem, sweep.point) if solve.needs_plain else None
+        rec = _exact_record(solve, k, time.time() - t_start, sweep, plain)
         for key in keys:
             history[key].append(rec[key])
-        if k % prob.solver.log_int == 0:
-            log(
+        if k % solve.prob.solver.log_int == 0:
+            solve.log(
                 f"sweep {k}: residual {sweep.point.resid.max():.3g}, kernel change per unit "
                 f"damping {sweep.step.max():.3g}, eta {sweep.eta:g}"
                 + (" (Anderson)" if sweep.accelerated else "")
             )
-        if on_outer is not None:
+        if solve.on_outer is not None:
             snapshot = {key: list(v) for key, v in history.items()}
-            on_outer(OuterSnapshot(k, snapshot, plain.clone(), sweep.point.Phi_hat_new.clone()))
+            new_tilts = sweep.point.Phi_hat_new.clone()
+            spatial = solve.problem.spatial is not None
+            solve.on_outer(OuterSnapshot(k, snapshot, plain.clone(), new_tilts, spatial))
 
     return history, on_sweep
 
@@ -2087,10 +2102,11 @@ def _solve_exact(
     the solve backs off its damping (`_solve_spatial`)."""
     net_Phi, mse_net = _net_reference(prob, net)
     problem, settings = _linear_problem(prob), _iteration_settings(prob.solver)
+    solve = _ExactSolve(prob, problem, settings, net_Phi, mse_net, log, on_outer)
     if problem.spatial is not None:
-        return _solve_spatial(prob, problem, settings, net_Phi, mse_net, log, on_outer), net_Phi
+        return _solve_spatial(solve), net_Phi
     reference = lin.reference_saddle(problem, settings, log)
-    history, on_sweep = _recorder(prob, problem, net_Phi, mse_net, log, on_outer)
+    history, on_sweep = _recorder(solve)
     try:
         last = lin.solve_linear(problem, settings, on_sweep, reference)
     except lin.LinearIterationError as err:
@@ -2099,11 +2115,18 @@ def _solve_exact(
     return SolveResult(last.Phi, last.Phi_hat_new, history, []), net_Phi
 
 
-# A spatial solve that fails (LinearIterationError) is retried with linear_eta halved, at most
-# this many times (down to eta / 16): a spectrum spanning many decades, as a penalty-floored prior
-# has, can defeat the damping the config starts from although a normalisable saddle point exists
-# (tests/test_linear_spatial.py pins one at L = 1 that eta = 1 fails and a smaller eta solves).
+# A spatial solve that stops at its damping floor (`SPATIAL_RETRY_REASONS`) is retried with
+# linear_eta halved, at most this many times (down to eta / 16): where a larger first step leads
+# the iteration into tilts it cannot recover from, a smaller one can take another path.
 SPATIAL_ETA_HALVINGS = 4
+# The failures a smaller starting damping can cure: the damping floor, reached on
+# non-normalisable trial tilts or on a rising residual. Not retried: the sweep cap (a smaller
+# damping only converges more slowly), a prior that is not normalisable (it does not depend on
+# the damping), the non-normalisable window (it counts sweeps, which a smaller damping only
+# adds) and a non-finite residual.
+SPATIAL_RETRY_REASONS = frozenset(
+    {lin.IterationFailure.DAMPING_FLOOR, lin.IterationFailure.RESIDUAL_ROSE}
+)
 
 
 def spatial_dampings(settings: lin.IterationSettings) -> list[float]:
@@ -2114,62 +2137,85 @@ def spatial_dampings(settings: lin.IterationSettings) -> list[float]:
     return [etas[0]] + [eta for eta in etas[1:] if eta >= settings.eta_min]
 
 
-def _spatial_reference(
+def backed_off[T](
+    settings: lin.IterationSettings,
+    attempt: Callable[[lin.IterationSettings], T],
+    log: Log,
+    what: str = "exact linear solve",
+) -> tuple[T, float]:
+    """`attempt(settings)` at each damping of `spatial_dampings` in turn, and the first result
+    with the damping it was reached at. An attempt that raises LinearIterationError for one of
+    SPATIAL_RETRY_REASONS is logged ("`what` failed at linear_eta=...; halving linear_eta") and
+    retried at the next damping; a failure of another kind, or at the last damping, is raised
+    with a note naming the dampings tried."""
+    etas = spatial_dampings(settings)
+    for i, eta in enumerate(etas):
+        try:
+            return attempt(replace(settings, eta=eta)), eta
+        except lin.LinearIterationError as err:
+            if i == len(etas) - 1 or err.reason not in SPATIAL_RETRY_REASONS:
+                tried = ", ".join(f"{e:g}" for e in etas[: i + 1])
+                err.add_note(f"{err.reason.value}; tried linear_eta {tried}")
+                raise
+            log(
+                f"{what} failed at linear_eta={eta:g} ({err.reason.value}: {err}); halving "
+                f"linear_eta to {etas[i + 1]:g}"
+            )
+    raise AssertionError("spatial_dampings is never empty")
+
+
+def spatial_reference(
     problem: lin.LinearProblem, settings: lin.IterationSettings, log: Log
 ) -> tuple[lin.Reference, float | None]:
-    """The Y = 0 reference solve at the first damping of `spatial_dampings` that converges, and
-    that damping; if none does, the last failure (ReferenceSolveFailedWarning, the learned part
-    undefined) and None. The failures before the last are logged, not warned about."""
-    etas = spatial_dampings(settings)
-    for i, eta in enumerate(etas):
-        last_try = i == len(etas) - 1
-        with warnings.catch_warnings():
-            if not last_try:
-                warnings.simplefilter("ignore", lin.ReferenceSolveFailedWarning)
-            reference = lin.reference_saddle(problem, replace(settings, eta=eta), log)
-        if reference.Phi is not None:
-            return reference, eta
-        if not last_try:
-            log(f"Y = 0 reference solve failed at linear_eta={eta:g}; retrying at {etas[i + 1]:g}")
-    return reference, None
+    """The Y = 0 reference solve, its damping backed off (`backed_off`), and the damping it
+    converged at. If it does not converge, the failed reference (ReferenceSolveFailedWarning
+    once, the learned part undefined) and None."""
+
+    def attempt(damped: lin.IterationSettings) -> lin.Reference:
+        with warnings.catch_warnings():  # warned about once, below, if the back-off fails
+            warnings.simplefilter("ignore", lin.ReferenceSolveFailedWarning)
+            reference = lin.reference_saddle(problem, damped, log)
+        if reference.Phi is None:
+            raise lin.LinearIterationError(reference.failure, reference.reason)
+        return reference
+
+    try:
+        return backed_off(settings, attempt, log, "Y = 0 reference solve")
+    except lin.LinearIterationError as err:
+        warnings.warn(
+            f"the Y = 0 reference solve did not converge ({err}); the learned part is undefined",
+            lin.ReferenceSolveFailedWarning,
+            stacklevel=2,
+        )
+        return lin.Reference(None, 0, str(err), reason=err.reason), None
 
 
-def _solve_spatial(
-    prob: _Problem,
-    problem: lin.LinearProblem,
-    settings: lin.IterationSettings,
-    net_Phi: torch.Tensor | None,
-    mse_net: float | None,
-    log: Log,
-    on_outer: OnOuter | None,
-) -> SolveResult:
-    """The exact solve with spatial kernels, its damping backed off: the data solve is tried at
-    each of `spatial_dampings` in turn until one converges, every failure logged (the history
-    is that of the converged attempt); UnconvergedSolveError from the last failure if none
-    does. The Y = 0 reference backs off on its own (`_spatial_reference`). The result's Phi is
-    the plain kernel; its `spatial` record holds C, the spectra and the dampings used."""
-    reference, reference_eta = _spatial_reference(problem, settings, log)
-    etas = spatial_dampings(settings)
-    for i, eta in enumerate(etas):
-        history, on_sweep = _recorder(prob, problem, net_Phi, mse_net, log, on_outer)
-        try:
-            last = lin.solve_linear(problem, replace(settings, eta=eta), on_sweep, reference)
-            break
-        except lin.LinearIterationError as err:
-            if i == len(etas) - 1:
-                tried = ", ".join(f"{e:g}" for e in etas)
-                raise UnconvergedSolveError(f"{err} (tried linear_eta {tried})") from err
-            log(
-                f"exact linear solve failed at linear_eta={eta:g} ({err}); halving linear_eta "
-                f"to {etas[i + 1]:g}"
-            )
+def _solve_spatial(solve: _ExactSolve) -> SolveResult:
+    """The exact solve with spatial kernels, its damping backed off (`backed_off`): the history
+    is that of the attempt that converged; UnconvergedSolveError, naming the failure's kind and
+    the dampings tried, if none does. The Y = 0 reference backs off on its own
+    (`spatial_reference`). The result's Phi is the plain kernel; its `spatial` record holds C,
+    the spectra and the dampings used."""
+    reference, reference_eta = spatial_reference(solve.problem, solve.settings, solve.log)
+    histories: list[History] = []
+
+    def attempt(settings: lin.IterationSettings) -> lin.Point:
+        history, on_sweep = _recorder(solve)
+        histories.append(history)
+        return lin.solve_linear(solve.problem, settings, on_sweep, reference)
+
+    try:
+        last, eta = backed_off(solve.settings, attempt, solve.log)
+    except lin.LinearIterationError as err:
+        raise UnconvergedSolveError(f"{err} ({err.__notes__[-1]})") from err
+    history = histories[-1]
     n_sweeps = len(history["outer_step"])
-    log(f"exact linear solve converged in {n_sweeps} sweeps at linear_eta={eta:g}")
-    solution = lin.spatial_solution(problem, last)
+    solve.log(f"exact linear solve converged in {n_sweeps} sweeps at linear_eta={eta:g}")
+    solution = lin.spatial_solution(solve.problem, last)
     record = SpatialRecord(
         C=solution.C,
-        hidden=problem.spatial.hidden,
-        output_eigvals=problem.spatial.output.eigvals,
+        hidden=solve.problem.spatial.hidden,
+        output_eigvals=solve.problem.spatial.output.eigvals,
         eta=eta,
         reference_eta=reference_eta,
     )
