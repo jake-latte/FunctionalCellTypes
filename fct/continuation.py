@@ -85,9 +85,9 @@ DIVERGING_SLOPE_EXPONENT = -0.25
 @dataclass(frozen=True)
 class ParamPath:
     """A path from `start` to `stop` in the path coordinate t = ln p ("log", p > 0) or t = p
-    ("linear"): the first step in t, its bounds, and the factors it is grown by (after a step
-    of at most `easy_sweeps` sweeps) and shrunk by (after a failed or refused step). A
-    converged step is refused while continuing if ||Φ - Φ_prev|| > max_change ||Φ_prev||
+    ("linear"): the first step in t, its bounds, and the factors it is grown by (after an easy
+    step: at most `easy_sweeps` sweeps and a change of at most max_change / 2) and shrunk by
+    (after a failed or refused step). A converged step is refused while continuing if ||Φ - Φ_prev|| > max_change ||Φ_prev||
     (plain kernels, all layers); while bracketing, if `retrace_distance` exceeds
     `retrace_rtol`. The path ends when a step below `min_step` fails or is refused."""
 
@@ -99,7 +99,7 @@ class ParamPath:
     max_step: float = 0.5
     grow: float = 1.5
     shrink: float = 0.5
-    easy_sweeps: int = 10
+    easy_sweeps: int = 50
     max_change: float = 0.1
     retrace_rtol: float = 1e-5
 
@@ -134,9 +134,11 @@ class ParamPath:
 class PathStep:
     """One attempted solve at `param`. Unconverged: `failure` says why, the numbers are NaN and
     the sweeps 0 (a step that did not retrace keeps its sweeps). Converged but refused by the
-    change cap: `refused` says why, and the numbers are kept. `dPhi_dparam` is ||Φ - Φ_prev||_F / |p - p_prev| over all layers of the plain kernels
-    against the previous converged step (NaN for the first). `point` (the converged point, for
-    warm starts) and `Phi` (the plain kernels) are not compared or printed."""
+    change cap: `refused` says why, and the numbers are kept. `change` is ||Φ - Φ_prev||_F /
+    ||Φ_prev||_F over all layers of the plain kernels against the previous step it was
+    warm-started from, and `dPhi_dparam` is ||Φ - Φ_prev||_F / |p - p_prev| (both NaN for the
+    first). `point` (the converged point, for warm starts) and `Phi` (the plain kernels) are not
+    compared or printed."""
 
     param: float
     converged: bool
@@ -144,6 +146,7 @@ class PathStep:
     min_margin: float = math.nan
     trace_C: tuple[float, ...] = ()
     trace_Phi: tuple[float, ...] = ()
+    change: float = math.nan
     dPhi_dparam: float = math.nan
     amplification: float = math.nan
     failure: str = ""
@@ -158,6 +161,7 @@ class PathStep:
             "converged": int(self.converged),
             "sweeps": self.sweeps,
             "min_margin": self.min_margin,
+            "change": self.change,
             "dPhi_dparam": self.dPhi_dparam,
             "amplification": self.amplification,
             "failure": self.failure,
@@ -318,11 +322,11 @@ def _converged_step(
 ) -> PathStep:
     solution = lin.spatial_solution(prob, point)
     traces = partial_traces(solution.C), partial_traces(solution.Phi)
-    slope = math.nan
+    change = slope = math.nan
     if previous is not None and previous.Phi is not None:
-        slope = (
-            torch.linalg.norm(solution.Phi - previous.Phi) / abs(param - previous.param)
-        ).item()
+        moved = torch.linalg.norm(solution.Phi - previous.Phi).item()
+        change = moved / torch.linalg.norm(previous.Phi).item()
+        slope = moved / abs(param - previous.param)
     return PathStep(
         param=param,
         converged=True,
@@ -330,6 +334,7 @@ def _converged_step(
         min_margin=float(lin.saddle_margins(prob, point).min()),
         trace_C=traces[0],
         trace_Phi=traces[1],
+        change=change,
         dPhi_dparam=slope,
         amplification=_amplification(sweeps[-1]),
         point=point,
@@ -371,14 +376,13 @@ def continue_saddle(
         p_try = path.stop if t_try == t_stop else path.param(t_try)
         step = _capped(
             solve_at(make_problem, p_try, settings, last.point.Phi_hat, last, dampings),
-            last,
             path.max_change,
         )
         steps.append(step)
         report(step)
         if step.accepted:
             t, last = t_try, step
-            if step.sweeps <= path.easy_sweeps:
+            if step.sweeps <= path.easy_sweeps and step.change <= path.max_change / 2:
                 h = min(h * path.grow, path.max_step)
             continue
         h *= path.shrink
@@ -387,14 +391,12 @@ def continue_saddle(
     return Path(tuple(steps), path, reached_stop=True)
 
 
-def _capped(step: PathStep, last: PathStep, max_change: float) -> PathStep:
-    """`step`, refused if its plain kernels moved by more than max_change relative to `last`'s."""
-    if not step.converged:
+def _capped(step: PathStep, max_change: float) -> PathStep:
+    """`step`, refused if its plain kernels moved by more than max_change (`PathStep.change`)."""
+    if not step.converged or step.change <= max_change:
         return step
-    change = (torch.linalg.norm(step.Phi - last.Phi) / torch.linalg.norm(last.Phi)).item()
-    if change <= max_change:
-        return step
-    return dataclasses.replace(step, refused=f"the kernels moved by {change:.3g} > {max_change:g}")
+    why = f"the kernels moved by {step.change:.3g} > {max_change:g}"
+    return dataclasses.replace(step, refused=why)
 
 
 @dataclass(frozen=True)
