@@ -20,7 +20,7 @@ A ratio's SE is the exact value's SE over the denominator. Pure functions; no fi
 
 from __future__ import annotations
 
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from typing import NamedTuple
 
 import numpy as np
@@ -170,27 +170,73 @@ def compare(
 
 
 # Candidate forms of a remainder r(N), as the functions of N whose linear combination is fitted.
+def _inverse(N: np.ndarray) -> np.ndarray:
+    return 1 / N
+
+
+def _inverse_square(N: np.ndarray) -> np.ndarray:
+    return 1 / N**2
+
+
+def _log_over_n(N: np.ndarray) -> np.ndarray:
+    return np.log(N) / N
+
+
+def _inverse_sqrt(N: np.ndarray) -> np.ndarray:
+    return 1 / np.sqrt(N)
+
+
+# Candidate forms of a remainder r(N), as the functions of N whose linear combination is fitted.
+# Each vanishing form also appears with an N-independent offset d (the last coefficient), so a fit
+# can say how large an offset the data allow, not only whether a form without one fits.
 REMAINDER_FORMS: dict[str, list[Callable[[np.ndarray], np.ndarray]]] = {
-    "a/N": [lambda N: 1 / N],
-    "a/sqrt(N)": [lambda N: 1 / np.sqrt(N)],
-    "a/N + d": [lambda N: 1 / N, np.ones_like],
-    "a/N + b/N^2": [lambda N: 1 / N, lambda N: 1 / N**2],
-    "(a + b ln N)/N": [lambda N: 1 / N, lambda N: np.log(N) / N],
+    "a/N": [_inverse],
+    "a/N + d": [_inverse, np.ones_like],
+    "a/sqrt(N)": [_inverse_sqrt],
+    "a/N + b/N^2": [_inverse, _inverse_square],
+    "a/N + b/N^2 + d": [_inverse, _inverse_square, np.ones_like],
+    "(a + b ln N)/N": [_inverse, _log_over_n],
+    "(a + b ln N)/N + d": [_inverse, _log_over_n, np.ones_like],
 }
 
 
 class RemainderFit(NamedTuple):
+    form: str
     coef: np.ndarray  # in the order of the form's functions
-    se: np.ndarray  # from the weighted least squares' covariance
+    cov: np.ndarray  # the weighted least squares' covariance of coef
     chi2: float
     dof: int
     p: float  # P(chi^2_dof >= chi2): the probability of a worse fit if the form were right
 
+    @property
+    def se(self) -> np.ndarray:
+        return np.sqrt(np.diag(self.cov))
+
+
+def _check_remainder_data(N: np.ndarray, r: np.ndarray, se: np.ndarray) -> None:
+    if not (N.ndim == 1 and N.shape == r.shape == se.shape):
+        raise ValueError(
+            f"N, r and se must be 1-d of one length, got {N.shape}, {r.shape}, {se.shape}"
+        )
+    if not (np.isfinite(r).all() and np.isfinite(N).all() and (N > 0).all()):
+        raise ValueError("N must be positive and N and r finite")
+    if not (np.isfinite(se).all() and (se > 0).all()):
+        raise ValueError(f"every SE must be positive and finite, got {se}")
+
+
+def _basis(form: str) -> list[Callable[[np.ndarray], np.ndarray]]:
+    if form not in REMAINDER_FORMS:
+        raise ValueError(f"unknown form {form!r}; known: {list(REMAINDER_FORMS)}")
+    return REMAINDER_FORMS[form]
+
 
 def fit_remainder(N: np.ndarray, r: np.ndarray, se: np.ndarray, form: str) -> RemainderFit:
     """Weighted least squares of r (with independent SEs `se`) on the functions of
-    REMAINDER_FORMS[form] of N. ValueError unless there are more points than coefficients."""
-    basis = REMAINDER_FORMS[form]
+    REMAINDER_FORMS[form] of N. ValueError for an unknown form, mismatched shapes, an SE that
+    is not positive and finite, or no more points than coefficients."""
+    basis = _basis(form)
+    N, r, se = (np.asarray(x, dtype=float) for x in (N, r, se))
+    _check_remainder_data(N, r, se)
     if len(N) <= len(basis):
         raise ValueError(f"{len(N)} points cannot test {form!r} ({len(basis)} coefficients)")
     A = np.stack([f(N) for f in basis], axis=1) / se[:, None]
@@ -198,4 +244,42 @@ def fit_remainder(N: np.ndarray, r: np.ndarray, se: np.ndarray, form: str) -> Re
     chi2 = float(((A @ coef - r / se) ** 2).sum())
     dof = len(N) - len(basis)
     cov = np.linalg.inv(A.T @ A)
-    return RemainderFit(coef, np.sqrt(np.diag(cov)), chi2, dof, float(chi2_law.sf(chi2, dof)))
+    return RemainderFit(form, coef, cov, chi2, dof, float(chi2_law.sf(chi2, dof)))
+
+
+def fit_remainder_cuts(
+    N: np.ndarray, r: np.ndarray, se: np.ndarray, cuts: Sequence[int]
+) -> list[tuple[int, RemainderFit]]:
+    """`fit_remainder` of every form on the widths N >= each cut, as (cut, fit) in the order of
+    `cuts` and REMAINDER_FORMS; a form with no more points than coefficients at a cut is left
+    out. Fitting at several cuts shows how much a conclusion depends on which small widths, not
+    yet asymptotic, are kept."""
+    N, r, se = (np.asarray(x, dtype=float) for x in (N, r, se))
+    _check_remainder_data(N, r, se)
+    fits = []
+    for cut in cuts:
+        kept = N >= cut
+        for form, basis in REMAINDER_FORMS.items():
+            if kept.sum() > len(basis):
+                fits.append((cut, fit_remainder(N[kept], r[kept], se[kept], form)))
+    return fits
+
+
+def extrapolate(fit: RemainderFit, N: float) -> tuple[float, float]:
+    """(value, SE) of a fitted form at width N, the SE from the fit's covariance alone."""
+    x = np.array([f(np.asarray(float(N))) for f in _basis(fit.form)], dtype=float)
+    return float(x @ fit.coef), float(np.sqrt(x @ fit.cov @ x))
+
+
+def design_cov(
+    N: np.ndarray, se: np.ndarray, form: str, extra_N: Sequence[float], extra_se: Sequence[float]
+) -> np.ndarray:
+    """The covariance a weighted fit of `form` would have on widths N (SEs `se`) plus planned
+    widths `extra_N` measured with SEs `extra_se`: the inverse of the summed Fisher information.
+    It depends on the design alone, not on the values, so it sizes a run before it is made."""
+    basis = _basis(form)
+    widths = np.concatenate([np.asarray(N, dtype=float), np.asarray(extra_N, dtype=float)])
+    errors = np.concatenate([np.asarray(se, dtype=float), np.asarray(extra_se, dtype=float)])
+    _check_remainder_data(widths, np.zeros_like(widths), errors)
+    A = np.stack([f(widths) for f in basis], axis=1) / errors[:, None]
+    return np.linalg.inv(A.T @ A)

@@ -95,3 +95,40 @@ def test_fit_remainder_recovers_known_coefficients_and_rejects_a_wrong_form():
     assert gs.fit_remainder(N, r, se, "a/N").p < 1e-6
     with pytest.raises(ValueError, match="cannot test"):
         gs.fit_remainder(N[:2], r[:2], se[:2], "a/N + d")
+
+
+def test_fit_remainder_validates_its_input():
+    N = np.array([16.0, 32, 64, 128])
+    r, se = 1 / N, np.full(4, 1e-3)
+    with pytest.raises(ValueError, match="unknown form"):
+        gs.fit_remainder(N, r, se, "a/N^3")
+    with pytest.raises(ValueError, match="one length"):
+        gs.fit_remainder(N, r[:3], se, "a/N")
+    for bad in (0.0, -1e-3, np.nan, np.inf):
+        with pytest.raises(ValueError, match="positive and finite"):
+            gs.fit_remainder(N, r, np.array([1e-3, bad, 1e-3, 1e-3]), "a/N")
+
+
+def test_cut_fits_find_an_offset_and_extrapolate_with_the_fit_covariance():
+    N = np.array([16.0, 32, 64, 128, 256, 512])
+    se = np.full(N.shape, 1e-3)
+    r = 2.0 / N + 0.004  # a known offset
+    fits = gs.fit_remainder_cuts(N, r, se, cuts=(16, 128))
+    by = {(cut, fit.form): fit for cut, fit in fits}
+    np.testing.assert_allclose(by[(16, "a/N + d")].coef, [2.0, 0.004], rtol=1e-10)
+    assert by[(16, "a/N")].p < 1e-6  # no vanishing form without the offset fits
+    assert (128, "a/N + b/N^2 + d") not in by  # three points, three coefficients: no test
+    value, err = gs.extrapolate(by[(16, "a/N + d")], 1024)
+    assert value == pytest.approx(2.0 / 1024 + 0.004, rel=1e-10)
+    fit = by[(16, "a/N + d")]
+    x = np.array([1 / 1024, 1.0])
+    assert err == pytest.approx(np.sqrt(x @ fit.cov @ x), rel=1e-12)
+
+
+def test_design_cov_is_the_fit_covariance_and_shrinks_with_a_new_point():
+    N = np.array([64.0, 128, 256, 512])
+    se = np.array([1e-3, 1e-3, 1.2e-3, 1.3e-3])
+    fit = gs.fit_remainder(N, 3 / N + 0.002, se, "a/N + d")
+    np.testing.assert_allclose(gs.design_cov(N, se, "a/N + d", [], []), fit.cov, rtol=1e-12)
+    more = gs.design_cov(N, se, "a/N + d", [2048.0], [1e-3])
+    assert np.sqrt(more[1, 1]) < fit.se[1]

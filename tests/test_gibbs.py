@@ -224,7 +224,8 @@ def _grid_moments(
     """(E[H^T H] (N, N), E[H H^T] (P, P)) under the posterior, by quadrature over xi_W on a cubic
     grid of `points` per axis over +-`half_width` prior SDs, with V integrated out analytically:
     given xi_W, Z = F xi_V A_out with F = (c / N) H A_hidden is Gaussian, so
-    y ~ N(0, A_out^2 F F^T / lambda + I / a) with a = beta N / (P n). Independent of fct.gibbs: written from the loss, not the sampler."""
+    y ~ N(0, A_out^2 F F^T / lambda + I / a) with a = beta N / (P n). Independent of
+    fct.gibbs: written from the loss, not the sampler."""
     lam, beta = problem.weight_lambda, problem.beta
     X, Y, A = problem.X, problem.Y, problem.A_hidden
     P, N = X.shape[0], A.shape[0]
