@@ -2593,18 +2593,18 @@ def config_linear_problem(
 
 
 def _checked_payload(
-    cache_dir: Path, cfg: Config, device: torch.device | str, allow_unhealthy: bool, log: Log
-) -> tuple[dict, History]:
-    """final.pt of cfg's solve and its history, after the checks of `load_meanfield`."""
+    cache_dir: Path, cfg: Config, device: torch.device | str
+) -> tuple[dict, History, Path]:
+    """final.pt of cfg's solve, its history and its path, after the checks of `load_meanfield`
+    before the health audit. The loaders run the audit themselves (`check_cache_health`), so
+    that its warnings point at their caller's line (its stacklevel counts their frame)."""
     path = cache_paths(cache_dir).meanfield / FINAL_NAME
     if not path.exists():
         raise FileNotFoundError(f"{path} does not exist; run `python -m fct solve` first")
     payload = load_artefact(path, meanfield_hash(cfg), device)
     _check_record(payload, _config_provenance(cfg), path)
     _check_spatial_matches(payload, cfg.spatial is not None, path)
-    history = _payload_history(payload, path)
-    check_cache_health(history, cfg.meanfield.solver, path, allow_unhealthy, log)
-    return payload, history
+    return payload, _payload_history(payload, path), path
 
 
 def load_meanfield(
@@ -2622,7 +2622,8 @@ def load_meanfield(
     current health checks; `allow_unhealthy` returns it anyway, logging the findings. A sampled
     history lacking columns gets NaN in them (`complete_history`). The checks run in that
     order: hash, record, audit, then the completion."""
-    payload, history = _checked_payload(cache_dir, cfg, device, allow_unhealthy, log)
+    payload, history, path = _checked_payload(cache_dir, cfg, device)
+    check_cache_health(history, cfg.meanfield.solver, path, allow_unhealthy, log)
     if _is_sampled(history):  # the same columns as a restored checkpoint has
         history = complete_history(history, payload["Phi"].shape[0])
     return payload["Phi"], payload["Phi_hat"], history
@@ -2639,5 +2640,6 @@ def load_spatial_meanfield(
     the checks of `load_meanfield`. ValueError for a config without a spatial prior."""
     if cfg.spatial is None:
         raise ValueError("a solve without a spatial prior has no spatial record (cfg.spatial)")
-    payload, _ = _checked_payload(cache_dir, cfg, device, allow_unhealthy, log)
+    payload, history, path = _checked_payload(cache_dir, cfg, device)
+    check_cache_health(history, cfg.meanfield.solver, path, allow_unhealthy, log)
     return SpatialRecord.from_payload(payload["spatial"])
