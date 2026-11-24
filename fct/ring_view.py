@@ -35,8 +35,15 @@ from fct.exp import (
     preset,
     same_value,
 )
-from fct.meanfield import TheorySolve, load_theory_meanfield, solve_path
+from fct.meanfield import (
+    TheorySolve,
+    current_no_saddle,
+    load_theory_meanfield,
+    no_saddle_summary,
+    solve_path,
+)
 from fct.monitor import spectrum_records
+from fct.no_saddle import NO_SADDLE_OUTCOME
 from fct.phase_view import ensemble_statistics
 from fct.spatial_exp import ExpSetting, select_setting, settings_table
 from fct.train import MONITOR_EPOCH, History, load_trained
@@ -190,10 +197,20 @@ def load_ring_theory(run: RingRun, log=print) -> TheorySolve:
     the plain Phi, C, the spectra and the damping), solved once by the experiment's solve stage
     and shared by every member; on the CPU. It sits beside the predicted law (`run.law`) and
     does not need the setting to be trained. FileNotFoundError, naming the command that makes
-    it, if the solve stage has not run; StaleCacheError for a solve of another config."""
-    if not has_theory(run):
+    it, if the solve stage has not run; NoSaddleError (with the record) if the solve reached no
+    saddle point from the prior (`no_saddle`); StaleCacheError for a solve of another config."""
+    if not has_theory(run) and no_saddle(run) is None:
         raise FileNotFoundError(missing_theory(run))
     return load_theory_meanfield(run.chosen.directory, run.chosen.cfg, CPU, log=log)
+
+
+def no_saddle(run: RingRun) -> dict | None:
+    """The record of `run`'s solve if it reached no saddle point from the prior by the damping
+    back-off and wrote no final.pt (`fct.meanfield.current_no_saddle`), else None: such a setting
+    has no theory to compare. StaleCacheError for a record of another config or solver."""
+    if has_theory(run):  # a final.pt is the result; a record beside it is a leftover
+        return None
+    return current_no_saddle(run.chosen.directory, run.chosen.cfg)
 
 
 def has_theory(run: RingRun) -> bool:
@@ -726,10 +743,17 @@ def compare_runs(
 
 
 def theory_section(run: RingRun, comparison: lr.TheoryComparison | None) -> str:
-    """One setting's `theory_table` of its `comparison` under its title; a setting that is not
-    trained, or whose theory is not solved yet (with the command that solves it), is reported
-    instead. ValueError for a comparable setting given no comparison."""
+    """One setting's `theory_table` of its `comparison` under its title; a setting whose solve
+    reached no saddle point from the prior (and wrote no final.pt, `no_saddle`), one that is not
+    trained, or one whose theory is not solved yet (with the command that solves it), is
+    reported instead. ValueError for a comparable setting given no comparison; StaleCacheError
+    for a no-saddle record of another config or solver (`no_saddle`)."""
     title = f"**{run_title(run)}** of `{run.root.name}`"
+    if (record := no_saddle(run)) is not None:
+        return (
+            f"{title}: {NO_SADDLE_OUTCOME} in the mean-field solve ({no_saddle_summary(record)}), "
+            "so no theory to compare with."
+        )
     if not run.trained:
         return f"{title}: **Not trained** (status: {run.chosen.status}), nothing to compare."
     if not has_theory(run):

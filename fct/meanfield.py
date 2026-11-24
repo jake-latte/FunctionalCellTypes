@@ -59,6 +59,7 @@ import numpy as np
 import torch
 
 from fct import linear_meanfield as lin
+from fct import no_saddle as ns
 from fct.activations import PHI, Activation, get_phi, identity, known_tilt_class, phi_prime
 from fct.cache import (
     StaleCacheError,
@@ -70,6 +71,7 @@ from fct.cache import (
     write_checkpoint,
 )
 from fct.config import (
+    EXACT_LINEAR_FIELDS,
     MEANFIELD_ACTION_VERSION,
     SPATIAL_MEANFIELD_VERSION,
     Config,
@@ -198,10 +200,28 @@ class UnhealthyCacheError(StaleCacheError):
 class UnconvergedSolveError(RuntimeError):
     """The solve did not reach a saddle point.
     Exact linear solve: the damped iteration stopped at its damping floor or sweep cap, or the
-    prior is not normalisable (`fct.linear_meanfield.solve_linear`).
+    prior is not normalisable (`fct.linear_meanfield.solve_linear`); a spatial solve that reaches
+    no saddle point from the prior by its damping back-off raises the subclass NoSaddleError.
     Sampled solve: the tilt tripwire fired: over the last outer steps Φ̂ stayed at a fixed-point
     residual of order one (it has lost its tilt, e.g. to the projection), so the result is
     certainly not a saddle point. Not raising this does not mean a sampled solve converged."""
+
+
+class NoSaddleError(UnconvergedSolveError):
+    """The spatial exact solve reached no saddle point from the prior by its damping back-off: it
+    failed at every one of the back-off's dampings, after accepting some sweeps, with one of
+    NO_SADDLE_REASONS. A finding about the setting under this solver and its cold start, not a
+    proof that no saddle point exists (a warm start or a continuation may reach one), and not a
+    fault: `solve` writes it to meanfield/no_saddle.json (`fct.no_saddle`) and the loaders raise
+    this error, with `record` the file's contents (`_no_saddle_record`), instead of
+    FileNotFoundError."""
+
+    def __init__(self, message: str, record: dict):
+        super().__init__(message)
+        self.record = record
+
+    def __reduce__(self):
+        return type(self), (str(self), self.record), self.__dict__
 
 
 class NonlinearMeanFieldDeferred(NotImplementedError):
@@ -1857,6 +1877,7 @@ def solve(
     *,
     gamma: float,
     spatial: SpatialMeanfieldInputs | None = None,
+    retry_no_saddle: bool = False,
 ) -> SolveResult:
     """Solve the saddle point of S(Φ, Φ̂) for a linear network, exactly.
 
@@ -1916,6 +1937,16 @@ def solve(
     used (`SpatialRecord`, saved in final.pt). Its damping backs off: a failure is retried at
     linear_eta halved, down to linear_eta / 16 (`_solve_spatial`). StaleCacheError for a final.pt
     solved with spatial kernels when `spatial` is None, or the other way round.
+
+    No saddle reached: a spatial solve that fails at every damping of the back-off with one of
+    NO_SADDLE_REASONS, after accepting some sweeps, raises NoSaddleError, its `record` the finding
+    with its key and provenance (`_no_saddle_record`). With checkpoint_dir that record is the
+    solve's result, written to NO_SADDLE_FILE beside where final.pt would be: a later call with
+    the same config_hash and record raises NoSaddleError from it without solving
+    (StaleCacheError for a record of another hash or record), unless `retry_no_saddle`; a
+    record of another reach version (`fct.no_saddle.NO_SADDLE_REACH_VERSION`) is solved again
+    too. A solve that starts removes the record, so whatever it ends in, no old record outlives
+    it; a final.pt found removes a record left beside it.
     """
     require_exact_linear(phi, cfg)
     _check_single_net(net)
@@ -1935,11 +1966,44 @@ def solve(
         saved = payload.get("spatial")
         record = None if saved is None else SpatialRecord.from_payload(saved)
         Phi, Phi_hat = payload["Phi"].to(F64), payload["Phi_hat"].to(F64)
+        # the solve never leaves a record beside its final.pt (it removes the record before it
+        # solves); one here comes from older code, a hand-made file or a concurrent writer, and
+        # the final.pt is the result
+        (final.parent / NO_SADDLE_FILE).unlink(missing_ok=True)
         return SolveResult(Phi, Phi_hat, history, [], spatial=record)
-    result, net_Phi = _solve_exact(prob, net, log, on_outer)
+    if final is not None:
+        _clear_no_saddle(final.parent / NO_SADDLE_FILE, config_hash, prob, retry_no_saddle, log)
+    try:
+        result, net_Phi = _solve_exact(prob, net, log, on_outer)
+    except NoSaddleError as err:
+        err.record = _no_saddle_record(err.record, prob, config_hash or None)
+        if final is not None:
+            ns.write_record(final.parent / NO_SADDLE_FILE, err.record)
+            log(f"wrote {final.parent / NO_SADDLE_FILE}")
+        raise
     if final is not None:
         save_artefact(final, _exact_payload(result, net_Phi, prob), config_hash)
     return result
+
+
+def _clear_no_saddle(path: Path, config_hash: str, prob: _Problem, retry: bool, log: Log) -> None:
+    """Before a solve with a checkpoint_dir: NoSaddleError from a current record at `path` unless
+    `retry`, StaleCacheError for a record of another config or record (unless `retry`), and
+    otherwise (`retry`, or a record of another reach version) remove the record."""
+    if not path.exists():
+        return
+    if not retry:
+        record = _readable_no_saddle(path)
+        reason = ns.stale_reason(record, {config_hash}, _provenance(prob), check_reach=False)
+        if reason is not None:
+            raise StaleCacheError(f"{path} {reason}; delete this file to solve again.")
+        if not ns.outdated(record):
+            raise NoSaddleError(_recorded_message(path, record), record)
+        log(
+            f"{path} was written by reach version {record['reach_version']} of the solver, this "
+            f"is version {ns.NO_SADDLE_REACH_VERSION}: solving again"
+        )
+    path.unlink()
 
 
 def _check_spatial_matches(payload: dict, spatial: bool, path: Path) -> None:
@@ -2135,6 +2199,17 @@ SPATIAL_RETRY_REASONS = frozenset(
         lin.IterationFailure.RESIDUAL_ROSE,
     }
 )
+# The failures that, once every damping of the back-off has failed after accepting some sweeps,
+# mean the iteration reached no saddle point from the prior: the retried kinds, since the back-off
+# has already given each the smaller steps that cure a mere overshoot. Recorded as the solve's
+# result (`NoSaddleError`, NO_SADDLE_FILE), which says no more than that: a warm start or a
+# continuation may still reach a saddle. Not recorded (UnconvergedSolveError): the sweep cap (a
+# slow iteration), a non-finite residual (a numerical fault), a prior that is not normalisable (a
+# configuration error), a back-off cut short by linear_eta_min (not every damping was tried), an
+# attempt that accepted no sweep (nothing was reached to measure), and any failure of the
+# isotropic solve, which does not back off.
+NO_SADDLE_REASONS = SPATIAL_RETRY_REASONS
+NO_SADDLE_FILE = ns.NO_SADDLE_FILE
 
 
 def spatial_dampings(settings: lin.IterationSettings) -> list[float]:
@@ -2210,21 +2285,37 @@ def spatial_reference(
 def _solve_spatial(solve: _ExactSolve) -> SolveResult:
     """The exact solve with spatial kernels, its damping backed off (`backed_off`): the history
     is that of the attempt that converged; UnconvergedSolveError, naming the failure's kind and
-    the dampings tried, if none does. The Y = 0 reference backs off on its own
+    the dampings tried, if none does, and its NoSaddleError for a kind of NO_SADDLE_REASONS
+    (record: `_no_saddle_finding`). The Y = 0 reference backs off on its own
     (`spatial_reference`). The result's Phi is the plain kernel; its `spatial` record holds C,
     the spectra and the dampings used."""
     reference, reference_eta = spatial_reference(solve.problem, solve.settings, solve.log)
     histories: list[History] = []
+    last_point: list[lin.Point] = []  # of the last accepted sweep of the latest attempt
 
     def attempt(settings: lin.IterationSettings) -> lin.Point:
         history, on_sweep = _recorder(solve)
         histories.append(history)
-        return lin.solve_linear(solve.problem, settings, on_sweep, reference)
+        last_point.clear()
+
+        def keep_last(k: int, sweep: lin.Sweep) -> None:
+            last_point[:] = [sweep.point]
+            on_sweep(k, sweep)
+
+        return lin.solve_linear(solve.problem, settings, keep_last, reference)
 
     try:
         last, eta = backed_off(solve.settings, attempt, solve.log)
     except lin.LinearIterationError as err:
-        raise UnconvergedSolveError(f"{err} ({err.__notes__[-1]})") from err
+        message = f"{err} ({err.__notes__[-1]})"
+        if err.reason not in NO_SADDLE_REASONS:
+            raise UnconvergedSolveError(message) from err
+        unrecorded = _not_a_finding(err, last_point, solve.settings.eta_min)
+        if unrecorded is not None:
+            raise UnconvergedSolveError(f"{message}; {unrecorded}") from err
+        sweeps = len(histories[-1]["outer_step"])
+        finding = _no_saddle_finding(solve.problem, err, last_point[0], sweeps)
+        raise NoSaddleError(f"{ns.NO_SADDLE_OUTCOME}: {message}", finding) from err
     history = histories[-1]
     n_sweeps = len(history["outer_step"])
     solve.log(f"exact linear solve converged in {n_sweeps} sweeps at linear_eta={eta:g}")
@@ -2237,6 +2328,74 @@ def _solve_spatial(solve: _ExactSolve) -> SolveResult:
         reference_eta=reference_eta,
     )
     return SolveResult(solution.Phi, last.Phi_hat_new, history, [], spatial=record)
+
+
+def _not_a_finding(
+    err: lin.LinearIterationError, last_point: list[lin.Point], eta_min: float
+) -> str | None:
+    """Why a failure of a NO_SADDLE_REASONS kind is not recorded as no saddle reached, or None
+    when it is: the back-off must have tried all of its SPATIAL_ETA_HALVINGS + 1 dampings
+    (linear_eta_min can cut it short), the last of them must lie above linear_eta_min (at
+    eta_min itself an attempt cannot halve its damping once, so the full back-off would be only
+    nominal), and the last attempt must have accepted a sweep, the point whose margins the record
+    reports."""
+    full = SPATIAL_ETA_HALVINGS + 1
+    if len(err.dampings) < full:
+        return (
+            f"not recorded as no saddle reached: the back-off tried {len(err.dampings)} of its "
+            f"{full} dampings (linear_eta_min cuts it short)"
+        )
+    if err.dampings[-1] <= eta_min:
+        return (
+            f"not recorded as no saddle reached: its last damping {err.dampings[-1]:g} is not "
+            f"above linear_eta_min={eta_min:g}, so it could not be halved"
+        )
+    if not last_point:
+        return "not recorded as no saddle reached: the last attempt accepted no sweep"
+    return None
+
+
+def _no_saddle_finding(
+    problem: lin.LinearProblem, err: lin.LinearIterationError, last: lin.Point, sweeps: int
+) -> dict:
+    """What a spatial solve that reached no saddle point learned, as JSON-ready values: the kind
+    (`IterationFailure` name), the message, the dampings tried, the per-layer margins
+    min_q λ_min(I + λ_q S T S) at `last`, the last accepted sweep of the last attempt
+    (`lin.saddle_margins`; a non-finite margin as None, `ns.finite_margins`), the smallest
+    finite one, and that attempt's accepted sweeps."""
+    margins, smallest = ns.finite_margins(lin.saddle_margins(problem, last).tolist())
+    return {
+        "outcome": ns.NO_SADDLE_OUTCOME,
+        "kind": err.reason.name,
+        "message": str(err),
+        "dampings": list(err.dampings),
+        "margins": margins,
+        "min_margin": smallest,
+        "sweeps": sweeps,
+    }
+
+
+def _no_saddle_record(finding: dict, prob: _Problem, config_hash: str | None) -> dict:
+    """The contents of no_saddle.json: the finding (`_no_saddle_finding`), the key it is valid
+    under (the solve's config hash), the record a final.pt of the same solve would carry
+    (`_provenance`: the action version, points, gamma, constants), how the saddle was looked for
+    (the reach version, the cold start from the prior and the solver settings the exact solve
+    reads, EXACT_LINEAR_FIELDS: the sampler's fields mean nothing here and may be infinite, which
+    strict JSON refuses), the spatial solve version and the code version
+    (`fct.no_saddle.code_version`)."""
+    return {
+        **finding,
+        "config_hash": config_hash,
+        **_provenance(prob),
+        "reach_version": ns.NO_SADDLE_REACH_VERSION,
+        "start": ns.START_COLD,
+        "solver": prob.cfg.solver.model_dump(mode="json", include=set(EXACT_LINEAR_FIELDS)),
+        "spatial_version": SPATIAL_MEANFIELD_VERSION,
+        "code_version": ns.code_version(),
+    }
+
+
+no_saddle_summary = ns.summary
 
 
 def _solve_record(
@@ -2544,6 +2703,7 @@ def run_meanfield(
     log: Log = print,
     on_outer: OnOuter | None = None,
     allow_unhealthy: bool = False,
+    retry_no_saddle: bool = False,
 ) -> SolveResult:
     """Solve on every training point (or the first cfg.meanfield.n_points of them, a subset
     problem whose alpha is that of those points, which is logged), caching under
@@ -2561,7 +2721,10 @@ def run_meanfield(
     cache hash describes the config), ReadoutUnsupportedError if cfg.net.readout is neither "N"
     nor "sqrt_D_over_N" (the gain enters the constants, `network_constants`), ValueError if
     n_points exceeds P, and SpatialPriorUnsupportedError for a spatial prior on a solve that is
-    not the exact linear one (`_run_settings`)."""
+    not the exact linear one (`_run_settings`).
+    A spatial solve that reaches no saddle point by its back-off raises NoSaddleError and
+    records it in CACHE_DIR/meanfield/no_saddle.json, which a later call raises from without
+    solving unless `retry_no_saddle` (`solve`)."""
     return _run_config(
         cfg,
         dataset,
@@ -2571,18 +2734,24 @@ def run_meanfield(
         log=log,
         on_outer=on_outer,
         allow_unhealthy=allow_unhealthy,
+        retry_no_saddle=retry_no_saddle,
     )
 
 
 def run_theory_meanfield(
-    cfg: Config, dataset: Dataset, cache_dir: Path, log: Log = print, allow_unhealthy: bool = False
+    cfg: Config,
+    dataset: Dataset,
+    cache_dir: Path,
+    log: Log = print,
+    allow_unhealthy: bool = False,
+    retry_no_saddle: bool = False,
 ) -> SolveResult:
     """The theory alone: `run_meanfield` with no net, cached under `theory_hash` (the solve of cfg
     as one network) in CACHE_DIR/meanfield/final.pt, so one solve serves every member of an
     ensemble and does not move when the ensemble grows. Its history has no comparison with a
     net (no NET_KEYS, train_mse_net None). A final.pt found under that key is reused, also one
     written by a single network's solve with its net (the same theory, plus the comparison).
-    The refusals and errors are `run_meanfield`'s; read the result with
+    The refusals, errors and the no-saddle record are `run_meanfield`'s; read the result with
     `load_theory_meanfield`."""
     return _run_config(
         cfg,
@@ -2593,6 +2762,7 @@ def run_theory_meanfield(
         log=log,
         on_outer=None,
         allow_unhealthy=allow_unhealthy,
+        retry_no_saddle=retry_no_saddle,
     )
 
 
@@ -2606,6 +2776,7 @@ def _run_config(
     log: Log,
     on_outer: OnOuter | None,
     allow_unhealthy: bool,
+    retry_no_saddle: bool,
 ) -> SolveResult:
     """`solve` of cfg on its dataset (its first n_points points), cached under
     CACHE_DIR/meanfield with `config_hash`."""
@@ -2634,6 +2805,7 @@ def _run_config(
         allow_unhealthy=allow_unhealthy,
         gamma=settings.gamma,
         spatial=_spatial_inputs(cfg, dataset, n),
+        retry_no_saddle=retry_no_saddle,
     )
 
 
@@ -2738,6 +2910,57 @@ def _refuse_theory_only(path: Path, cfg: Config) -> None:
         )
 
 
+def no_saddle_path(cache_dir: Path) -> Path:
+    """Where a solve of the cache directory records that it reached no saddle point:
+    CACHE_DIR/meanfield/no_saddle.json (`NoSaddleError`, `fct.no_saddle`)."""
+    return cache_paths(cache_dir).meanfield / NO_SADDLE_FILE
+
+
+def _readable_no_saddle(path: Path) -> dict:
+    """`ns.read_record`, a record that cannot be read being a StaleCacheError: it cannot stand
+    for any solve."""
+    try:
+        return ns.read_record(path)
+    except ValueError as err:
+        raise StaleCacheError(f"{err}; delete it to solve again") from err
+
+
+def _recorded_message(path: Path, record: dict) -> str:
+    return (
+        f"{ns.NO_SADDLE_OUTCOME} ({ns.summary(record)}): the recorded result of this solve, "
+        f"{path}; solve again with retry_no_saddle (`--retry-no-saddle`)"
+    )
+
+
+NoSaddleState = Literal["absent", "current", "outdated", "stale"]
+
+
+def no_saddle_state(cache_dir: Path, cfg: Config) -> NoSaddleState:
+    """What the no-saddle record of the cache directory is for cfg's solve (under `theory_hash`,
+    the key of every exact solve the solve stage makes, and cfg's record): "absent" without one,
+    "current", "outdated" when only its reach version is another (the solve stage solves it
+    again), else "stale" (another config or record, or unreadable)."""
+    path = no_saddle_path(cache_dir)
+    if not path.exists():
+        return "absent"
+    try:
+        record = ns.read_record(path)
+    except ValueError:
+        return "stale"
+    keys, wanted = {theory_hash(cfg)}, _config_provenance(cfg)
+    if ns.stale_reason(record, keys, wanted, check_reach=False) is not None:
+        return "stale"
+    return "outdated" if ns.outdated(record) else "current"
+
+
+def current_no_saddle(cache_dir: Path, cfg: Config) -> dict | None:
+    """The no-saddle record of cfg's solve in the cache directory if it is current
+    (`no_saddle_state`), None without one. StaleCacheError for any other record, an outdated one
+    included."""
+    keys, wanted = {theory_hash(cfg)}, _config_provenance(cfg)
+    return ns.current_record(no_saddle_path(cache_dir), keys, wanted)
+
+
 def _checked_payload(
     cache_dir: Path,
     cfg: Config,
@@ -2747,16 +2970,24 @@ def _checked_payload(
 ) -> tuple[dict, History, Path]:
     """final.pt of cfg's solve, its history and its path, after the checks of `load_meanfield`
     before the health audit, against `config_hash` (default `meanfield_hash(cfg)`, and then
-    TheoryOnlySolveError for an ensemble's theory-only solve). FileNotFoundError without a
-    final.pt, its message ending in the caller's advice `missing`. The loaders run the audit
-    themselves (`check_cache_health`), so that its warnings point at their caller's line (its
-    stacklevel counts their frame)."""
+    TheoryOnlySolveError for an ensemble's theory-only solve). Without a final.pt: NoSaddleError
+    if the solve recorded that it reached no saddle point (under `config_hash` or `theory_hash`,
+    the theory being what has none reached; StaleCacheError for a record of another config or
+    reach version), else
+    FileNotFoundError, its message ending in the caller's advice `missing`. The loaders run the
+    audit themselves (`check_cache_health`), so that its warnings point at their caller's line
+    (its stacklevel counts their frame)."""
     path = solve_path(cache_dir)
+    wanted = meanfield_hash(cfg) if config_hash is None else config_hash
     if not path.exists():
+        recorded = no_saddle_path(cache_dir)
+        keys = {wanted, theory_hash(cfg)}
+        found = ns.current_record(recorded, keys, _config_provenance(cfg))
+        if found is not None:
+            raise NoSaddleError(_recorded_message(recorded, found), found)
         raise FileNotFoundError(f"{path} does not exist; {missing}")
     if config_hash is None:
         _refuse_theory_only(path, cfg)
-    wanted = meanfield_hash(cfg) if config_hash is None else config_hash
     payload = load_artefact(path, wanted, device)
     _check_record(payload, _config_provenance(cfg), path)
     _check_spatial_matches(payload, cfg.spatial is not None, path)
@@ -2772,7 +3003,8 @@ def load_meanfield(
 ) -> tuple[torch.Tensor, torch.Tensor, History]:
     """(Φ, Φ̂, history) of a finished solve; history entries are numpy arrays again. With a
     spatial prior Φ is the plain kernel (`solve`; C and the spectra: `load_spatial_meanfield`).
-    Raises FileNotFoundError if there is no result, TheoryOnlySolveError for the theory-only
+    Raises FileNotFoundError if there is no result, NoSaddleError (with the record) if the solve
+    recorded that it reached no saddle point, TheoryOnlySolveError for the theory-only
     solve of an ensemble (read it with `load_theory_meanfield`), StaleCacheError if the config
     changed or the solve's record is not the one `run_meanfield` writes for cfg (`_config_provenance`),
     UnhealthyCacheError (a StaleCacheError) if `audit_history` finds the solve fails the
@@ -2851,7 +3083,8 @@ def load_theory_meanfield(
     final.pt checked as `load_meanfield` checks it, but against `theory_hash`. A single
     network's solve made with its net (the same key) is read too, without its comparison with
     that net (`_theory_history`), so it cannot pose as a comparison with an ensemble.
-    FileNotFoundError without a final.pt, StaleCacheError for one of another config or record,
+    FileNotFoundError without a final.pt, NoSaddleError (with the record) if the solve recorded
+    that it reached no saddle point, StaleCacheError for one of another config or record,
     UnhealthyCacheError as `load_meanfield`."""
     missing = "solve the theory first (the exp solve stage, or run_theory_meanfield)"
     payload, history, path = _checked_payload(cache_dir, cfg, device, theory_hash(cfg), missing)

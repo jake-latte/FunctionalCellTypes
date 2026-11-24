@@ -66,6 +66,7 @@ from fct.exp import (
     setting_dir,
     setting_members,
     setting_statuses,
+    stale_note,
 )
 from fct.exp_migrate import MigrationError, migrate_exp
 from fct.exp_migrate_lr import migrate_lr
@@ -73,6 +74,7 @@ from fct.meanfield import (
     InadequateSamplerError,
     MalformedHistoryError,
     NonlinearMeanFieldDeferred,
+    NoSaddleError,
     ReadoutUnsupportedError,
     SampledLinearSingleSiteDisabled,
     SpatialPriorUnsupportedError,
@@ -82,11 +84,14 @@ from fct.meanfield import (
     UnhealthySolveError,
     load_meanfield,
     net_kernels,
+    no_saddle_path,
+    no_saddle_summary,
     require_exact_linear,
     run_meanfield,
 )
 from fct.model import MLP
 from fct.monitor import make_monitor
+from fct.no_saddle import NO_SADDLE_OUTCOME
 from fct.train import History, Monitor, load_trained, select_member, train_from_config
 
 FIGURE_DPI = 150
@@ -238,7 +243,14 @@ def cmd_solve(args: argparse.Namespace) -> int:
         raise CliError(str(err)) from err
     net, _ = _load_net(args.cache_dir, cfg)
     try:
-        run_meanfield(cfg, dataset, net, args.cache_dir, log=print)
+        run_meanfield(
+            cfg, dataset, net, args.cache_dir, log=print, retry_no_saddle=args.retry_no_saddle
+        )
+    except NoSaddleError as err:  # a result, recorded by the solve: exit 0, as `exp run` does
+        print(
+            f"{args.cache_dir}: {NO_SADDLE_OUTCOME} ({no_saddle_summary(err.record)}); recorded "
+            f"in {no_saddle_path(args.cache_dir)} (--retry-no-saddle solves it again)"
+        )
     except USER_FIXABLE_ERRORS as err:  # fixable by the user, no traceback
         raise CliError(str(err)) from err
     return 0
@@ -478,16 +490,22 @@ def cmd_exp_status(args: argparse.Namespace) -> int:
         (i, state, _members_column(args.root, exp, s), _setting_name(args.root, s))
         for i, s, state in setting_statuses(args.root, exp, args.stage)
     ]
+    settings = expand(exp)
     for i, state, members, name in states:
-        print(f"{i} {state} {members} {name}")
+        note = None
+        if args.stage == "solve" and state == "stale":
+            note = stale_note(args.root, exp, settings[i])
+        print(f"{i} {state} {members} {name}" + ("" if note is None else f" ({note})"))
     counts = [
         sum(state == kind for _, state, _, _ in states)
         for kind in ("done", "partial", "missing", "stale")
     ]
-    # states of a finished solve beyond the four, counted apart and shown only when there is one
+    # states of a finished solve beyond the four (no-saddle: the solve recorded that it reached
+    # no saddle point from the prior by its damping back-off), counted apart and shown only when
+    # there is one
     tail = "".join(
         f", {n} {kind}"
-        for kind in ("unhealthy", "malformed")
+        for kind in ("unhealthy", "malformed", "no-saddle")
         if (n := sum(state == kind for _, state, _, _ in states))
     )
     print("{} done, {} partial, {} missing, {} stale".format(*counts) + tail)
@@ -509,21 +527,26 @@ def _print_theory_footer(exp: ExpConfig) -> None:
         )
 
 
-def _run_all(exp: ExpConfig, root: Path, stage: Stage) -> None:
+def _run_all(exp: ExpConfig, root: Path, stage: Stage, retry_no_saddle: bool = False) -> None:
     """Run every setting, continuing past failures; raise CliError listing the failed indices.
 
     A failure is printed with its index, exception type and message (plus the traceback for
-    anything that is not a user-fixable error), so nothing is swallowed silently.
+    anything that is not a user-fixable error), so nothing is swallowed silently. A setting
+    whose solve reached no saddle point is not a failure: `run_setting` records it and logs it,
+    and a last line counts such settings.
     """
-    failed = []
+    failed, no_saddle = [], []
     for i in range(len(expand(exp))):
         try:
-            run_setting(exp, i, root, log=print, stage=stage)
+            if run_setting(exp, i, root, log=print, stage=stage, retry_no_saddle=retry_no_saddle):
+                no_saddle.append(i)
         except Exception as err:  # noqa: BLE001 - reported with type, message and traceback
             failed.append(i)
             print(f"error: setting {i} failed: {type(err).__name__}: {err}", file=sys.stderr)
             if not isinstance(err, USER_FIXABLE_ERRORS):
                 traceback.print_exc()
+    if no_saddle:
+        print(f"{len(no_saddle)} of {len(expand(exp))} settings: {NO_SADDLE_OUTCOME}: {no_saddle}")
     if failed:
         raise CliError(f"{len(failed)} of {len(expand(exp))} settings failed: {failed}")
 
@@ -534,13 +557,25 @@ def cmd_exp_run(args: argparse.Namespace) -> int:
     Only the USER_FIXABLE_ERRORS (bad index or config mismatch, a solve deferred or disabled for
     the setting's phi, an inadequate sampler, a spatial config the solver refuses, an unconverged
     solve) become CliError; anything else raised by training or solving keeps its traceback.
+    A setting whose solve reached no saddle point is a result (`run_setting` records and logs
+    it), so it exits 0; --retry-no-saddle solves a recorded one again (CliError with --stage
+    train, which has no such record).
     """
+    if args.retry_no_saddle and args.stage != "solve":
+        raise CliError("--retry-no-saddle applies to --stage solve only")
     exp = _load_exp(args.root)
     if args.index is None:
-        _run_all(exp, args.root, args.stage)
+        _run_all(exp, args.root, args.stage, args.retry_no_saddle)
         return 0
     try:
-        run_setting(exp, args.index, args.root, log=print, stage=args.stage)
+        run_setting(
+            exp,
+            args.index,
+            args.root,
+            log=print,
+            stage=args.stage,
+            retry_no_saddle=args.retry_no_saddle,
+        )
     except USER_FIXABLE_ERRORS as err:  # fixable by the user, no traceback
         raise CliError(str(err)) from err
     return 0
@@ -648,7 +683,8 @@ def _add_exp_parser(sub) -> None:
     p_status = add(
         "status",
         cmd_exp_status,
-        "print done / partial / missing / stale and members/B for every setting",
+        "print done / partial / missing / stale (and, if any, unhealthy / malformed / no-saddle) "
+        "and members/B for every setting",
     )
     p_run = add("run", cmd_exp_run, "train or solve one setting (--index) or all of them in order")
     for p in (p_status, p_run):
@@ -657,11 +693,22 @@ def _add_exp_parser(sub) -> None:
             help="train the nets, or solve the mean-field saddle points (default: train)",
         )  # fmt: skip
     p_run.add_argument("--index", type=int, default=None, help="setting index (see `exp list`)")
+    _add_retry_no_saddle(p_run)
     p_extend = add(
         "extend", cmd_exp_extend, "grow every setting's ensemble: write exp.json with B + K"
     )
     p_extend.add_argument(
         "--by", type=int, required=True, metavar="K", help="members to add to every ensemble"
+    )
+
+
+def _add_retry_no_saddle(p: argparse.ArgumentParser) -> None:
+    p.add_argument(
+        "--retry-no-saddle",
+        action="store_true",
+        help="solve again a setting whose solve recorded that it reached no saddle point from "
+        "the prior by the damping back-off (meanfield/no_saddle.json); without it such a setting "
+        "is skipped with a note",
     )
 
 
@@ -685,7 +732,10 @@ def build_parser() -> argparse.ArgumentParser:
     )  # fmt: skip
     p_init.add_argument("--force", action="store_true", help="overwrite an existing config.json")
     add("train", cmd_train, "train the network (resumes; reuses a finished run)")
-    add("solve", cmd_solve, "solve the mean-field equations (resumes; reuses a finished run)")
+    p_solve = add(
+        "solve", cmd_solve, "solve the mean-field equations (resumes; reuses a finished run)"
+    )
+    _add_retry_no_saddle(p_solve)
     p_plot = add("plot", cmd_plot, "draw the figures that need trained / solved results")
     p_plot.add_argument("--which", choices=["all", *FIGURES], default="all")
     add("plot-example", cmd_plot_example, "draw the example figure (needs no results)")

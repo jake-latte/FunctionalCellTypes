@@ -6,12 +6,16 @@
 #  solves one setting (`python -m fct exp run ROOT --index $TASK --stage solve`), using the
 #  trained net of that setting if there is one and solving on its own otherwise. The solver
 #  settings are the `meanfield` section of ROOT/exp.json. A solve resumes from its latest
-#  checkpoint and a finished one is skipped, so resubmitting an array is safe.
+#  checkpoint and a finished one is skipped, so resubmitting an array is safe. A setting whose
+#  solve recorded that it reached no saddle point from the prior (meanfield/no_saddle.json,
+#  `no-saddle` in --status) is a result: its task exits 0, and a resubmitted array skips it
+#  unless FCT_RETRY_NO_SADDLE=1 is set at --submit (it passes --retry-no-saddle to every task).
 #
 #  Usage and environment overrides are those of jobs/fct_exp.sh:
 #    bash jobs/fct_solve.sh ROOT --submit [--index X]   # X = N (one setting) or A:B (A .. B-1)
 #    bash jobs/fct_solve.sh ROOT --dry-run [--index X]
 #    bash jobs/fct_solve.sh ROOT --list | --status     # --status shows the solve stage
+#    FCT_RETRY_NO_SADDLE=1 bash jobs/fct_solve.sh ROOT --submit   # solve no-saddle settings again
 #
 #  This file fixes the stage, its own job name and the log prefix, and hands everything else to
 #  fct_exp.sh. The #SBATCH header below repeats fct_exp.sh's (apart from -J) because sbatch

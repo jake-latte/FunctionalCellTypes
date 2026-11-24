@@ -17,11 +17,15 @@
 #    bash jobs/fct_exp.sh ROOT --dry-run [--index X]  # print the sbatch command, run nothing
 #    bash jobs/fct_exp.sh ROOT --list                # index -> setting directory
 #    bash jobs/fct_exp.sh ROOT --status              # done / partial / missing / stale per setting
+#                                                      # (solve: also unhealthy / malformed / no-saddle)
 #
 #  Environment overrides:
 #    FCT_MAX_CONCURRENT  cap on simultaneously-running array tasks (default 4)
 #    FCT_PYTHON          interpreter (default <project>/.venv/bin/python)
 #    FCT_STAGE           train (default) or solve; set by jobs/fct_solve.sh, not normally by hand
+#    FCT_RETRY_NO_SADDLE 1: pass --retry-no-saddle to every task, solving again the settings
+#                        whose solve recorded no saddle reached (solve stage only; read at
+#                        --submit and carried into the tasks by sbatch --export=ALL)
 #    FCT_ENTRY, FCT_LOG_NAME   the script sbatch submits and the log-file prefix; set by the
 #                        wrapper (default: this script, fct_exp)
 #
@@ -58,6 +62,15 @@ USAGE+=" [--index N|A:B]"
 die() { echo "ERROR: $*" >&2; exit 1; }
 
 [[ "${STAGE}" == "train" || "${STAGE}" == "solve" ]] || die "FCT_STAGE must be train or solve (got '${STAGE}')."
+
+# Extra arguments of every task's `fct exp run`.
+RUN_EXTRA=()
+case "${FCT_RETRY_NO_SADDLE:-}" in
+    "" | 0) ;;
+    1)  [[ "${STAGE}" == "solve" ]] || die "FCT_RETRY_NO_SADDLE=1 applies to the solve stage only (jobs/fct_solve.sh)."
+        RUN_EXTRA+=(--retry-no-saddle) ;;
+    *)  die "FCT_RETRY_NO_SADDLE must be 1 or unset (got '${FCT_RETRY_NO_SADDLE}')." ;;
+esac
 
 # SLURM executes a copy of this script from its spool directory, so the project
 # location is passed in through FCT_PROJECT by --submit; interactively it is derived
@@ -129,7 +142,7 @@ if [[ -z "${ACTION}" ]]; then
     echo "root=${ROOT}"
     echo "========================================================"
     echo "stage=${STAGE}"
-    fct exp run "${ROOT}" --index "${SLURM_ARRAY_TASK_ID}" --stage "${STAGE}"
+    fct exp run "${ROOT}" --index "${SLURM_ARRAY_TASK_ID}" --stage "${STAGE}" "${RUN_EXTRA[@]}"
     EXIT_CODE=$?
     echo "Task ${SLURM_ARRAY_TASK_ID} finished with exit code ${EXIT_CODE}."
     exit ${EXIT_CODE}
@@ -174,7 +187,7 @@ SBATCH_CMD=(
 if [[ "${ACTION}" == "--dry-run" ]]; then
     echo "Dry run — nothing submitted. --submit would run:"
     printf '  %q' "${SBATCH_CMD[@]}"; echo
-    echo "  per task: ${PYTHON} -m fct exp run ${ROOT} --index \$SLURM_ARRAY_TASK_ID --stage ${STAGE}"
+    echo "  per task: ${PYTHON} -m fct exp run ${ROOT} --index \$SLURM_ARRAY_TASK_ID --stage ${STAGE}${RUN_EXTRA[*]:+ ${RUN_EXTRA[*]}}"
     exit 0
 fi
 
