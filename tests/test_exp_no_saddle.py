@@ -96,7 +96,7 @@ def direct_failure(cfg):
 def recorded(tmp_path_factory):
     """The shrunk phase_transition ensemble (B = 8, L in [1, 2]) after one solve stage."""
     root = tmp_path_factory.mktemp("no_saddle")
-    exp = phase_exp(root)
+    phase_exp(root)
     assert solve_all(root) == 0
     return root
 
@@ -188,7 +188,9 @@ def test_a_retry_that_solves_replaces_the_record_with_the_solve(tmp_path):
     solves it, writes final.pt and removes the record."""
     exp = phase_exp(tmp_path)
     assert solve_all(tmp_path) == 0
-    record = read_record(tmp_path) | {"config_hash": theory_hash(setting_config(exp, expand(exp)[0]))}
+    record = read_record(tmp_path) | {
+        "config_hash": theory_hash(setting_config(exp, expand(exp)[0]))
+    }
     final_path(tmp_path, exp, 0).unlink()
     record_path(tmp_path, exp, 0).write_text(json.dumps(record))
     assert setting_status(tmp_path, exp, expand(exp)[0], "solve") == "no-saddle"
@@ -307,11 +309,15 @@ def test_a_prior_that_is_not_normalisable_records_nothing(tmp_path, monkeypatch)
 
 
 def test_the_no_saddle_kinds_are_the_retried_kinds():
-    assert mf.NO_SADDLE_REASONS == mf.SPATIAL_RETRY_REASONS == {
-        WINDOW,
-        lin.IterationFailure.DAMPING_FLOOR,
-        lin.IterationFailure.RESIDUAL_ROSE,
-    }
+    assert (
+        mf.NO_SADDLE_REASONS
+        == mf.SPATIAL_RETRY_REASONS
+        == {
+            WINDOW,
+            lin.IterationFailure.DAMPING_FLOOR,
+            lin.IterationFailure.RESIDUAL_ROSE,
+        }
+    )
 
 
 # ------------------------------------------------------------------ one network (B = 1)
