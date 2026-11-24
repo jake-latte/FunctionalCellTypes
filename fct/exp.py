@@ -82,7 +82,6 @@ from fct.config import (
 )
 from fct.data import Dataset, get_dataset, make_dataset, task_dims
 from fct.meanfield import (
-    NO_SADDLE_FILE,
     MalformedHistoryError,
     NoSaddleError,
     UnauditedCacheWarning,
@@ -92,8 +91,8 @@ from fct.meanfield import (
     history_from_lists,
     meanfield_hash,
     no_saddle_path,
+    no_saddle_state,
     no_saddle_summary,
-    read_no_saddle,
     record_matches,
     require_exact_linear,
     run_meanfield,
@@ -101,6 +100,7 @@ from fct.meanfield import (
     theory_hash,
 )
 from fct.monitor import make_monitor
+from fct.no_saddle import NO_SADDLE_OUTCOME
 from fct.schema import LatentBound, exclude_at_default, per_latent_bounds
 from fct.spatial import SpatialConfig
 from fct.spectrum import latent_basis
@@ -171,8 +171,8 @@ EXP_OWNED_AXES = {
     "train.max_sample_bytes": "max_sample_bytes",
 }
 
-# "no-saddle" (solve stage): the solve recorded that the setting has no normalisable saddle
-# point (`fct.meanfield.NoSaddleError`), a result that `run_setting` does not redo.
+# "no-saddle" (solve stage): the solve recorded that it reached no saddle point from the prior by
+# its damping back-off (`fct.meanfield.NoSaddleError`), a result that `run_setting` does not redo.
 Status = Literal["done", "partial", "missing", "stale", "unhealthy", "malformed", "no-saddle"]
 Stage = Literal["train", "solve"]
 STAGES: tuple[Stage, ...] = ("train", "solve")
@@ -1210,8 +1210,8 @@ def setting_status(root: Path, exp: ExpConfig, setting: Setting, stage: Stage = 
     current data, net and train sections and the loss version. "solve": meanfield/final.pt
     written under those and the meanfield section. Otherwise as `_artefact_status`: stale
     is a final.pt written under another config (or unreadable), partial a checkpoint without a
-    final.pt, else missing; "no-saddle" for a solve that recorded it has no normalisable
-    saddle point (`_solve_state`). A finished solve that ran without the net is also stale once the
+    final.pt, else missing; "no-saddle" for a solve that recorded it reached no saddle point
+    (`_solve_state`). A finished solve that ran without the net is also stale once the
     net is trained (`_done_without_net`): it lacks the comparison with the net. An ensemble's
     solve (net.B > 1) is the theory alone (`is_theory_solve`): its key is `theory_hash` and a
     trained ensemble never makes it stale. "train" also counts the members of final.pt against
@@ -1244,12 +1244,16 @@ def _solve_state(paths: CachePaths, cfg: Config) -> tuple[Status, list[str]]:
     which `load_meanfield` checks too) or, for a single network, a trained net exists that the
     solve did not compare with (`_done_without_net`); a done solve whose history fails the
     current health checks (`audit_history`) is "unhealthy", one whose history is of no known
-    solver (or none) "malformed". Without a final.pt, the no-saddle record (`_no_saddle_state`)
-    decides if there is one."""
+    solver (or none) "malformed". Without a final.pt, a no-saddle record decides if there is
+    one (`fct.meanfield.no_saddle_state`): "no-saddle" when it is current, else "stale" (another
+    config or record, or another reach version of the solver, which `run_setting` solves again).
+    Neither training nor growing the ensemble makes a record stale: the theory depends on
+    neither. A record beside a final.pt is ignored (the solve removes it)."""
     final = paths.meanfield / "final.pt"
     if not final.exists():
-        if (paths.meanfield / NO_SADDLE_FILE).exists():
-            return _no_saddle_state(paths, cfg), []
+        record = no_saddle_state(paths.meanfield.parent, cfg)
+        if record != "absent":
+            return ("no-saddle" if record == "current" else "stale"), []
         return ("partial" if latest_checkpoint(paths.meanfield) is not None else "missing"), []
     try:
         payload = read_payload(final)
@@ -1272,19 +1276,6 @@ def _solve_state(paths: CachePaths, cfg: Config) -> tuple[Status, list[str]]:
     except MalformedHistoryError:
         return "malformed", []
     return ("unhealthy", findings) if findings else ("done", [])
-
-
-def _no_saddle_state(paths: CachePaths, cfg: Config) -> Status:
-    """The state the solve's meanfield/no_saddle.json gives: "no-saddle" when it was written
-    under `_solve_key` and with the record `run_meanfield` writes for cfg (`record_matches`),
-    else "stale" (also when it cannot be read). Neither training nor growing the ensemble makes
-    it stale: the theory, which has no saddle, depends on neither."""
-    try:
-        record = read_no_saddle(paths.meanfield / NO_SADDLE_FILE)
-    except ValueError:  # unreadable: it cannot stand for this solve
-        return "stale"
-    current = record["config_hash"] == _solve_key(cfg) and record_matches(record, cfg)
-    return "no-saddle" if current else "stale"
 
 
 def _train_status(train_dir: Path, cfg: Config) -> Status:
@@ -1563,9 +1554,10 @@ def run_setting(
     log: Callable[[str], None] = print,
     stage: Stage = "train",
     retry_no_saddle: bool = False,
-) -> None:
+) -> bool:
     """Run one stage of setting `index` in its cache directory; resumes a partial run, skips a
-    done one. "train" trains the net; "solve" solves the mean-field saddle point, comparing
+    done one. Returns whether the setting's solve reached no saddle point (recorded now or
+    before), False for anything else. "train" trains the net; "solve" solves the mean-field saddle point, comparing
     with the trained net if there is one (see `_solve_setting`), or, for an ensemble setting
     (net.B > 1), solves the theory alone once, trained or not (`run_theory_meanfield`).
 
@@ -1579,10 +1571,11 @@ def run_setting(
     (`fct.train.extend_trained`); ExpError, before anything is written, for one of more
     members than net.B: an ensemble only grows.
 
-    A solve with no normalisable saddle point (`fct.meanfield.NoSaddleError`) is a result, not a
-    failure: it is recorded in meanfield/no_saddle.json, logged in one line, and this returns
-    normally. A setting with that record ("no-saddle") is skipped with a one-line note unless
-    `retry_no_saddle`, which solves it again (the new outcome replaces the record)."""
+    A solve that reaches no saddle point from the prior by its damping back-off
+    (`fct.meanfield.NoSaddleError`) is a result, not a failure: it is recorded in
+    meanfield/no_saddle.json, logged in one line, and this returns normally. A setting with that
+    record ("no-saddle") is skipped with a one-line note unless `retry_no_saddle`, which solves it
+    again. A record of another reach version of the solver is solved again, logged."""
     _check_stage(stage)
     setting = get_setting(exp, index)
     directory = setting_dir(root, setting)
@@ -1604,10 +1597,19 @@ def run_setting(
         log(f"setting {index}: solved without the net, but the net is trained now; solving again")
         (paths.meanfield / "final.pt").unlink(missing_ok=True)
         status = "missing"
+    if status == "stale" and _outdated_no_saddle(paths, stage, cfg):
+        # the record says what an older solver could not reach: the solve removes it and solves
+        log(f"setting {index}: its no-saddle record is of an older solver; solving again")
+        status = "missing"
     if status == "stale":
-        stale = _stale_file(paths, stage)
+        if stage == "solve" and not (paths.meanfield / "final.pt").exists():
+            raise StaleCacheError(
+                f"setting {index}: {no_saddle_path(directory)} was written under a different "
+                f"config {_STAGE_SECTIONS[stage]} than the current one, or is unreadable, so it "
+                "is not this experiment's result. Delete that file to solve the setting again."
+            )
         raise StaleCacheError(
-            f"setting {index}: {directory}/{_STAGE_DIRS[stage]}/{stale} was written under a "
+            f"setting {index}: {directory}/{_STAGE_DIRS[stage]}/final.pt was written under a "
             f"different config {_STAGE_SECTIONS[stage]} than the current one, or is unreadable, "
             "so its results are not those of this experiment. To rerun it, delete the experiment "
             "ROOT or use a fresh one."
@@ -1626,16 +1628,16 @@ def run_setting(
     if status == "no-saddle" and not retry_no_saddle:
         record = current_no_saddle(directory, cfg)
         log(
-            f"setting {index}: no normalisable saddle point recorded ({no_saddle_summary(record)}) "
-            f"in {no_saddle_path(directory)}; skipped (--retry-no-saddle solves it again)"
+            f"setting {index}: {NO_SADDLE_OUTCOME} recorded ({no_saddle_summary(record)}) in "
+            f"{no_saddle_path(directory)}; skipped (--retry-no-saddle solves it again)"
         )
-        return
+        return True
     if status == "done":
         if stage == "train":  # what an extension interrupted after its append (or backed out) left
             remove_stale_checkpoints(paths.train, train_hash(cfg), log)
             remove_staging(paths.train, log)
         log(f"setting {index} ({directory}) already done ({stage})")
-        return
+        return False
     if stage == "solve":
         try:
             cfg.meanfield.points(cfg.data.P, cfg.net.phi)
@@ -1645,7 +1647,7 @@ def run_setting(
     dataset = get_dataset(directory, cfg)
     if stage == "train":
         _train_setting(cfg, dataset, directory, log)
-        return
+        return False
     try:
         if is_theory_solve(cfg):
             log(
@@ -1656,17 +1658,19 @@ def run_setting(
             _solve_setting(cfg, dataset, directory, log, retry_no_saddle)
     except NoSaddleError as err:  # a result of the setting, recorded by the solve
         log(
-            f"setting {index}: no normalisable saddle point ({no_saddle_summary(err.record)}); "
-            f"recorded in {no_saddle_path(directory)}"
+            f"setting {index}: {NO_SADDLE_OUTCOME} ({no_saddle_summary(err.record)}); recorded "
+            f"in {no_saddle_path(directory)}"
         )
+        return True
+    return False
 
 
-def _stale_file(paths: CachePaths, stage: Stage) -> str:
-    """The name of the stage's file that is stale: final.pt, or the solve's no-saddle record
-    when there is no final.pt."""
-    if stage == "solve" and not (paths.meanfield / "final.pt").exists():
-        return NO_SADDLE_FILE
-    return "final.pt"
+def _outdated_no_saddle(paths: CachePaths, stage: Stage, cfg: Config) -> bool:
+    """Whether the solve stage's only stale file is a no-saddle record of another reach version
+    of the solver (no final.pt): the solve stage solves such a setting again."""
+    if stage != "solve" or (paths.meanfield / "final.pt").exists():
+        return False
+    return no_saddle_state(paths.meanfield.parent, cfg) == "outdated"
 
 
 def _check_members_fit(root: Path, exp: ExpConfig, setting: Setting, cfg: Config) -> None:

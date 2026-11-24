@@ -210,8 +210,8 @@ def test_the_single_network_loaders_point_an_ensemble_theory_to_its_loader(solve
 
 # ------------------------------------------------------------------ failures and refusals
 def phase_exp(tmp_path):
-    """A shrunk phase_transition ensemble (B = 8) at L = 1, which solves, and L = 2, which has
-    no normalisable saddle at the preset's beta (docs/issues/spatial-mf-wiring.md, Open). What
+    """A shrunk phase_transition ensemble (B = 8) at L = 1, which solves, and L = 2, which
+    reaches no saddle at the preset's beta (docs/issues/spatial-mf-wiring.md, Open). What
     the solve stage makes of L = 2 is tested in tests/test_exp_no_saddle.py."""
     cfg = phase_config()
     base = preset("phase_transition").model_copy(

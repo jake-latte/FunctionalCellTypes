@@ -90,6 +90,7 @@ from fct.meanfield import (
 )
 from fct.model import MLP
 from fct.monitor import make_monitor
+from fct.no_saddle import NO_SADDLE_OUTCOME
 from fct.train import History, Monitor, load_trained, select_member, train_from_config
 
 FIGURE_DPI = 150
@@ -246,8 +247,8 @@ def cmd_solve(args: argparse.Namespace) -> int:
         )
     except NoSaddleError as err:  # a result, recorded by the solve: exit 0, as `exp run` does
         print(
-            f"{args.cache_dir}: no normalisable saddle point ({no_saddle_summary(err.record)}); "
-            f"recorded in {no_saddle_path(args.cache_dir)} (--retry-no-saddle solves it again)"
+            f"{args.cache_dir}: {NO_SADDLE_OUTCOME} ({no_saddle_summary(err.record)}); recorded "
+            f"in {no_saddle_path(args.cache_dir)} (--retry-no-saddle solves it again)"
         )
     except USER_FIXABLE_ERRORS as err:  # fixable by the user, no traceback
         raise CliError(str(err)) from err
@@ -494,8 +495,9 @@ def cmd_exp_status(args: argparse.Namespace) -> int:
         sum(state == kind for _, state, _, _ in states)
         for kind in ("done", "partial", "missing", "stale")
     ]
-    # states of a finished solve beyond the four (no-saddle: the solve recorded that the setting
-    # has no normalisable saddle point), counted apart and shown only when there is one
+    # states of a finished solve beyond the four (no-saddle: the solve recorded that it reached
+    # no saddle point from the prior by its damping back-off), counted apart and shown only when
+    # there is one
     tail = "".join(
         f", {n} {kind}"
         for kind in ("unhealthy", "malformed", "no-saddle")
@@ -525,17 +527,21 @@ def _run_all(exp: ExpConfig, root: Path, stage: Stage, retry_no_saddle: bool = F
 
     A failure is printed with its index, exception type and message (plus the traceback for
     anything that is not a user-fixable error), so nothing is swallowed silently. A setting
-    with no normalisable saddle point is not a failure: `run_setting` records it and logs it.
+    whose solve reached no saddle point is not a failure: `run_setting` records it and logs it,
+    and a last line counts such settings.
     """
-    failed = []
+    failed, no_saddle = [], []
     for i in range(len(expand(exp))):
         try:
-            run_setting(exp, i, root, log=print, stage=stage, retry_no_saddle=retry_no_saddle)
+            if run_setting(exp, i, root, log=print, stage=stage, retry_no_saddle=retry_no_saddle):
+                no_saddle.append(i)
         except Exception as err:  # noqa: BLE001 - reported with type, message and traceback
             failed.append(i)
             print(f"error: setting {i} failed: {type(err).__name__}: {err}", file=sys.stderr)
             if not isinstance(err, USER_FIXABLE_ERRORS):
                 traceback.print_exc()
+    if no_saddle:
+        print(f"{len(no_saddle)} of {len(expand(exp))} settings: {NO_SADDLE_OUTCOME}: {no_saddle}")
     if failed:
         raise CliError(f"{len(failed)} of {len(expand(exp))} settings failed: {failed}")
 
@@ -546,9 +552,12 @@ def cmd_exp_run(args: argparse.Namespace) -> int:
     Only the USER_FIXABLE_ERRORS (bad index or config mismatch, a solve deferred or disabled for
     the setting's phi, an inadequate sampler, a spatial config the solver refuses, an unconverged
     solve) become CliError; anything else raised by training or solving keeps its traceback.
-    A setting with no normalisable saddle point is a result (`run_setting` records and logs it),
-    so it exits 0; --retry-no-saddle solves a recorded one again.
+    A setting whose solve reached no saddle point is a result (`run_setting` records and logs
+    it), so it exits 0; --retry-no-saddle solves a recorded one again (CliError with --stage
+    train, which has no such record).
     """
+    if args.retry_no_saddle and args.stage != "solve":
+        raise CliError("--retry-no-saddle applies to --stage solve only")
     exp = _load_exp(args.root)
     if args.index is None:
         _run_all(exp, args.root, args.stage, args.retry_no_saddle)
@@ -692,8 +701,9 @@ def _add_retry_no_saddle(p: argparse.ArgumentParser) -> None:
     p.add_argument(
         "--retry-no-saddle",
         action="store_true",
-        help="solve again a setting whose solve recorded no normalisable saddle point "
-        "(meanfield/no_saddle.json); without it such a setting is skipped with a note",
+        help="solve again a setting whose solve recorded that it reached no saddle point from "
+        "the prior by the damping back-off (meanfield/no_saddle.json); without it such a setting "
+        "is skipped with a note",
     )
 
 

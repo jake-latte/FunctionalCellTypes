@@ -1,19 +1,25 @@
-"""A setting whose spatial mean-field solve has no normalisable saddle point is a result of the
-solve stage (the phase boundary), recorded in meanfield/no_saddle.json, not an error to retry.
+"""A setting whose spatial mean-field solve reaches no saddle point from the prior by its damping
+back-off is a result of the solve stage, recorded in meanfield/no_saddle.json, not an error to
+retry. The record claims no more than that: a warm start or a continuation may reach a saddle, so
+it says how the saddle was looked for (solver settings, cold start, reach version).
 
-"No saddle" is a spatial exact solve that fails, after the whole damping back-off, with one of
-the kinds the back-off retries (`fct.meanfield.NO_SADDLE_REASONS`: the non-normalisable window,
-the damping floor, a rising residual). The sweep cap, a non-finite residual and a prior that is
-not normalisable stay errors and record nothing.
+"No saddle reached" is a spatial exact solve that fails at every one of the back-off's dampings,
+after accepting some sweeps, with one of the kinds the back-off retries
+(`fct.meanfield.NO_SADDLE_REASONS`: the non-normalisable window, the damping floor, a rising
+residual). Everything else stays an error and records nothing: the sweep cap, a non-finite
+residual, a prior that is not normalisable, a back-off cut short by linear_eta_min, an attempt that
+accepted no sweep, and any failure of the isotropic solve.
 
 The failing case is the shrunk phase_transition setting at L = 2 (`phase_exp`), which W4 found
-has no normalisable saddle at the preset's beta; its L = 1 setting solves. The record's margins
+reaches no saddle at the preset's beta; its L = 1 setting solves. The record's margins
 are checked against a direct back-off of `config_linear_problem` (`backed_off` with
 `lin.saddle_margins` of the last accepted sweep), not against the wiring under test.
 """
 
 import json
+import math
 import pickle
+import subprocess
 import warnings
 
 import pytest
@@ -21,6 +27,7 @@ import torch
 
 import fct.linear_meanfield as lin
 import fct.meanfield as mf
+from fct import no_saddle as ns
 from fct import ring_view
 from fct.cache import StaleCacheError
 from fct.cli import main
@@ -51,6 +58,7 @@ from tests.test_exp_theory_solve import phase_exp, ring_exp
 from tests.test_meanfield_spatial import run, wide_config_and_inputs, with_linear
 
 WINDOW = lin.IterationFailure.NOT_NORMALISABLE_WINDOW
+OUTCOME = ns.NO_SADDLE_OUTCOME
 ALL_DAMPINGS = [1.0, 0.5, 0.25, 0.125, 0.0625]
 
 
@@ -116,7 +124,9 @@ def test_a_setting_without_a_saddle_is_recorded_and_the_run_succeeds(recorded):
     cfg = setting_config(exp, expand(exp)[1])
     kind, dampings, sweeps, margins = direct_failure(cfg)
     assert kind is WINDOW  # the precondition: a kind that means no saddle
-    assert record["outcome"] == "no normalisable saddle"
+    assert (
+        record["outcome"] == OUTCOME == "no saddle reached from the prior by the damping back-off"
+    )
     assert record["kind"] == WINDOW.name
     assert record["dampings"] == dampings == ALL_DAMPINGS
     assert record["sweeps"] == sweeps
@@ -126,6 +136,9 @@ def test_a_setting_without_a_saddle_is_recorded_and_the_run_succeeds(recorded):
     assert "code_version" in record
     assert record["config_hash"] == theory_hash(cfg)
     assert mf.record_matches(record, cfg)  # the same record a final.pt carries
+    assert record["reach_version"] == ns.NO_SADDLE_REACH_VERSION
+    assert record["start"] == "prior (cold)"
+    assert record["solver"] == cfg.meanfield.solver.model_dump(mode="json")
 
 
 def test_the_run_says_so_in_one_line_without_an_error(tmp_path, capsys):
@@ -134,8 +147,8 @@ def test_the_run_says_so_in_one_line_without_an_error(tmp_path, capsys):
     assert solve_all(tmp_path) == 0
     captured = capsys.readouterr()
     assert "Traceback" not in captured.err and "failed" not in captured.err
-    notes = [line for line in captured.out.splitlines() if "no normalisable saddle" in line]
-    assert len(notes) == 1 and notes[0].startswith("setting 1: no normalisable saddle point")
+    notes = [line for line in captured.out.splitlines() if line.startswith("setting 1: " + OUTCOME)]
+    assert len(notes) == 1
     assert WINDOW.name in notes[0] and str(record_path(tmp_path, load_exp(tmp_path), 1)) in notes[0]
 
 
@@ -166,7 +179,7 @@ def test_a_rerun_skips_a_recorded_setting_with_a_note(recorded, capsys):
     assert "halving linear_eta" not in out  # nothing solved
     skipped = [line for line in out.splitlines() if line.startswith("setting 1:")]
     assert len(skipped) == 1
-    assert "no normalisable saddle" in skipped[0] and "--retry-no-saddle" in skipped[0]
+    assert OUTCOME in skipped[0] and "--retry-no-saddle" in skipped[0]
     assert path.stat().st_mtime_ns == stamp
 
 
@@ -211,7 +224,7 @@ def test_a_record_of_another_config_is_stale(tmp_path):
     path.write_text(json.dumps(json.loads(path.read_text()) | {"config_hash": "another"}))
     setting = expand(exp)[1]
     assert setting_status(tmp_path, exp, setting, "solve") == "stale"
-    with pytest.raises(StaleCacheError, match=NO_SADDLE_FILE):
+    with pytest.raises(StaleCacheError, match=f"{NO_SADDLE_FILE} .*Delete that file"):
         run_setting(exp, 1, tmp_path, log=silent, stage="solve")
     with pytest.raises(StaleCacheError, match=NO_SADDLE_FILE):
         load_theory_meanfield(setting_dir(tmp_path, setting), setting_config(exp, setting), "cpu")
@@ -234,9 +247,7 @@ def test_the_loaders_raise_no_saddle_with_the_record(recorded):
         load_theory_meanfield(directory, cfg, "cpu")
     assert err.value.record == record
     assert isinstance(err.value, UnconvergedSolveError)
-    assert "no normalisable saddle" in str(err.value) and "solve the theory first" not in str(
-        err.value
-    )
+    assert OUTCOME in str(err.value) and "solve the theory first" not in str(err.value)
     one = with_ensemble_size(cfg, 1)  # the single network of the same theory
     for loader in (load_meanfield, load_spatial_meanfield):
         with pytest.raises(NoSaddleError) as err:
@@ -246,7 +257,7 @@ def test_the_loaders_raise_no_saddle_with_the_record(recorded):
 
 
 def test_the_error_survives_a_pickle(recorded):
-    err = NoSaddleError("no normalisable saddle point", read_record(recorded))
+    err = NoSaddleError(OUTCOME, read_record(recorded))
     again = pickle.loads(pickle.dumps(err))
     assert str(again) == str(err) and again.record == err.record
 
@@ -265,7 +276,7 @@ def test_the_ring_view_says_no_saddle_instead_of_the_solve_advice(tmp_path, reco
     with pytest.raises(NoSaddleError):
         ring_view.load_ring_theory(run_)
     section = ring_view.theory_section(run_, None)
-    assert "no normalisable mean-field saddle point" in section
+    assert OUTCOME in section
     assert WINDOW.name in section and "exp run" not in section
 
 
@@ -344,7 +355,7 @@ def test_a_single_network_records_no_saddle_and_keeps_it_once_trained(tmp_path, 
     capsys.readouterr()
     assert main(["solve", str(directory)]) == 0
     out = capsys.readouterr().out
-    assert "no normalisable saddle" in out and "--retry-no-saddle" in out
+    assert OUTCOME in out and "--retry-no-saddle" in out
     with warnings.catch_warnings():
         warnings.simplefilter("ignore")
         assert main(["solve", str(directory), "--retry-no-saddle"]) == 0
@@ -359,3 +370,206 @@ def test_a_single_untrained_network_records_no_saddle(tmp_path):
         "done",
         "no-saddle",
     ]
+
+
+# ------------------------------------------------------------------ what is reached, and how far
+def test_a_back_off_cut_short_by_eta_min_records_nothing(tmp_path, monkeypatch):
+    """The reviewer's false positive: linear_eta_min = 0.5 leaves the back-off two dampings, which
+    stop at the floor before any sweep is accepted, although the full back-off converges."""
+    cfg, ds, inputs, *_ = wide_config_and_inputs(N=8)
+    monkeypatch.setattr(mf, "spatial_meanfield_inputs", lambda *_args, **_kw: inputs)
+    run(cfg, ds, tmp_path / "full")  # the default back-off reaches the saddle
+    short = with_linear(cfg, linear_eta_min=0.5)
+    assert mf.spatial_dampings(mf._iteration_settings(short.meanfield.solver)) == [1.0, 0.5]
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        with pytest.raises(UnconvergedSolveError, match="tried 2 of its 5 dampings") as err:
+            run(short, ds, tmp_path / "short")
+    assert not isinstance(err.value, NoSaddleError)
+    assert not (tmp_path / "short" / "meanfield" / NO_SADDLE_FILE).exists()
+
+
+def failing_after(reason, n_sweeps: int):
+    """A `lin.solve_linear` that runs the real iteration but raises `reason` once `n_sweeps`
+    sweeps have been accepted (at once for 0): a failure of that kind at every damping."""
+    real = lin.solve_linear
+
+    def solve_linear(problem, settings, on_sweep=None, reference=None):
+        if n_sweeps == 0:
+            raise lin.LinearIterationError("made to fail", reason)
+
+        def counted(k, sweep):
+            on_sweep(k, sweep)
+            if k + 1 == n_sweeps:
+                raise lin.LinearIterationError("made to fail", reason)
+
+        return real(problem, settings, counted, reference)
+
+    return solve_linear
+
+
+def test_an_attempt_that_accepted_no_sweep_records_nothing(tmp_path, monkeypatch):
+    cfg, ds, inputs, *_ = wide_config_and_inputs(N=8)
+    monkeypatch.setattr(mf, "spatial_meanfield_inputs", lambda *_args, **_kw: inputs)
+    monkeypatch.setattr(lin, "solve_linear", failing_after(WINDOW, 0))
+    with pytest.raises(UnconvergedSolveError, match="accepted no sweep") as err:
+        run(cfg, ds, tmp_path)
+    assert not isinstance(err.value, NoSaddleError)
+    assert "tried linear_eta 1, 0.5, 0.25, 0.125, 0.0625" in str(err.value)
+    assert not (tmp_path / "meanfield" / NO_SADDLE_FILE).exists()
+
+
+@pytest.mark.parametrize(
+    "reason", [lin.IterationFailure.DAMPING_FLOOR, lin.IterationFailure.RESIDUAL_ROSE]
+)
+def test_the_damping_floor_and_a_rising_residual_are_recorded(reason, tmp_path, monkeypatch):
+    cfg, ds, inputs, *_ = wide_config_and_inputs(N=8)
+    monkeypatch.setattr(mf, "spatial_meanfield_inputs", lambda *_args, **_kw: inputs)
+    monkeypatch.setattr(lin, "solve_linear", failing_after(reason, 2))
+    with pytest.raises(NoSaddleError) as err:
+        run(cfg, ds, tmp_path)
+    record = json.loads((tmp_path / "meanfield" / NO_SADDLE_FILE).read_text())
+    assert record == err.value.record
+    assert record["kind"] == reason.name and record["sweeps"] == 2
+    assert record["dampings"] == ALL_DAMPINGS and len(record["margins"]) == 1
+
+
+def test_a_failed_isotropic_solve_records_nothing(tmp_path, monkeypatch):
+    """The isotropic solve does not back off, so even a window failure is not a finding."""
+    cfg, ds, *_ = wide_config_and_inputs(N=8)
+    cfg = cfg.model_copy(update={"spatial": None})
+    monkeypatch.setattr(lin, "solve_linear", failing_after(WINDOW, 2))
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        with pytest.raises(UnconvergedSolveError) as err:
+            run(cfg, ds, tmp_path)
+    assert not isinstance(err.value, NoSaddleError)
+    assert not (tmp_path / "meanfield" / NO_SADDLE_FILE).exists()
+
+
+# ------------------------------------------------------------------ the solver's reach version
+def test_a_record_of_another_reach_version_is_stale_and_solved_again(tmp_path, capsys):
+    exp = phase_exp(tmp_path)
+    assert solve_all(tmp_path) == 0
+    setting = expand(exp)[1]
+    cfg, directory = setting_config(exp, setting), setting_dir(tmp_path, setting)
+    path = record_path(tmp_path, exp, 1)
+    path.write_text(json.dumps(json.loads(path.read_text()) | {"reach_version": 0}))
+    assert setting_status(tmp_path, exp, setting, "solve") == "stale"
+    assert mf.no_saddle_state(directory, cfg) == "outdated"
+    with pytest.raises(StaleCacheError, match="reach version"):
+        load_theory_meanfield(directory, cfg, "cpu")
+    capsys.readouterr()
+    assert solve_all(tmp_path, "--index", "1") == 0
+    out = capsys.readouterr().out
+    assert "older solver; solving again" in out and "halving linear_eta" in out
+    assert read_record(tmp_path)["reach_version"] == ns.NO_SADDLE_REACH_VERSION
+    assert setting_status(tmp_path, exp, setting, "solve") == "no-saddle"
+
+
+# ------------------------------------------------------------------ leftovers and retries
+def test_a_record_beside_a_final_pt_is_ignored_and_removed(tmp_path):
+    """A crash between writing final.pt and removing the record leaves both: the final.pt is the
+    result for the status and the loaders, and the solve's cached path removes the record."""
+    exp = phase_exp(tmp_path)
+    assert solve_all(tmp_path) == 0
+    setting = expand(exp)[0]
+    cfg, directory = setting_config(exp, setting), setting_dir(tmp_path, setting)
+    leftover = read_record(tmp_path) | {"config_hash": theory_hash(cfg)}
+    record_path(tmp_path, exp, 0).write_text(json.dumps(leftover))
+    assert setting_status(tmp_path, exp, setting, "solve") == "done"
+    load_theory_meanfield(directory, cfg, "cpu")
+    dataset = make_dataset(cfg.data, torch.device("cpu"), torch.float64)
+    mf.run_theory_meanfield(cfg, dataset, directory, log=silent)
+    assert not record_path(tmp_path, exp, 0).exists()
+
+
+def test_the_ring_view_ignores_a_record_beside_a_final_pt(tmp_path, recorded):
+    exp = ring_exp()
+    save_exp(exp, tmp_path)
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        run_setting(exp, 0, tmp_path, log=silent, stage="solve")
+    (run_, *_) = ring_view.load_ring_settings(tmp_path)
+    cfg = setting_config(exp, run_.chosen.setting)
+    record = read_record(recorded) | mf._config_provenance(cfg) | {"config_hash": theory_hash(cfg)}
+    mf.no_saddle_path(run_.chosen.directory).write_text(json.dumps(record))
+    assert ring_view.no_saddle(run_) is None
+    assert OUTCOME not in ring_view.theory_section(run_, None)
+    ring_view.load_ring_theory(run_)
+
+
+def test_a_retry_that_ends_in_another_error_leaves_no_record(tmp_path, recorded, capsys):
+    """A hand-made record on the L = 1 setting, retried under a sweep cap of 3: the retry fails
+    with the sweep cap, which is no finding, so the old record must not outlive it."""
+    exp = phase_exp(tmp_path)
+    solver = exp.meanfield.solver.model_copy(update={"linear_max_sweeps": 3})
+    exp = exp.model_copy(update={"meanfield": exp.meanfield.model_copy(update={"solver": solver})})
+    save_exp(exp, tmp_path)
+    cfg = setting_config(exp, expand(exp)[0])
+    record = read_record(recorded) | {"config_hash": theory_hash(cfg)}
+    path = record_path(tmp_path, exp, 0)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(record))
+    assert setting_status(tmp_path, exp, expand(exp)[0], "solve") == "no-saddle"
+    capsys.readouterr()
+    assert solve_all(tmp_path, "--index", "0", "--retry-no-saddle") == 1
+    assert "sweep cap" in capsys.readouterr().err
+    assert not path.exists()
+    assert setting_status(tmp_path, exp, expand(exp)[0], "solve") == "missing"
+
+
+# ------------------------------------------------------------------ the CLI
+def test_retry_is_refused_for_the_train_stage(tmp_path, capsys):
+    phase_exp(tmp_path)
+    capsys.readouterr()
+    assert main(["exp", "run", str(tmp_path), "--retry-no-saddle"]) == 1
+    assert "--stage solve only" in capsys.readouterr().err
+
+
+def test_the_run_ends_with_a_count_of_the_settings_without_a_saddle(tmp_path, capsys):
+    phase_exp(tmp_path)
+    capsys.readouterr()
+    assert solve_all(tmp_path) == 0
+    assert f"1 of 2 settings: {OUTCOME}: [1]" in capsys.readouterr().out.splitlines()
+    assert solve_all(tmp_path) == 0  # a skipped setting is counted too
+    assert f"1 of 2 settings: {OUTCOME}: [1]" in capsys.readouterr().out.splitlines()
+
+
+# ------------------------------------------------------------------ the record's I/O
+def test_margins_are_written_as_finite_json():
+    margins, smallest = ns.finite_margins([1.0, math.nan, -math.inf, -2.0])
+    assert margins == [1.0, None, None, -2.0] and smallest == -2.0
+    assert ns.finite_margins([math.nan]) == ([None], None)
+
+
+def test_a_record_with_a_nan_is_refused_before_anything_is_written(tmp_path):
+    path = tmp_path / NO_SADDLE_FILE
+    with pytest.raises(ValueError):
+        ns.write_record(path, {"outcome": OUTCOME, "min_margin": math.nan})
+    assert not path.exists() and not list(tmp_path.iterdir())
+
+
+def test_the_code_version_is_none_without_git(monkeypatch):
+    assert ns.code_version()  # this checkout is a git repository
+
+    def no_git(*_args, **_kwargs):
+        raise FileNotFoundError("git")
+
+    monkeypatch.setattr(subprocess, "run", no_git)
+    assert ns.code_version() is None
+
+
+def test_the_code_version_takes_no_index_lock(monkeypatch):
+    seen = []
+    real = subprocess.run
+
+    def spy(args, **kwargs):
+        seen.append((args, kwargs["env"].get("GIT_OPTIONAL_LOCKS")))
+        return real(args, **kwargs)
+
+    monkeypatch.setattr(subprocess, "run", spy)
+    ns.code_version()
+    assert [args[1] for args, _ in seen] == ["rev-parse", "status"]
+    assert all(lock == "0" for _, lock in seen)
+    assert "describe" not in str(seen)
