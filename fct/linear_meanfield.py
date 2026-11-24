@@ -210,8 +210,8 @@ class LinearIterationError(RuntimeError):
     damping fell below its floor (on non-normalisable tilts, or on a rising residual), the sweep
     cap was reached, the tilts kept failing to be normalisable (`_check_infinite_residuals`), or
     the residual was not finite. `reason` (`IterationFailure`) says which, for callers that
-    treat them differently (`fct.meanfield` retries the spatial solve on the damping-floor kinds
-    alone); the message says it to a person. `fct.meanfield` reports it as an
+    treat them differently (`fct.meanfield.backed_off` retries the spatial solve on the
+    non-normalisable and rising-residual kinds alone); the message says it to a person. `fct.meanfield` reports it as an
     UnconvergedSolveError."""
 
     def __init__(self, message: str, reason: IterationFailure):

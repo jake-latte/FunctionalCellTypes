@@ -1200,7 +1200,7 @@ Cost per sweep and layer: one eigh of Sigma_l, a Cholesky and its inverse batche
 r x r blocks (memory and time linear in k), one batched solve for (b_K), one eigh of C_L for (c_K). A spectrum spanning
 many decades can defeat the default damping (eta = 1): the iteration raises LinearIterationError although a
 normalisable saddle point exists, and a smaller linear_eta converges (pinned in tests/test_linear_spatial.py). That
-failure is the non-normalisable window (below), which the back-off of the solve from a config does not retry.
+failure is the non-normalisable window (below), which the back-off of the solve from a config retries.
 
 ```python
 class IterationFailure(enum.Enum)   # LinearIterationError.reason: PRIOR_NOT_NORMALISABLE (Phi_hat = 0), DAMPING_FLOOR
@@ -1234,7 +1234,8 @@ class SpatialRecord: C (L, P, P); hidden: tuple[Spectrum, ...]; output_eigvals (
 def load_spatial_meanfield(cache_dir, cfg, device, allow_unhealthy=False, log=print) -> SpatialRecord   # load_meanfield's checks
 def spatial_dampings(settings) -> list[float]   # linear_eta, linear_eta / 2, ..., / 2**SPATIAL_ETA_HALVINGS (4), none below eta_min
 def backed_off(settings, attempt: Callable[[IterationSettings], T], log, what="exact linear solve") -> tuple[T, float]
-    # attempt at each damping in turn; retried only on SPATIAL_RETRY_REASONS = {DAMPING_FLOOR, RESIDUAL_ROSE}, logged
+    # attempt at each damping in turn; retried only on SPATIAL_RETRY_REASONS = {NOT_NORMALISABLE_WINDOW, DAMPING_FLOOR,
+    # RESIDUAL_ROSE} (the non-normalisable and rising-residual failures a smaller start can cure), logged
     # "<what> failed at linear_eta=...; halving linear_eta"; any other failure, or the last damping's, re-raised with a
     # note "<reason>; tried linear_eta ..."
 def spatial_reference(problem, settings, log) -> tuple[Reference, float | None]   # the Y = 0 solve backed off, and its damping
@@ -1250,12 +1251,14 @@ def spatial_reference(problem, settings, log) -> tuple[Reference, float | None] 
   net's kernels; the on_outer snapshot carries the plain Phi and G(Phi) (`OuterSnapshot.spatial` True, so
   `exemplar.live_figures` labels the tilt C-hat). `fct.ansatz_meanfield` (isotropic) refuses a
   spatial problem (`refuse_spatial`), and so does `linear_variants_view.solve_meanfield` through it.
-- Damping back-off (`_solve_spatial`, `backed_off`): a data solve that stops at its damping floor (DAMPING_FLOOR or
-  RESIDUAL_ROSE) is retried at the next of `spatial_dampings`; each retry is logged ("halving linear_eta"), the
-  history is the converged attempt's (its exact_eta shows the damping), and UnconvergedSolveError names the failure's
-  kind and the dampings tried. Not retried: the sweep cap (a smaller damping only converges more slowly), a prior that
-  is not normalisable (independent of the damping), the non-normalisable window (it counts sweeps) and a non-finite
-  residual. The Y = 0 reference backs off by the same rule (`spatial_reference`), warned about once if it fails.
+- Damping back-off (`_solve_spatial`, `backed_off`): a data solve that fails with the non-normalisable window
+  (NOT_NORMALISABLE_WINDOW, what a wide penalty spectrum gives at eta = 1 while a smaller eta converges) or stops at
+  its damping floor (DAMPING_FLOOR, RESIDUAL_ROSE) is retried at the next of `spatial_dampings`; each retry is logged
+  ("halving linear_eta"), the history is the converged attempt's (its exact_eta shows the damping), and
+  UnconvergedSolveError names the failure's kind and the dampings tried. Not retried: the sweep cap (a smaller damping
+  only converges more slowly), a prior that is not normalisable (independent of the damping) and a non-finite
+  residual. Where no saddle point is reachable (most real spatial presets, docs/issues/spatial-mf-wiring.md) the
+  retries cost about 5 x 50 sweeps, seconds at their sizes. The Y = 0 reference backs off by the same rule (`spatial_reference`), warned about once if it fails.
   Deterministic, so the dampings used are recorded but not hashed. on_outer sees the sweeps of failed attempts too. The
   isotropic solve does not back off (bit-for-bit unchanged).
 - Hash: `fct.config.SPATIAL_MEANFIELD_VERSION` (1) enters the meanfield hash only when `spatial` is set and the solve is

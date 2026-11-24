@@ -380,19 +380,41 @@ def test_the_sweep_cap_is_not_retried(tmp_path, monkeypatch):
     assert not (tmp_path / "meanfield" / "final.pt").exists()
 
 
+def test_run_meanfield_backs_off_the_non_normalisable_window_on_a_six_decade_spectrum(
+    tmp_path, monkeypatch
+):
+    """The PI's acceptance case: N = 8 (gamma = 3/8) under accel "none". From eta = 1, 1/2 and 1/4
+    the tilts keep failing to be normalisable (NOT_NORMALISABLE_WINDOW, a retried kind); 1/8
+    converges, is saved and reloaded, and C and the saved plain Φ match the scalar oracle."""
+    cfg, ds, inputs, prob, oracle = wide_config_and_inputs(N=8)
+    cfg = with_linear(cfg, linear_tol=1e-12, linear_accel="none")
+    window = lin.IterationFailure.NOT_NORMALISABLE_WINDOW
+    assert failure_at_eta_one(prob, accel="none") is window  # the precondition
+    monkeypatch.setattr(mf, "spatial_meanfield_inputs", lambda *_args, **_kw: inputs)
+    lines: list[str] = []
+    result = run(cfg, ds, tmp_path, log=lines.append)
+    halvings = [line for line in lines if "halving linear_eta" in line]
+    assert len(halvings) == 3 and all(window.value in line for line in halvings)
+    assert result.spatial.eta == 1 / 8
+    assert load_spatial_meanfield(tmp_path, cfg, "cpu").eta == 1 / 8
+    C, Phi = wide_oracle(prob, oracle)
+    assert rel(result.spatial.C[0], C) < 1e-10
+    assert rel(result.Phi[0], Phi) < 1e-10
+
+
 @pytest.mark.parametrize("accel", ["anderson", "none"])
-def test_the_non_normalisable_window_is_not_retried(accel, tmp_path):
-    """The pin of tests/test_linear_spatial.py (gamma = 0.4, through `solve`): from eta = 1 the
-    tilts keep failing to be normalisable (NOT_NORMALISABLE_WINDOW), which the back-off does not
-    retry, so the solve raises. (From eta = 1/8 `solve_linear` alone converges on this problem:
-    the narrowing gives that up, see docs/issues/spatial-mf-wiring.md.)"""
-    cfg, ds, inputs, *_ = wide_config_and_inputs(N=8)
+def test_the_pinned_six_decade_problem_is_solved_by_the_back_off(accel, tmp_path):
+    """The pin of tests/test_linear_spatial.py itself (gamma = 0.4, which no integer N gives, so
+    through `solve`, which `run_meanfield` calls): eta = 1 fails with the non-normalisable window
+    and the back-off converges to the scalar oracle."""
+    cfg, ds, inputs, _, oracle = wide_config_and_inputs(N=8)
     prob = dataclasses.replace(wide_problem()[0], gamma=0.4)
     assert failure_at_eta_one(prob, accel=accel) is lin.IterationFailure.NOT_NORMALISABLE_WINDOW
     meanfield = with_linear(cfg, linear_tol=1e-12, linear_accel=accel).meanfield
     lines: list[str] = []
-    with pytest.raises(mf.UnconvergedSolveError, match="not normalisable in the window"):
-        mf.solve(
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore", lin.PriorToWorkingPrecisionWarning)
+        result = mf.solve(
             ds.x,
             ds.y,
             1,
@@ -407,7 +429,34 @@ def test_the_non_normalisable_window_is_not_retried(accel, tmp_path):
             gamma=0.4,
             spatial=inputs,
         )
-    assert not any("halving linear_eta" in line for line in lines)
+    assert any("halving linear_eta" in line for line in lines)
+    assert 1 / 16 <= result.spatial.eta < 1
+    assert rel(result.spatial.C[0], wide_oracle(prob, oracle)[0]) < 1e-10
+
+
+def test_a_prior_that_is_not_normalisable_is_not_retried(tmp_path, monkeypatch):
+    """It does not depend on the damping. A config cannot give one (rate_tilt >= 0), so the start
+    of the iteration is made to fail as a negative rate tilt makes it: each of the Y = 0 solve
+    and the data solve starts once, no damping is halved, and the error names the kind."""
+    cfg, ds, inputs, *_ = wide_config_and_inputs(N=8)
+    monkeypatch.setattr(mf, "spatial_meanfield_inputs", lambda *_args, **_kw: inputs)
+    starts: list[int] = []
+
+    def not_normalisable(prob):
+        starts.append(1)
+        raise lin.LinearIterationError(
+            "the prior is not normalisable", lin.IterationFailure.PRIOR_NOT_NORMALISABLE
+        )
+
+    monkeypatch.setattr(lin, "_start", not_normalisable)
+    lines: list[str] = []
+    with (
+        pytest.raises(mf.UnconvergedSolveError, match="prior not normalisable; tried linear_eta 1"),
+        pytest.warns(lin.ReferenceSolveFailedWarning),
+    ):
+        run(cfg, ds, tmp_path, log=lines.append)
+    assert len(starts) == 2
+    assert not any("halving linear_eta" in line or "failed at" in line for line in lines)
 
 
 def test_a_failure_carries_its_reason_and_pickles():

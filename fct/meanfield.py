@@ -2115,17 +2115,24 @@ def _solve_exact(
     return SolveResult(last.Phi, last.Phi_hat_new, history, []), net_Phi
 
 
-# A spatial solve that stops at its damping floor (`SPATIAL_RETRY_REASONS`) is retried with
-# linear_eta halved, at most this many times (down to eta / 16): where a larger first step leads
-# the iteration into tilts it cannot recover from, a smaller one can take another path.
+# A spatial solve that fails for one of `SPATIAL_RETRY_REASONS` is retried with linear_eta
+# halved, at most this many times (down to eta / 16): where a larger first step leads the
+# iteration into tilts it cannot recover from, a smaller one can take another path.
 SPATIAL_ETA_HALVINGS = 4
-# The failures a smaller starting damping can cure: the damping floor, reached on
-# non-normalisable trial tilts or on a rising residual. Not retried: the sweep cap (a smaller
-# damping only converges more slowly), a prior that is not normalisable (it does not depend on
-# the damping), the non-normalisable window (it counts sweeps, which a smaller damping only
-# adds) and a non-finite residual.
+# The failures a smaller starting damping can cure: the non-normalisable and rising-residual
+# kinds. The non-normalisable window is the one a wide (penalty-floored) spectrum gives at eta = 1
+# although a smaller eta converges (tests/test_linear_spatial.py pins one, where eta = 1/8 does);
+# the damping floor is reached on non-normalisable trial tilts or on a rising residual. Not
+# retried: the sweep cap (a smaller damping only converges more slowly), a prior that is not
+# normalisable (it does not depend on the damping) and a non-finite residual. Where no saddle
+# point is reachable the retries cost about five times the sweeps of one failed attempt (50
+# sweeps each for the window).
 SPATIAL_RETRY_REASONS = frozenset(
-    {lin.IterationFailure.DAMPING_FLOOR, lin.IterationFailure.RESIDUAL_ROSE}
+    {
+        lin.IterationFailure.NOT_NORMALISABLE_WINDOW,
+        lin.IterationFailure.DAMPING_FLOOR,
+        lin.IterationFailure.RESIDUAL_ROSE,
+    }
 )
 
 
@@ -2145,9 +2152,12 @@ def backed_off[T](
 ) -> tuple[T, float]:
     """`attempt(settings)` at each damping of `spatial_dampings` in turn, and the first result
     with the damping it was reached at. An attempt that raises LinearIterationError for one of
-    SPATIAL_RETRY_REASONS is logged ("`what` failed at linear_eta=...; halving linear_eta") and
-    retried at the next damping; a failure of another kind, or at the last damping, is raised
-    with a note naming the dampings tried."""
+    SPATIAL_RETRY_REASONS (the non-normalisable window, the damping floor on non-normalisable
+    tilts, and the damping floor on a rising residual: the failures a smaller starting damping
+    can cure) is logged ("`what` failed at linear_eta=...; halving linear_eta") and retried at
+    the next damping. A failure of another kind (the sweep cap, a prior that is not normalisable,
+    a non-finite residual), or at the last damping, is raised with a note naming its kind and the
+    dampings tried."""
     etas = spatial_dampings(settings)
     for i, eta in enumerate(etas):
         try:

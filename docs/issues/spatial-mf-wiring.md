@@ -30,7 +30,13 @@ flag stays on C; a spatial solve version in the hash. Scope L = 1, 2. The exp B 
 5. `fct exp run --stage solve` on `spatial_tiny` (B = 1) with phi = id: train, then solve with the
    comparison against the net. The status is "done", `load_meanfield` reads it, and a second run says
    "already done".
-6. Back-off (narrowed in review round 1: only the damping-floor kinds are retried):
+6. Back-off (retried kinds: the non-normalisable window and the damping floor; review round 2):
+   - `run_meanfield` on the six-decade spectrum (λ log-spaced over [1e-6, 1], L = 1) at N = 8
+     (γ = 3/8) under "none": η = 1, 1/2 and 1/4 fail with NOT_NORMALISABLE_WINDOW (asserted as
+     the precondition, and each of the three halvings logs that kind); 1/8 converges, is saved and
+     reloaded, and C and the saved plain Φ match the scalar oracle to 1e-10.
+   - The pin itself (γ = 0.4, through `solve`) fails at η = 1 with the window under both
+     accelerations and is solved by the back-off to the oracle within 1e-10.
    - `run_meanfield` on the six-decade spectrum at N = 7 (γ = 3/7) with linear_eta_min = 0.15,
      under both accelerations: η = 1 and 1/2 stop at the damping floor on a rising residual
      (RESIDUAL_ROSE, asserted as the precondition), 1/4 converges. The recorded η equals
@@ -38,8 +44,10 @@ flag stays on C; a spatial solve version in the hash. Scope L = 1, 2. The exp B 
      oracle to 1e-10.
    - The sweep cap is not retried: no halving, "sweep cap; tried linear_eta 1" in the error,
      the reference not retried either and warned about once, no final.pt.
-   - The pinned six-decade problem (γ = 0.4, through `solve`) fails with NOT_NORMALISABLE_WINDOW
-     under both accelerations and is NOT retried (see Review round 1).
+   - A prior that is not normalisable is not retried: with the iteration's start made to fail
+     as a negative rate tilt makes it (a config cannot set one), the Y = 0 and data solves each
+     start once, nothing is halved, and the error says "prior not normalisable; tried
+     linear_eta 1".
 7. n_points = 10 < P = 32 solves on the first 10 points and matches the direct solve on them.
 8. Refusals:
    - a tanh spatial config raises NonlinearMeanFieldDeferred, and a sampled-linear one
@@ -166,8 +174,11 @@ flag stays on C; a spatial solve version in the hash. Scope L = 1, 2. The exp B 
     NOT_NORMALISABLE_WINDOW. The tilts are not normalisable in each of the first 50 sweeps, and
     at the last accepted sweep the smallest per-mode margin is far below zero (down to -1e3).
   - The real phase_transition preset has N = 512, P = 128, D_out = 64 and α = 0.82.
-  - The reviewer ran the phase_transition settings at every damping of the back-off
-    (tmp/review-w4/preset_all.py) and none was cured.
+  - With the window retried (round 2) the table tries every damping, 1 to 1/16, on each of
+    these settings and none is cured, as the reviewer found for phase_transition
+    (tmp/review-w4/preset_all.py). The margin at the last accepted sweep is the same, to the
+    digits shown, at η = 1 (round 1) and η = 1/16 (round 2): the iterate does not get away from
+    where it starts, and the tilts the data imply there are already not normalisable.
   - The reviewer's β-continuation (tmp/review-w4/cont*.py; d = 2, λ_max = 0.5, L = 1; I did
     not reproduce it) shows the margin going to 0 while tr Φ grows without bound near
     β ≈ 1.6–1.7e3. That suggests there is no normalisable saddle at the preset's β = 1e4,
@@ -184,19 +195,14 @@ flag stays on C; a spatial solve version in the hash. Scope L = 1, 2. The exp B 
     0.34–0.45. That is a turning point of the solution branch, not a normalisability boundary,
     so it needs the step control (W4a) or continuation, not a smaller damping.
   - No shipped spatial preset has L = 2.
-- **The narrowed back-off gives up the six-decade case (for the PI).** On the pinned six-decade
-  spectrum (γ = 0.4) and at γ = 3/8 and 0.35, the failure that a smaller starting η cures
-  (η = 1/8 converges) is NOT_NORMALISABLE_WINDOW (tmp/search_retry.py).
-  - The round-0 back-off cured it, and that was the acceptance case the PI named ("run_meanfield
-    must now succeed and match the scalar oracle"). Under the narrowed rule it raises.
-  - The damping-floor kinds that a smaller start does cure appear on this spectrum only when
-    linear_eta_min is raised (0.11–0.22 at γ = 3/7), which is the case the test now uses.
-  - With the default linear_eta_min = 1e-6, I found no damping-floor failure that a smaller
-    start cures.
-  - On the real presets the window failures are not cured at any damping. Retrying the window
-    kind would therefore only help the synthetic six-decade problem.
-  - Whether to add NOT_NORMALISABLE_WINDOW back to SPATIAL_RETRY_REASONS is the PI's call. I
-    have not widened the rule.
+- **The retried set (PM decision, review round 2).** `SPATIAL_RETRY_REASONS` =
+  {NOT_NORMALISABLE_WINDOW, DAMPING_FLOOR, RESIDUAL_ROSE}: the non-normalisable and
+  rising-residual failures, which a smaller starting damping can cure. The window is the failure
+  the PI chose the back-off for (a wide penalty spectrum fails at η = 1, smaller steps converge),
+  and the program's wording "non-normalisable / rising residual" covers it. Not retried: the sweep
+  cap, a prior that is not normalisable, a non-finite residual. On the real presets that have no
+  solve the retries cure nothing and cost about 5 × 50 sweeps, at most 3 s per setting in the
+  table.
 - The step control of `_iterate` is unchanged; the pin in tests/test_linear_spatial.py still
   holds for `solve_linear`.
 - Cost: with a net (or `on_outer`) every sweep also computes the plain Φ (`spatial_solution`,
@@ -254,57 +260,71 @@ Ran on bb1e81a:
 - ruff check fct tests scripts notebooks and ruff format --check: clean.
 - Full suite, serial (tmp/full3.log): `3800 passed, 3 skipped, 16 warnings in 1098.92s (0:18:18)`.
 
+## Review round 2 (PM decision: retry the non-normalisable window)
+- `SPATIAL_RETRY_REASONS` gains NOT_NORMALISABLE_WINDOW (above, and in the `backed_off`
+  docstring and design.md); SWEEP_CAP, PRIOR_NOT_NORMALISABLE and NON_FINITE_RESIDUAL stay
+  unretried.
+- Tests: the six-decade acceptance case through `run_meanfield` (γ = 3/8, N = 8, "none") and the
+  pin through `solve` (γ = 0.4, both accelerations) are back; the RESIDUAL_ROSE test, the
+  sweep-cap no-retry test and a new prior-not-normalisable no-retry test stay.
+- The table was rerun with the new rule (below).
+- Ran: test_meanfield_spatial (25 passed alone), then test_meanfield_spatial, test_meanfield,
+  test_linear_spatial, test_linear_meanfield and test_exp_hashes together (237 passed, 1 skipped
+  (CUDA)); ruff check and format clean. Only meanfield.py,
+  the tests, a docstring of linear_meanfield.py and the docs changed, so the full suite was not
+  rerun (the last one, on bb1e81a: 3800 passed, 3 skipped).
+
 ### The spatial presets at their real sizes (scripts/spatial_meanfield_table.py)
 Command: `python scripts/spatial_meanfield_table.py` (CPU, 600 s cap per setting; no setting came
 near it).
 - The phi = id settings of each spatial preset run through `config_linear_problem`, the Y = 0
-  reference and the data solve, both with the narrowed back-off. B is ignored.
-- "eta" is the damping the solve converged at, or the dampings tried. The failures were not
-  retried, since NOT_NORMALISABLE_WINDOW is not a retried kind.
+  reference and the data solve, both with the back-off of round 2. B is ignored.
+- "eta" is the damping the solve converged at, or the dampings tried: every failing setting was
+  tried at 1, 1/2, 1/4, 1/8 and 1/16, and "sweeps" is that of the last attempt.
 - "min margin" is the smallest per-mode λ_min(I + λ S T S) at the last accepted data sweep.
 - spatial_n_scan and spatial_tiny have no phi = id setting; they are solved "as id", a
   hypothetical.
 
 | preset | setting | axes | phi | P | N | D_out | L | alpha | gamma | outcome | eta | reference eta | sweeps | seconds | min margin |
 |---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
-| linear_ring | 0 | beta=10.0 | id | 256 | 512 | 4 | 1 | 102 | 0.00781 | solved | 1 | 1 | 8 | 2 | 0.233 |
+| linear_ring | 0 | beta=10.0 | id | 256 | 512 | 4 | 1 | 102 | 0.00781 | solved | 1 | 1 | 8 | 1 | 0.233 |
 | linear_ring_equivalence | 0 | beta=10.0 | id | 256 | 512 | 4 | 1 | 102 | 0.00781 | solved | 1 | 1 | 8 | 1 | 0.233 |
 | linear_ring_tiny | 0 | parametrisation=penalty, lr=3.75e-05 | id | 32 | 16 | 4 | 1 | 512 | 0.25 | solved | 1 | 1 | 3 | 0 | 1 |
 | linear_ring_tiny | 1 | parametrisation=penalty, lr=0.0003125 | id | 32 | 16 | 4 | 1 | 512 | 0.25 | solved | 1 | 1 | 3 | 0 | 1 |
 | linear_ring_tiny | 2 | parametrisation=whitened, lr=3.75e-05 | id | 32 | 16 | 4 | 1 | 512 | 0.25 | solved | 1 | 1 | 3 | 0 | 1 |
 | linear_ring_tiny | 3 | parametrisation=whitened, lr=0.0003125 | id | 32 | 16 | 4 | 1 | 512 | 0.25 | solved | 1 | 1 | 3 | 0 | 1 |
-| phase_transition | 0 | d=1, lambda_max=0.1 | id | 128 | 512 | 64 | 1 | 0.819 | 0.125 | solved | 1 | 1 | 1 | 1 | 0.983 |
-| phase_transition | 1 | d=1, lambda_max=0.5 | id | 128 | 512 | 64 | 1 | 0.819 | 0.125 | NOT_NORMALISABLE_WINDOW | 1 | 1 | 50 | 1 | -1.1 |
-| phase_transition | 2 | d=1, lambda_max=0.75 | id | 128 | 512 | 64 | 1 | 0.819 | 0.125 | NOT_NORMALISABLE_WINDOW | 1 | 1 | 50 | 1 | -9.87 |
-| phase_transition | 3 | d=1, lambda_max=0.9 | id | 128 | 512 | 64 | 1 | 0.819 | 0.125 | NOT_NORMALISABLE_WINDOW | 1 | 1 | 50 | 1 | -21.6 |
-| phase_transition | 4 | d=1, lambda_max=0.99 | id | 128 | 512 | 64 | 1 | 0.819 | 0.125 | NOT_NORMALISABLE_WINDOW | 1 | 1 | 50 | 1 | -32 |
+| phase_transition | 0 | d=1, lambda_max=0.1 | id | 128 | 512 | 64 | 1 | 0.819 | 0.125 | solved | 1 | 1 | 1 | 0 | 0.983 |
+| phase_transition | 1 | d=1, lambda_max=0.5 | id | 128 | 512 | 64 | 1 | 0.819 | 0.125 | NOT_NORMALISABLE_WINDOW | 1, 0.5, 0.25, 0.125, 0.0625 | 1 | 50 | 1 | -1.1 |
+| phase_transition | 2 | d=1, lambda_max=0.75 | id | 128 | 512 | 64 | 1 | 0.819 | 0.125 | NOT_NORMALISABLE_WINDOW | 1, 0.5, 0.25, 0.125, 0.0625 | 1 | 50 | 1 | -9.87 |
+| phase_transition | 3 | d=1, lambda_max=0.9 | id | 128 | 512 | 64 | 1 | 0.819 | 0.125 | NOT_NORMALISABLE_WINDOW | 1, 0.5, 0.25, 0.125, 0.0625 | 1 | 50 | 1 | -21.6 |
+| phase_transition | 4 | d=1, lambda_max=0.99 | id | 128 | 512 | 64 | 1 | 0.819 | 0.125 | NOT_NORMALISABLE_WINDOW | 1, 0.5, 0.25, 0.125, 0.0625 | 1 | 50 | 2 | -32 |
 | phase_transition | 5 | d=2, lambda_max=0.1 | id | 128 | 512 | 64 | 1 | 0.819 | 0.125 | solved | 1 | 1 | 2 | 1 | 0.936 |
-| phase_transition | 6 | d=2, lambda_max=0.5 | id | 128 | 512 | 64 | 1 | 0.819 | 0.125 | NOT_NORMALISABLE_WINDOW | 1 | 1 | 50 | 1 | -8.05 |
-| phase_transition | 7 | d=2, lambda_max=0.75 | id | 128 | 512 | 64 | 1 | 0.819 | 0.125 | NOT_NORMALISABLE_WINDOW | 1 | 1 | 50 | 1 | -44.6 |
-| phase_transition | 8 | d=2, lambda_max=0.9 | id | 128 | 512 | 64 | 1 | 0.819 | 0.125 | NOT_NORMALISABLE_WINDOW | 1 | 1 | 50 | 1 | -93.2 |
-| phase_transition | 9 | d=2, lambda_max=0.99 | id | 128 | 512 | 64 | 1 | 0.819 | 0.125 | NOT_NORMALISABLE_WINDOW | 1 | 1 | 50 | 0 | -137 |
-| phase_transition | 10 | d=3, lambda_max=0.1 | id | 128 | 512 | 64 | 1 | 0.819 | 0.125 | solved | 1 | 1 | 2 | 1 | 0.837 |
-| phase_transition | 11 | d=3, lambda_max=0.5 | id | 128 | 512 | 64 | 1 | 0.819 | 0.125 | NOT_NORMALISABLE_WINDOW | 1 | 1 | 50 | 2 | -53.3 |
-| phase_transition | 12 | d=3, lambda_max=0.75 | id | 128 | 512 | 64 | 1 | 0.819 | 0.125 | NOT_NORMALISABLE_WINDOW | 1 | 1 | 50 | 1 | -270 |
-| phase_transition | 13 | d=3, lambda_max=0.9 | id | 128 | 512 | 64 | 1 | 0.819 | 0.125 | NOT_NORMALISABLE_WINDOW | 1 | 1 | 50 | 2 | -552 |
-| phase_transition | 14 | d=3, lambda_max=0.99 | id | 128 | 512 | 64 | 1 | 0.819 | 0.125 | NOT_NORMALISABLE_WINDOW | 1 | 1 | 50 | 2 | -794 |
+| phase_transition | 6 | d=2, lambda_max=0.5 | id | 128 | 512 | 64 | 1 | 0.819 | 0.125 | NOT_NORMALISABLE_WINDOW | 1, 0.5, 0.25, 0.125, 0.0625 | 1 | 50 | 1 | -8.05 |
+| phase_transition | 7 | d=2, lambda_max=0.75 | id | 128 | 512 | 64 | 1 | 0.819 | 0.125 | NOT_NORMALISABLE_WINDOW | 1, 0.5, 0.25, 0.125, 0.0625 | 1 | 50 | 1 | -44.6 |
+| phase_transition | 8 | d=2, lambda_max=0.9 | id | 128 | 512 | 64 | 1 | 0.819 | 0.125 | NOT_NORMALISABLE_WINDOW | 1, 0.5, 0.25, 0.125, 0.0625 | 1 | 50 | 2 | -93.2 |
+| phase_transition | 9 | d=2, lambda_max=0.99 | id | 128 | 512 | 64 | 1 | 0.819 | 0.125 | NOT_NORMALISABLE_WINDOW | 1, 0.5, 0.25, 0.125, 0.0625 | 1 | 50 | 2 | -137 |
+| phase_transition | 10 | d=3, lambda_max=0.1 | id | 128 | 512 | 64 | 1 | 0.819 | 0.125 | solved | 1 | 1 | 2 | 0 | 0.837 |
+| phase_transition | 11 | d=3, lambda_max=0.5 | id | 128 | 512 | 64 | 1 | 0.819 | 0.125 | NOT_NORMALISABLE_WINDOW | 1, 0.5, 0.25, 0.125, 0.0625 | 1 | 50 | 1 | -53.3 |
+| phase_transition | 12 | d=3, lambda_max=0.75 | id | 128 | 512 | 64 | 1 | 0.819 | 0.125 | NOT_NORMALISABLE_WINDOW | 1, 0.5, 0.25, 0.125, 0.0625 | 1 | 50 | 1 | -270 |
+| phase_transition | 13 | d=3, lambda_max=0.9 | id | 128 | 512 | 64 | 1 | 0.819 | 0.125 | NOT_NORMALISABLE_WINDOW | 1, 0.5, 0.25, 0.125, 0.0625 | 1 | 50 | 1 | -552 |
+| phase_transition | 14 | d=3, lambda_max=0.99 | id | 128 | 512 | 64 | 1 | 0.819 | 0.125 | NOT_NORMALISABLE_WINDOW | 1, 0.5, 0.25, 0.125, 0.0625 | 1 | 50 | 1 | -794 |
 | phase_transition | 15 | d=4, lambda_max=0.1 | id | 128 | 512 | 64 | 1 | 0.819 | 0.125 | solved | 1 | 1 | 2 | 1 | 0.429 |
-| phase_transition | 16 | d=4, lambda_max=0.5 | id | 128 | 512 | 64 | 1 | 0.819 | 0.125 | NOT_NORMALISABLE_WINDOW | 1 | 1 | 50 | 1 | -214 |
-| phase_transition | 17 | d=4, lambda_max=0.75 | id | 128 | 512 | 64 | 1 | 0.819 | 0.125 | NOT_NORMALISABLE_WINDOW | 1 | 1 | 50 | 2 | -1.02e+03 |
-| phase_transition | 18 | d=4, lambda_max=0.9 | id | 128 | 512 | 64 | 1 | 0.819 | 0.125 | NOT_NORMALISABLE_WINDOW | 1 | 1 | 50 | 1 | -0.039 |
-| phase_transition | 19 | d=4, lambda_max=0.99 | id | 128 | 512 | 64 | 1 | 0.819 | 0.125 | NOT_NORMALISABLE_WINDOW | 1 | 1 | 50 | 1 | -3.46 |
-| spatial_exp | 0 | phi=id, n_latents=2, length_scale=0.05 | id | 128 | 512 | 64 | 1 | 16.4 | 0.125 | NOT_NORMALISABLE_WINDOW | 1 | 1 | 50 | 0 | -1.29 |
-| spatial_exp | 1 | phi=id, n_latents=2, length_scale=0.1 | id | 128 | 512 | 64 | 1 | 16.4 | 0.125 | NOT_NORMALISABLE_WINDOW | 1 | 1 | 50 | 1 | -5.06 |
-| spatial_exp | 2 | phi=id, n_latents=2, length_scale=0.15 | id | 128 | 512 | 64 | 1 | 16.4 | 0.125 | NOT_NORMALISABLE_WINDOW | 1 | 1 | 50 | 0 | -10.4 |
-| spatial_exp | 3 | phi=id, n_latents=2, length_scale=0.2 | id | 128 | 512 | 64 | 1 | 16.4 | 0.125 | NOT_NORMALISABLE_WINDOW | 1 | 1 | 50 | 1 | -81.5 |
-| spatial_exp | 4 | phi=id, n_latents=4, length_scale=0.05 | id | 128 | 512 | 64 | 1 | 16.4 | 0.125 | NOT_NORMALISABLE_WINDOW | 1 | 1 | 50 | 0 | -4.59 |
-| spatial_exp | 5 | phi=id, n_latents=4, length_scale=0.1 | id | 128 | 512 | 64 | 1 | 16.4 | 0.125 | NOT_NORMALISABLE_WINDOW | 1 | 1 | 50 | 1 | -13.3 |
-| spatial_exp | 6 | phi=id, n_latents=4, length_scale=0.15 | id | 128 | 512 | 64 | 1 | 16.4 | 0.125 | NOT_NORMALISABLE_WINDOW | 1 | 1 | 50 | 0 | -22.6 |
-| spatial_exp | 7 | phi=id, n_latents=4, length_scale=0.2 | id | 128 | 512 | 64 | 1 | 16.4 | 0.125 | NOT_NORMALISABLE_WINDOW | 1 | 1 | 50 | 1 | -159 |
-| spatial_n_scan | 0 | N=64 | tanh (as id) | 164 | 64 | 64 | 1 | 63 | 1 | NOT_NORMALISABLE_WINDOW | 1 | 1 | 50 | 0 | -0.0154 |
-| spatial_n_scan | 1 | N=128 | tanh (as id) | 164 | 128 | 64 | 1 | 63 | 0.5 | NOT_NORMALISABLE_WINDOW | 1 | 1 | 50 | 0 | -0.223 |
-| spatial_n_scan | 2 | N=256 | tanh (as id) | 164 | 256 | 64 | 1 | 63 | 0.25 | NOT_NORMALISABLE_WINDOW | 1 | 1 | 50 | 1 | -1.52 |
-| spatial_n_scan | 3 | N=512 | tanh (as id) | 164 | 512 | 64 | 1 | 63 | 0.125 | NOT_NORMALISABLE_WINDOW | 1 | 1 | 50 | 1 | -6.66 |
-| spatial_n_scan | 4 | N=1024 | tanh (as id) | 164 | 1024 | 64 | 1 | 63 | 0.0625 | NOT_NORMALISABLE_WINDOW | 1 | 1 | 50 | 1 | -5.7 |
+| phase_transition | 16 | d=4, lambda_max=0.5 | id | 128 | 512 | 64 | 1 | 0.819 | 0.125 | NOT_NORMALISABLE_WINDOW | 1, 0.5, 0.25, 0.125, 0.0625 | 1 | 50 | 2 | -214 |
+| phase_transition | 17 | d=4, lambda_max=0.75 | id | 128 | 512 | 64 | 1 | 0.819 | 0.125 | NOT_NORMALISABLE_WINDOW | 1, 0.5, 0.25, 0.125, 0.0625 | 1 | 50 | 2 | -1.02e+03 |
+| phase_transition | 18 | d=4, lambda_max=0.9 | id | 128 | 512 | 64 | 1 | 0.819 | 0.125 | NOT_NORMALISABLE_WINDOW | 1, 0.5, 0.25, 0.125, 0.0625 | 1 | 50 | 2 | -0.039 |
+| phase_transition | 19 | d=4, lambda_max=0.99 | id | 128 | 512 | 64 | 1 | 0.819 | 0.125 | NOT_NORMALISABLE_WINDOW | 1, 0.5, 0.25, 0.125, 0.0625 | 1 | 50 | 2 | -3.46 |
+| spatial_exp | 0 | phi=id, n_latents=2, length_scale=0.05 | id | 128 | 512 | 64 | 1 | 16.4 | 0.125 | NOT_NORMALISABLE_WINDOW | 1, 0.5, 0.25, 0.125, 0.0625 | 1 | 50 | 2 | -1.29 |
+| spatial_exp | 1 | phi=id, n_latents=2, length_scale=0.1 | id | 128 | 512 | 64 | 1 | 16.4 | 0.125 | NOT_NORMALISABLE_WINDOW | 1, 0.5, 0.25, 0.125, 0.0625 | 1 | 50 | 2 | -5.06 |
+| spatial_exp | 2 | phi=id, n_latents=2, length_scale=0.15 | id | 128 | 512 | 64 | 1 | 16.4 | 0.125 | NOT_NORMALISABLE_WINDOW | 1, 0.5, 0.25, 0.125, 0.0625 | 1 | 50 | 2 | -10.4 |
+| spatial_exp | 3 | phi=id, n_latents=2, length_scale=0.2 | id | 128 | 512 | 64 | 1 | 16.4 | 0.125 | NOT_NORMALISABLE_WINDOW | 1, 0.5, 0.25, 0.125, 0.0625 | 1 | 50 | 2 | -81.5 |
+| spatial_exp | 4 | phi=id, n_latents=4, length_scale=0.05 | id | 128 | 512 | 64 | 1 | 16.4 | 0.125 | NOT_NORMALISABLE_WINDOW | 1, 0.5, 0.25, 0.125, 0.0625 | 1 | 50 | 2 | -4.59 |
+| spatial_exp | 5 | phi=id, n_latents=4, length_scale=0.1 | id | 128 | 512 | 64 | 1 | 16.4 | 0.125 | NOT_NORMALISABLE_WINDOW | 1, 0.5, 0.25, 0.125, 0.0625 | 1 | 50 | 1 | -13.3 |
+| spatial_exp | 6 | phi=id, n_latents=4, length_scale=0.15 | id | 128 | 512 | 64 | 1 | 16.4 | 0.125 | NOT_NORMALISABLE_WINDOW | 1, 0.5, 0.25, 0.125, 0.0625 | 1 | 50 | 2 | -22.6 |
+| spatial_exp | 7 | phi=id, n_latents=4, length_scale=0.2 | id | 128 | 512 | 64 | 1 | 16.4 | 0.125 | NOT_NORMALISABLE_WINDOW | 1, 0.5, 0.25, 0.125, 0.0625 | 1 | 50 | 1 | -159 |
+| spatial_n_scan | 0 | N=64 | tanh (as id) | 164 | 64 | 64 | 1 | 63 | 1 | NOT_NORMALISABLE_WINDOW | 1, 0.5, 0.25, 0.125, 0.0625 | 1 | 50 | 1 | -0.0154 |
+| spatial_n_scan | 1 | N=128 | tanh (as id) | 164 | 128 | 64 | 1 | 63 | 0.5 | NOT_NORMALISABLE_WINDOW | 1, 0.5, 0.25, 0.125, 0.0625 | 1 | 50 | 1 | -0.223 |
+| spatial_n_scan | 2 | N=256 | tanh (as id) | 164 | 256 | 64 | 1 | 63 | 0.25 | NOT_NORMALISABLE_WINDOW | 1, 0.5, 0.25, 0.125, 0.0625 | 1 | 50 | 1 | -1.52 |
+| spatial_n_scan | 3 | N=512 | tanh (as id) | 164 | 512 | 64 | 1 | 63 | 0.125 | NOT_NORMALISABLE_WINDOW | 1, 0.5, 0.25, 0.125, 0.0625 | 1 | 50 | 2 | -6.66 |
+| spatial_n_scan | 4 | N=1024 | tanh (as id) | 164 | 1024 | 64 | 1 | 63 | 0.0625 | NOT_NORMALISABLE_WINDOW | 1, 0.5, 0.25, 0.125, 0.0625 | 1 | 50 | 3 | -5.7 |
 | spatial_tiny | 0 | N=4 | tanh (as id) | 16 | 4 | 6 | 1 | 0.0192 | 1.5 | solved | 1 | 1 | 11 | 0 | 1.08 |
 | spatial_tiny | 1 | N=8 | tanh (as id) | 16 | 8 | 6 | 1 | 0.0192 | 0.75 | solved | 1 | 1 | 13 | 0 | 1 |
