@@ -66,6 +66,7 @@ from fct.exp import (
     setting_dir,
     setting_members,
     setting_statuses,
+    stale_note,
 )
 from fct.exp_migrate import MigrationError, migrate_exp
 from fct.exp_migrate_lr import migrate_lr
@@ -489,8 +490,12 @@ def cmd_exp_status(args: argparse.Namespace) -> int:
         (i, state, _members_column(args.root, exp, s), _setting_name(args.root, s))
         for i, s, state in setting_statuses(args.root, exp, args.stage)
     ]
+    settings = expand(exp)
     for i, state, members, name in states:
-        print(f"{i} {state} {members} {name}")
+        note = None
+        if args.stage == "solve" and state == "stale":
+            note = stale_note(args.root, exp, settings[i])
+        print(f"{i} {state} {members} {name}" + ("" if note is None else f" ({note})"))
     counts = [
         sum(state == kind for _, state, _, _ in states)
         for kind in ("done", "partial", "missing", "stale")

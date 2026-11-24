@@ -1251,9 +1251,9 @@ def _solve_state(paths: CachePaths, cfg: Config) -> tuple[Status, list[str]]:
     neither. A record beside a final.pt is ignored (the solve removes it)."""
     final = paths.meanfield / "final.pt"
     if not final.exists():
-        record = no_saddle_state(paths.meanfield.parent, cfg)
-        if record != "absent":
-            return ("no-saddle" if record == "current" else "stale"), []
+        record_state = no_saddle_state(paths.meanfield.parent, cfg)
+        if record_state != "absent":
+            return ("no-saddle" if record_state == "current" else "stale"), []
         return ("partial" if latest_checkpoint(paths.meanfield) is not None else "missing"), []
     try:
         payload = read_payload(final)
@@ -1557,9 +1557,10 @@ def run_setting(
 ) -> bool:
     """Run one stage of setting `index` in its cache directory; resumes a partial run, skips a
     done one. Returns whether the setting's solve reached no saddle point (recorded now or
-    before), False for anything else. "train" trains the net; "solve" solves the mean-field saddle point, comparing
-    with the trained net if there is one (see `_solve_setting`), or, for an ensemble setting
-    (net.B > 1), solves the theory alone once, trained or not (`run_theory_meanfield`).
+    before), False for anything else. "train" trains the net; "solve" solves the mean-field
+    saddle point, comparing with the trained net if there is one (see `_solve_setting`), or, for
+    an ensemble setting (net.B > 1), solves the theory alone once, trained or not
+    (`run_theory_meanfield`).
 
     StaleCacheError if the stage was finished under another config or loss definition: its
     results would silently stand in for a run of the current one. NonlinearMeanFieldDeferred /
@@ -1663,6 +1664,21 @@ def run_setting(
         )
         return True
     return False
+
+
+def stale_note(root: Path, exp: ExpConfig, setting: Setting) -> str | None:
+    """Why a "stale" solve is stale, when its stale file is a no-saddle record (no final.pt):
+    a record of an older solver, which `exp run` solves again, or one of another config (or
+    unreadable), which must be deleted. None otherwise."""
+    directory = setting_dir(root, setting)
+    if (cache_paths(directory).meanfield / "final.pt").exists():
+        return None
+    state = no_saddle_state(directory, setting_config(exp, setting))
+    if state == "outdated":
+        return "no_saddle.json of an older solver: exp run will solve it again"
+    if state == "stale":
+        return f"no_saddle.json of another config: delete {no_saddle_path(directory)}"
+    return None
 
 
 def _outdated_no_saddle(paths: CachePaths, stage: Stage, cfg: Config) -> bool:

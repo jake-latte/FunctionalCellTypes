@@ -71,6 +71,7 @@ from fct.cache import (
     write_checkpoint,
 )
 from fct.config import (
+    EXACT_LINEAR_FIELDS,
     MEANFIELD_ACTION_VERSION,
     SPATIAL_MEANFIELD_VERSION,
     Config,
@@ -1965,8 +1966,9 @@ def solve(
         saved = payload.get("spatial")
         record = None if saved is None else SpatialRecord.from_payload(saved)
         Phi, Phi_hat = payload["Phi"].to(F64), payload["Phi_hat"].to(F64)
-        # a record beside a final.pt is a leftover of a solve cut short between writing the one
-        # and removing the other: the final.pt is the result
+        # the solve never leaves a record beside its final.pt (it removes the record before it
+        # solves); one here comes from older code, a hand-made file or a concurrent writer, and
+        # the final.pt is the result
         (final.parent / NO_SADDLE_FILE).unlink(missing_ok=True)
         return SolveResult(Phi, Phi_hat, history, [], spatial=record)
     if final is not None:
@@ -2308,7 +2310,8 @@ def _solve_spatial(solve: _ExactSolve) -> SolveResult:
         message = f"{err} ({err.__notes__[-1]})"
         if err.reason not in NO_SADDLE_REASONS:
             raise UnconvergedSolveError(message) from err
-        if (unrecorded := _not_a_finding(err, last_point)) is not None:
+        unrecorded = _not_a_finding(err, last_point, solve.settings.eta_min)
+        if unrecorded is not None:
             raise UnconvergedSolveError(f"{message}; {unrecorded}") from err
         sweeps = len(histories[-1]["outer_step"])
         finding = _no_saddle_finding(solve.problem, err, last_point[0], sweeps)
@@ -2327,16 +2330,25 @@ def _solve_spatial(solve: _ExactSolve) -> SolveResult:
     return SolveResult(solution.Phi, last.Phi_hat_new, history, [], spatial=record)
 
 
-def _not_a_finding(err: lin.LinearIterationError, last_point: list[lin.Point]) -> str | None:
+def _not_a_finding(
+    err: lin.LinearIterationError, last_point: list[lin.Point], eta_min: float
+) -> str | None:
     """Why a failure of a NO_SADDLE_REASONS kind is not recorded as no saddle reached, or None
     when it is: the back-off must have tried all of its SPATIAL_ETA_HALVINGS + 1 dampings
-    (linear_eta_min can cut it short) and the last attempt must have accepted a sweep, the point
-    whose margins the record reports."""
+    (linear_eta_min can cut it short), the last of them must lie above linear_eta_min (at
+    eta_min itself an attempt cannot halve its damping once, so the full back-off would be only
+    nominal), and the last attempt must have accepted a sweep, the point whose margins the record
+    reports."""
     full = SPATIAL_ETA_HALVINGS + 1
     if len(err.dampings) < full:
         return (
             f"not recorded as no saddle reached: the back-off tried {len(err.dampings)} of its "
             f"{full} dampings (linear_eta_min cuts it short)"
+        )
+    if err.dampings[-1] <= eta_min:
+        return (
+            f"not recorded as no saddle reached: its last damping {err.dampings[-1]:g} is not "
+            f"above linear_eta_min={eta_min:g}, so it could not be halved"
         )
     if not last_point:
         return "not recorded as no saddle reached: the last attempt accepted no sweep"
@@ -2367,15 +2379,17 @@ def _no_saddle_record(finding: dict, prob: _Problem, config_hash: str | None) ->
     """The contents of no_saddle.json: the finding (`_no_saddle_finding`), the key it is valid
     under (the solve's config hash), the record a final.pt of the same solve would carry
     (`_provenance`: the action version, points, gamma, constants), how the saddle was looked for
-    (the reach version, the cold start from the prior and the solver settings), the spatial
-    solve version and the code version (`fct.no_saddle.code_version`)."""
+    (the reach version, the cold start from the prior and the solver settings the exact solve
+    reads, EXACT_LINEAR_FIELDS: the sampler's fields mean nothing here and may be infinite, which
+    strict JSON refuses), the spatial solve version and the code version
+    (`fct.no_saddle.code_version`)."""
     return {
         **finding,
         "config_hash": config_hash,
         **_provenance(prob),
         "reach_version": ns.NO_SADDLE_REACH_VERSION,
         "start": ns.START_COLD,
-        "solver": prob.cfg.solver.model_dump(mode="json"),
+        "solver": prob.cfg.solver.model_dump(mode="json", include=set(EXACT_LINEAR_FIELDS)),
         "spatial_version": SPATIAL_MEANFIELD_VERSION,
         "code_version": ns.code_version(),
     }
@@ -2709,9 +2723,8 @@ def run_meanfield(
     n_points exceeds P, and SpatialPriorUnsupportedError for a spatial prior on a solve that is
     not the exact linear one (`_run_settings`).
     A spatial solve that reaches no saddle point by its back-off raises NoSaddleError and
-    records it in
-    CACHE_DIR/meanfield/no_saddle.json, which a later call raises from without solving unless
-    `retry_no_saddle` (`solve`)."""
+    records it in CACHE_DIR/meanfield/no_saddle.json, which a later call raises from without
+    solving unless `retry_no_saddle` (`solve`)."""
     return _run_config(
         cfg,
         dataset,

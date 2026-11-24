@@ -31,7 +31,7 @@ from fct import no_saddle as ns
 from fct import ring_view
 from fct.cache import StaleCacheError
 from fct.cli import main
-from fct.config import SPATIAL_MEANFIELD_VERSION
+from fct.config import EXACT_LINEAR_FIELDS, SPATIAL_MEANFIELD_VERSION
 from fct.data import make_dataset
 from fct.exp import (
     expand,
@@ -138,7 +138,9 @@ def test_a_setting_without_a_saddle_is_recorded_and_the_run_succeeds(recorded):
     assert mf.record_matches(record, cfg)  # the same record a final.pt carries
     assert record["reach_version"] == ns.NO_SADDLE_REACH_VERSION
     assert record["start"] == "prior (cold)"
-    assert record["solver"] == cfg.meanfield.solver.model_dump(mode="json")
+    assert record["solver"] == cfg.meanfield.solver.model_dump(
+        mode="json", include=set(EXACT_LINEAR_FIELDS)
+    )
 
 
 def test_the_run_says_so_in_one_line_without_an_error(tmp_path, capsys):
@@ -469,8 +471,9 @@ def test_a_record_of_another_reach_version_is_stale_and_solved_again(tmp_path, c
 
 # ------------------------------------------------------------------ leftovers and retries
 def test_a_record_beside_a_final_pt_is_ignored_and_removed(tmp_path):
-    """A crash between writing final.pt and removing the record leaves both: the final.pt is the
-    result for the status and the loaders, and the solve's cached path removes the record."""
+    """The solve removes its record before it solves, so a record beside a final.pt comes only
+    from older code, a hand-made file or a concurrent writer: the final.pt is the result for the
+    status and the loaders, and the solve's cached path removes the record."""
     exp = phase_exp(tmp_path)
     assert solve_all(tmp_path) == 0
     setting = expand(exp)[0]
@@ -550,9 +553,15 @@ def test_a_record_with_a_nan_is_refused_before_anything_is_written(tmp_path):
     assert not path.exists() and not list(tmp_path.iterdir())
 
 
-def test_the_code_version_is_none_without_git(monkeypatch):
-    assert ns.code_version()  # this checkout is a git repository
+def test_the_code_version_is_the_commit_and_dirty_flag(monkeypatch):
+    answers = {"rev-parse": "abc1234\n", "status": " M fct/meanfield.py\n"}
+    monkeypatch.setattr(ns, "_git", lambda command, *_args: answers[command])
+    assert ns.code_version() == "abc1234-dirty"
+    answers["status"] = ""
+    assert ns.code_version() == "abc1234"
 
+
+def test_the_code_version_is_none_without_git(monkeypatch):
     def no_git(*_args, **_kwargs):
         raise FileNotFoundError("git")
 
@@ -570,6 +579,54 @@ def test_the_code_version_takes_no_index_lock(monkeypatch):
 
     monkeypatch.setattr(subprocess, "run", spy)
     ns.code_version()
-    assert [args[1] for args, _ in seen] == ["rev-parse", "status"]
+    assert [args[1] for args, _ in seen][:1] == ["rev-parse"]
+    assert {args[1] for args, _ in seen} <= {"rev-parse", "status"}
     assert all(lock == "0" for _, lock in seen)
     assert "describe" not in str(seen)
+
+
+# ------------------------------------------------------------------ review round 2
+def test_an_infinite_sampler_field_does_not_stop_the_record(tmp_path, monkeypatch):
+    """The record holds the exact solve's settings only: a sampler field the solve never reads
+    may be infinite (max_h2_growth > 0), which strict JSON would refuse."""
+    cfg, ds, inputs, *_ = wide_config_and_inputs(N=8)
+    cfg = with_linear(cfg, max_h2_growth=math.inf)
+    monkeypatch.setattr(mf, "spatial_meanfield_inputs", lambda *_args, **_kw: inputs)
+    monkeypatch.setattr(lin, "solve_linear", failing_after(lin.IterationFailure.DAMPING_FLOOR, 2))
+    with pytest.raises(NoSaddleError):
+        run(cfg, ds, tmp_path)
+    record = json.loads((tmp_path / "meanfield" / NO_SADDLE_FILE).read_text())
+    assert set(record["solver"]) == set(EXACT_LINEAR_FIELDS)
+    assert record["solver"]["linear_eta"] == cfg.meanfield.solver.linear_eta
+
+
+def test_a_last_damping_at_eta_min_records_nothing(tmp_path, monkeypatch):
+    """With linear_eta_min equal to the last damping (1/16) every damping is tried, but the last
+    attempt cannot halve its damping once: the back-off is full in name only."""
+    cfg, ds, inputs, *_ = wide_config_and_inputs(N=8)
+    cfg = with_linear(cfg, linear_eta_min=1 / 16)
+    assert mf.spatial_dampings(mf._iteration_settings(cfg.meanfield.solver)) == ALL_DAMPINGS
+    monkeypatch.setattr(mf, "spatial_meanfield_inputs", lambda *_args, **_kw: inputs)
+    monkeypatch.setattr(lin, "solve_linear", failing_after(lin.IterationFailure.DAMPING_FLOOR, 2))
+    with pytest.raises(UnconvergedSolveError, match="not above linear_eta_min") as err:
+        run(cfg, ds, tmp_path)
+    assert not isinstance(err.value, NoSaddleError)
+    assert not (tmp_path / "meanfield" / NO_SADDLE_FILE).exists()
+
+
+@pytest.mark.parametrize(
+    ("change", "note"),
+    [
+        ({"reach_version": 0}, "of an older solver: exp run will solve it again"),
+        ({"config_hash": "another"}, "of another config: delete "),
+    ],
+)
+def test_exp_status_says_why_a_record_is_stale(change, note, tmp_path, capsys):
+    exp = phase_exp(tmp_path)
+    assert solve_all(tmp_path) == 0
+    path = record_path(tmp_path, exp, 1)
+    path.write_text(json.dumps(json.loads(path.read_text()) | change))
+    capsys.readouterr()
+    assert main(["exp", "status", str(tmp_path), "--stage", "solve"]) == 0
+    line = capsys.readouterr().out.splitlines()[1]
+    assert line.split()[:2] == ["1", "stale"] and note in line

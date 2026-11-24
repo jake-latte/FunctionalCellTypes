@@ -1303,8 +1303,8 @@ def spatial_reference(problem, settings, log) -> tuple[Reference, float | None] 
   ("halving linear_eta"), the history is the converged attempt's (its exact_eta shows the damping), and
   UnconvergedSolveError names the failure's kind and the dampings tried. Not retried: the sweep cap (a smaller damping
   only converges more slowly), a prior that is not normalisable (independent of the damping) and a non-finite
-  residual. Where no saddle point is reachable (most real spatial presets, docs/issues/spatial-mf-wiring.md) the
-  retries cost about 5 x 50 sweeps, seconds at their sizes. The Y = 0 reference backs off by the same rule (`spatial_reference`), warned about once if it fails.
+  residual. Where the back-off reaches no saddle point from the prior (most real spatial presets,
+  docs/issues/spatial-mf-wiring.md) the retries cost about 5 x 50 sweeps, seconds at their sizes. The Y = 0 reference backs off by the same rule (`spatial_reference`), warned about once if it fails.
   Deterministic, so the dampings used are recorded but not hashed. on_outer sees the sweeps of failed attempts too. The
   isotropic solve does not back off (bit-for-bit unchanged).
 - Hash: `fct.config.SPATIAL_MEANFIELD_VERSION` (1) enters the meanfield hash only when `spatial` is set and the solve is
@@ -1330,7 +1330,8 @@ the saddle was looked for, and a map of such settings can be qualified again whe
 - the sweep cap (a slow iteration), a non-finite residual (a numerical fault), a prior that is not normalisable (a
   configuration error);
 - a back-off cut short by linear_eta_min (fewer dampings tried: with linear_eta_min = 0.5 the six-decade problem stops
-  at the floor at 1 and 0.5 although the full back-off converges);
+  at the floor at 1 and 0.5 although the full back-off converges), or one whose last damping is not above
+  linear_eta_min (that attempt cannot halve its damping once, so the full back-off is only nominal);
 - a last attempt that accepted no sweep (nothing reached to measure);
 - any failure of the isotropic solve, which does not back off.
 
@@ -1360,21 +1361,24 @@ def current_no_saddle(cache_dir, cfg) -> dict | None   # StaleCacheError for a r
 #   non-finite one as null); min_margin (the smallest finite one, or null); sweeps (accepted, last attempt);
 #   config_hash (the solve's key: theory_hash, = meanfield_hash at B = 1); the record a final.pt carries
 #   (action_version, n_points, gamma, the constants, readout_gain while the cfg leaves alpha or c to it);
-#   reach_version; start ("prior (cold)"); solver (cfg.meanfield.solver, model_dump(mode="json"));
+#   reach_version; start ("prior (cold)"); solver (the EXACT_LINEAR_FIELDS of cfg.meanfield.solver: the sampler's
+#   fields may be infinite, which strict JSON refuses);
 #   spatial_version (SPATIAL_MEANFIELD_VERSION); code_version
 ```
 
 - Cache: the record is keyed like a final.pt (the solve's config hash and record) and by the reach version. A changed
-  config makes it stale (`exp status` "stale"; `run_setting` and the loaders StaleCacheError, `run_setting`'s naming
-  the file to delete). A record of another reach version is "stale" in the status and for the loaders, and
+  config makes it stale (`exp status` "stale", with a note naming the file to delete; `run_setting` and the loaders
+  StaleCacheError, `run_setting`'s naming the file). A record of another reach version is "stale" in the status
+  (noted "of an older solver: exp run will solve it again") and for the loaders, and
   `run_setting` (and `solve`) solve the setting again, logged. Training the net or growing the ensemble does not make
   a record stale: the theory depends on neither.
 - A later solve of the same key raises NoSaddleError from the record without solving; `retry_no_saddle=True`
   (`solve`, `run_meanfield`, `run_theory_meanfield`, `run_setting`; `--retry-no-saddle` on `fct solve` and
   `fct exp run --stage solve`, refused for the train stage; `FCT_RETRY_NO_SADDLE=1` for `jobs/fct_solve.sh`) solves
   again. A solve that starts removes the record, so it never outlives a retry that ends in another error.
-- final.pt wins: a record beside a final.pt (a solve cut short between writing the one and removing the other) is
-  ignored by the status, the loaders and the ring view, and the solve's cached path removes it.
+- final.pt wins: the solve removes the record before it solves, so it never leaves one beside its final.pt; one
+  there comes from older code, a hand-made file or a concurrent writer, and is ignored by the status, the loaders and
+  the ring view, and removed by the solve's cached path.
 - Loaders: without a final.pt, `load_meanfield`, `load_spatial_meanfield` and `load_theory_meanfield` raise
   NoSaddleError with the record (accepted under the loader's key or `theory_hash`) instead of FileNotFoundError.
 - exp: `setting_status(..., "solve")` is "no-saddle" (`exp status` counts it apart: "..., N no-saddle"). `run_setting`

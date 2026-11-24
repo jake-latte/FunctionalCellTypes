@@ -235,3 +235,35 @@ Ran (round 1):
 - `ruff check` and `ruff format --check` on fct, tests, scripts and notebooks: clean.
 - Full suite, serial, on f273d0d (tmp/full3.log): `3933 passed, 16 warnings in 2547.12s
   (0:42:27)`, EXIT 0.
+
+## Review round 2 (confirmation review of 5e6b20d: one small fix and lows)
+1. MED, an infinite sampler field. The record dumped the whole SolverConfig, and a sampler field
+   such as max_h2_growth may be inf. `write_record` (allow_nan=False) then refused it, so a valid
+   finding became a traceback. The record's `solver` now holds the EXACT_LINEAR_FIELDS only: what
+   the exact solve reads and hashes. The reviewer's probe (tmp/review-w8a2/probe_inf.py) now
+   prints NoSaddleError and "record written: True". Tested with max_h2_growth = inf.
+2. The leftover explanation is corrected in meanfield.py, design.md and the test docstring. The
+   solve removes its record before it solves, so it never leaves one beside its final.pt. Such a
+   record can come only from older code, a hand-made file or a concurrent writer.
+3. Choice: **required**. A record also needs the last damping above linear_eta_min. At
+   linear_eta_min = 1/16 all five dampings are tried, but the last attempt cannot halve its
+   damping once, so the full back-off would be nominal. `_not_a_finding` refuses that case ("its
+   last damping 0.0625 is not above linear_eta_min=0.0625, so it could not be halved"), and a test
+   covers it.
+4. `exp status` gives a reason for a stale record, after the setting's directory:
+   - "(no_saddle.json of an older solver: exp run will solve it again)";
+   - "(no_saddle.json of another config: delete <path>)".
+   The new function is `fct.exp.stale_note`; both cases are tested. The variable `record` in
+   `_solve_state` is renamed `record_state`.
+5. The code-version test monkeypatches `no_saddle._git` (commit, and the "-dirty" flag from status
+   output) instead of assuming a git checkout. The test for the case without git and the test for
+   no index lock stay; the no-lock test no longer requires a checkout either.
+6. The `run_setting` docstring is wrapped to 100 characters, the stray break in the
+   `run_meanfield` docstring is fixed, and design.md's back-off bullet now says "where the
+   back-off reaches no saddle point from the prior".
+
+Ran (round 2):
+- test_exp_no_saddle, test_exp and test_exp_theory_solve: 107 passed.
+- test_cli, test_ring_view and test_meanfield_spatial: 106 passed.
+- `ruff check` and `ruff format --check` on fct, tests, scripts and notebooks: clean.
+- The full suite was not rerun. The last full run, on f273d0d (tmp/full3.log), gave 3933 passed.
