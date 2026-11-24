@@ -8,7 +8,9 @@ beside it: the penalty twin of a whitened setting, say. Per setting the notebook
 curves, the relaxation diagnostic of the records, the member-averaged final-state spectra
 against `predicted_spectra`, the band share across the experiment's trained settings, the mode
 ratio and R(Delta)/R(0), at K = 3 the angle histogram, then tabulates every statistic with its
-bootstrap SE over members against the prediction, and the two settings' equivalence.
+bootstrap SE over members against the prediction, the two settings' equivalence, and every
+statistic against both `predicted_spectra` and the finite-gamma mean field of the experiment's
+cached theory solve (`python -m fct exp run ROOT --stage solve`).
 
 The analysis is `fct/linear_ring.py`, the loading and the tables `fct/ring_view.py`, the
 figures `fct.draw`'s `plot_*`; every code cell is a few library calls. Run
@@ -51,6 +53,8 @@ def thresholds() -> dict[str, str]:
         "<HEXATIC_MAX>": f"{lr.HEXATIC_MAX:g}",
         "<HEXATIC_MIN_SAMPLES>": f"{lr.HEXATIC_MIN_SAMPLES}",
         "<RELAXATION_BAND>": f"{lr.RELAXATION_BAND:g}",
+        "<PIPELINE_N_SE>": f"{lr.PIPELINE_N_SE:g}",
+        "<PIPELINE_SE_MARGIN>": f"{lr.PIPELINE_SE_MARGIN:g}",
         "<ANGLE_K>": f"{lr.ANGLE_K}",
         "<BAND_RULE>": rf"\mathrm{{round}}({band.numerator}N/{band.denominator})",
     }
@@ -141,6 +145,7 @@ from fct.ring_view import (
     relaxation_tables,
     settings_tables,
     summary_tables,
+    theory_tables,
     titles,
     trained,
 )
@@ -304,6 +309,22 @@ predictions must agree within <EQUIVALENCE_N_SE> combined SEs."""
 
 SUMMARY = """display(Markdown(summary_tables(SHOWN, MEASURED, EXACT_OF)))"""
 
+THEORY_TEXT = r"""## Two predictions: `predicted_spectra` and the finite-$\gamma$ mean field
+
+`predicted_spectra` is the $N \to \infty$ limit: it leaves out the readout's
+$\frac n2 \log\det$ term, whose weight is $\gamma = n/N$. The finite-$\gamma$ mean field keeps
+it: it is the exact saddle point of the finite-$P$, finite-$N$ action, solved once per setting by
+the experiment's solve stage (`python -m fct exp run ROOT --stage solve`, shared by every member)
+and read here as tuning-map spectra $D^{(k)}_q$ on the same axes (`fct.ring_meanfield`). Per
+shown setting, every primary statistic and the $q = 0$ shares of the member-averaged final state,
+with the bootstrap SE over members, against both predictions: $z = (\text{observed} -
+\text{predicted}) / \mathrm{SE}$; `3 SE` is the experiments' rule ($|z| > <FALSIFY_N_SE>$, to be
+confirmed at $<FOLLOW_UP_FACTOR>B$ members); `pipeline` is the pipeline test's rule
+($<PIPELINE_N_SE> \times <PIPELINE_SE_MARGIN>$ delta-method SEs at that prediction). A setting
+whose theory is not solved yet is listed with the command that solves it."""
+
+THEORY = """display(Markdown(theory_tables(SHOWN, SEED)))"""
+
 
 def build_notebook() -> NotebookNode:
     """The notebook without outputs: parameters, the settings, the shown settings and their
@@ -342,6 +363,8 @@ def build_notebook() -> NotebookNode:
         new_code_cell(when_trained(ANGLE)),
         new_markdown_cell(fill(SUMMARY_TEXT)),
         new_code_cell(when_trained(SUMMARY)),
+        new_markdown_cell(fill(THEORY_TEXT)),
+        new_code_cell(when_trained(THEORY)),
     ]
     # Fixed ids, so rebuilding the notebook does not churn the diff.
     for i, cell in enumerate(cells, start=1):
