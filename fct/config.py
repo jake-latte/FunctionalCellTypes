@@ -66,8 +66,8 @@ MEANFIELD_ACTION_VERSION = 2
 
 # Version of the spatial exact linear solve (`fct.spatial_meanfield` and the spectral path of
 # `fct.linear_meanfield`), folded into the hash that holds the meanfield section only when the
-# config sets `spatial`: a fix to the spatial solve invalidates the spatial solves alone, and no
-# hash of a config without a spatial prior carries it.
+# config sets `spatial` and is solved exactly (`MeanFieldConfig.is_exact_linear`): a fix to the
+# spatial solve invalidates the spatial solves alone, and no other hash carries it.
 SPATIAL_MEANFIELD_VERSION = 1
 
 
@@ -764,7 +764,7 @@ class Config(StrictModel):
         The top-level `dtype` is always folded in: it changes every artefact's numbers but
         belongs to no section. So is `MODEL_VERSION` when "net" is among the sections,
         `MEANFIELD_ACTION_VERSION` when "meanfield" is (and `SPATIAL_MEANFIELD_VERSION` with it
-        when `spatial` is set), and the
+        when `spatial` is set and the solve is exact linear), and the
         loss version when "train" is (`hashed_loss_version`: `RATE_FREE_LOSS_VERSION` without a
         rate penalty), and for SGLD `sgld_step_version` (`SGLD_STEP_VERSION`; pass 1 for the hash
         a run of the old rule was stamped with, which lacks the key). `train.optimizer` /
@@ -794,7 +794,9 @@ class Config(StrictModel):
         if "meanfield" in sections:
             hashed["meanfield"] = self.meanfield.hash_payload(self.net.phi)
             hashed["meanfield_action_version"] = MEANFIELD_ACTION_VERSION
-            if self.spatial is not None:
+            # Only the exact linear solve reads the spatial kernels; the sampled one refuses
+            # a spatial config, so its hash does not depend on how the spatial solve is done
+            if self.spatial is not None and self.meanfield.is_exact_linear(self.net.phi):
                 hashed["spatial_meanfield_version"] = SPATIAL_MEANFIELD_VERSION
         if "net" in sections:  # the forward pass belongs to the net section
             hashed["model_version"] = MODEL_VERSION

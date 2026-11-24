@@ -31,9 +31,10 @@ had them moved only the solve hashes of their phi = id (exact linear) settings, 
 point, by the same rewrite; their sampled settings still take SAMPLED_DEFAULT_POINTS (100), and an
 unset n_points hashes as that value, so those hashes did not move. When the exact linear solve
 took the spatial prior, `fct.config.SPATIAL_MEANFIELD_VERSION` entered the solve hash of every
-config with a spatial section: the solve pins of the seven spatial presets (linear_ring*,
-phase_transition, spatial_*) moved, and no other pin and no train hash did (no spatial solve had
-ever been cached: the solver refused them before writing). A renamed or
+config with a spatial section that is solved exactly (phi = id): the solve pins of those 34
+settings (all of linear_ring, linear_ring_tiny, linear_ring_equivalence and phase_transition,
+and the 8 phi = id settings of spatial_exp) moved, and no other pin and no train hash did (no
+spatial solve had ever been cached: the solver refused them before writing). A renamed or
 restructured experiment must not move any of them, or finished runs would be taken for stale.
 """
 
