@@ -35,8 +35,11 @@ from fct.exp import (
 )
 from fct.meanfield import (
     NonlinearMeanFieldDeferred,
+    TheoryOnlySolveError,
     TheorySolve,
     config_linear_problem,
+    load_meanfield,
+    load_spatial_meanfield,
     load_theory_meanfield,
     meanfield_hash,
     theory_hash,
@@ -125,6 +128,7 @@ def test_the_theory_equals_a_direct_solve_of_the_config_linear_problem(solved):
         assert rel(theory.C, C) < 1e-10
         assert rel(theory.Phi, theory.C) > 1e-3  # the test tells the two kernels apart
         assert theory.eta == cfg.meanfield.solver.linear_eta
+        assert theory.n_points == cfg.data.P
         assert theory.spatial is not None and theory.spatial.eta == theory.eta
         assert len(theory.spatial.hidden) == cfg.net.L
 
@@ -146,7 +150,10 @@ def test_exp_status_reports_the_theory_solve_per_setting(solved, tmp_path, capsy
     lines = capsys.readouterr().out.splitlines()
     assert [line.split()[1] for line in lines[:4]] == ["done"] * 4
     assert "4 done, 0 partial, 0 missing, 0 stale" in lines
-    assert any("theory alone" in line for line in lines)
+    assert lines[-1].startswith("all settings are ensembles (net.B > 1)")
+    assert "theory alone" in lines[-1]
+    assert main(["exp", "status", str(solved)]) == 0  # the train stage has no such line
+    assert "theory alone" not in capsys.readouterr().out
     fresh = tmp_path / "fresh"
     save_exp(ring_exp(), fresh)
     assert main(["exp", "status", str(fresh), "--stage", "solve"]) == 0
@@ -185,7 +192,20 @@ def test_a_single_network_solve_still_compares_with_the_net(tmp_path):
     cfg = setting_config(exp, setting)
     directory = setting_dir(tmp_path, setting)
     assert read_config_hash(directory / "meanfield" / "final.pt") == meanfield_hash(cfg)
-    assert "align_net" in load_theory_meanfield(directory, cfg, "cpu").history
+    assert "align_net" in load_meanfield(directory, cfg, "cpu")[2]
+    # read as the theory, the single network's comparison is dropped: it is not the ensemble's
+    history = load_theory_meanfield(directory, cfg, "cpu").history
+    assert not {"align_net", "dist_net"} & set(history)
+    assert all(mse is None for mse in history["train_mse_net"])
+
+
+def test_the_single_network_loaders_point_an_ensemble_theory_to_its_loader(solved):
+    exp = load_exp(solved)
+    setting = expand(exp)[0]
+    cfg, directory = setting_config(exp, setting), setting_dir(solved, setting)
+    for loader in (load_meanfield, load_spatial_meanfield):
+        with pytest.raises(TheoryOnlySolveError, match="load_theory_meanfield"):
+            loader(directory, cfg, "cpu")
 
 
 # ------------------------------------------------------------------ failures and refusals
@@ -243,5 +263,8 @@ def test_the_ring_view_loads_the_cached_theory(solved):
 def test_the_ring_view_says_how_to_make_a_missing_theory(tmp_path):
     save_exp(ring_exp(), tmp_path)
     (run, *_) = ring_view.load_ring_settings(tmp_path)
-    with pytest.raises(FileNotFoundError, match=r"exp run .* --index 0 --stage solve"):
+    with pytest.raises(FileNotFoundError) as err:
         ring_view.load_ring_theory(run)
+    message = str(err.value)
+    assert message.endswith(f"run `python -m fct exp run {tmp_path} --index 0 --stage solve`")
+    assert message.count("python -m fct") == 1

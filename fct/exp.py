@@ -1205,9 +1205,9 @@ def setting_status(root: Path, exp: ExpConfig, setting: Setting, stage: Stage = 
     final.pt, else missing. A finished solve that ran without the net is also stale once the
     net is trained (`_done_without_net`): it lacks the comparison with the net. An ensemble's
     solve (net.B > 1) is the theory alone (`is_theory_solve`): its key is `theory_hash` and a
-    trained ensemble never makes it stale. "train" also
-    counts the members of final.pt against net.B (`_train_status`): a smaller ensemble of the
-    same config awaits its extension (partial), a larger one is stale."""
+    trained ensemble never makes it stale. "train" also counts the members of final.pt against
+    net.B (`_train_status`): a smaller ensemble of the same config awaits its extension
+    (partial), a larger one is stale."""
     _check_stage(stage)
     paths = cache_paths(setting_dir(root, setting))
     cfg = setting_config(exp, setting)

@@ -111,3 +111,37 @@ that it can be compared with every member (the comparison is W6).
   wants the failure kept, a small failure record would be needed.
 - W6 does the comparison with the members (`load_ring_theory`'s C and Φ against the ensemble's
   spectra).
+
+## Review round 1 (review of 0eef30e: merge; one short round of fixes)
+Merged main (9a85b98, W6a) first: no conflict.
+1. `ring_view.load_ring_theory` checks for meanfield/final.pt itself (`meanfield.solve_path`), and
+   its error names the path and only `python -m fct exp run ROOT --index i --stage solve`.
+   `_checked_payload` takes the caller's advice for a missing file (`load_theory_meanfield`:
+   "solve the theory first (the exp solve stage, or run_theory_meanfield)"). Tested: the message
+   ends with the exp command, and "python -m fct" appears once.
+2. `TheorySolve` docstring: Phi_hat is G(Φ) of the last sweep (`Point.Phi_hat_new`), not an
+   iterate. The per-mode moments are not saved, and `config_linear_problem` +
+   `spatial_solution` rebuild them. A new field `n_points` holds the points solved on (tested
+   against data.P).
+3. `load_theory_meanfield` drops NET_KEYS and sets train_mse_net to None in every sweep
+   (`_theory_history`), so a B = 1 solve made with its net reads as a theory with no
+   comparison. Tested: `load_meanfield` still shows `align_net`, the theory does not.
+4. Program file: the W5 line and PI decision 5 now say what was decided.
+5. `load_meanfield` / `load_spatial_meanfield` on an ensemble's theory-only final.pt raise
+   `TheoryOnlySolveError` (a ValueError; in the CLI's USER_FIXABLE_ERRORS) naming
+   `load_theory_meanfield`, instead of StaleCacheError. Tested for both loaders.
+6. `_run_config` takes keyword arguments, and both callers use them.
+7. `_as_one_network`'s docstring says why it is not `train.with_ensemble_size`: it avoids
+   importing fct.train.
+8. `exp status`: the footer is built only for `--stage solve` (`_print_theory_footer`) and says
+   "all settings are ensembles …" or "n of m settings are ensembles …". Tested, and the train
+   stage prints no footer.
+9. The `theory_hash` docstring describes the present. The `setting_status` docstring is rewrapped.
+   design.md's meanfield API lines are updated.
+
+Ran:
+- test_exp_theory_solve (12), test_ensemble_readers, test_exp_hashes, test_meanfield_pins,
+  test_ring_view, test_cli, test_ring_meanfield, test_meanfield_spatial and
+  test_cache_health_audit together: 258 passed.
+- ruff check and format --check on fct, tests, scripts and notebooks: clean.
+- The full suite was not rerun.

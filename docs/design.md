@@ -1024,8 +1024,12 @@ def run_theory_meanfield(cfg, dataset, cache_dir, log=print, allow_unhealthy=Fal
     # run_meanfield with net=None under theory_hash, in CACHE_DIR/meanfield/final.pt: the theory of every member of an
     # ensemble, solved once; no NET_KEYS in its history. Same refusals and errors as run_meanfield
 def load_theory_meanfield(cache_dir, cfg, device, allow_unhealthy=False, log=print) -> TheorySolve
-    # load_meanfield's checks against theory_hash; TheorySolve(Phi (plain), C (= Phi without spatial kernels), Phi_hat,
-    # spatial: SpatialRecord | None, eta (the spatial record's, else the config's linear_eta), history)
+    # load_meanfield's checks against theory_hash; TheorySolve(Phi (plain), C (= Phi without spatial kernels), Phi_hat
+    # (the tilts G(Phi) of the last sweep), spatial: SpatialRecord | None, eta (the spatial record's, else the config's
+    # linear_eta), n_points, history without NET_KEYS and with train_mse_net None, also when read from a B = 1 solve made
+    # with its net). Per-mode moments are not saved: config_linear_problem + spatial_solution rebuild them.
+    # load_meanfield / load_spatial_meanfield raise TheoryOnlySolveError (a ValueError) for an ensemble's theory-only
+    # final.pt, naming load_theory_meanfield
 def linear_problem(X, Y, L, lambda_w, lambda_r, g, cfg: MeanFieldConfig, readout_gain=1.0, *, gamma, spatial=None) -> linear_meanfield.LinearProblem
     # require_exact_linear(identity, cfg) first; the problem solve iterates for these arguments (phi = id), built by the same code (_make_problem): for other
     # solvers of the same action (ansatz_meanfield), whose constants must be the exact solve's

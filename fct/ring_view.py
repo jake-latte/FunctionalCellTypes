@@ -30,7 +30,7 @@ from fct.exp import (
     preset,
     same_value,
 )
-from fct.meanfield import TheorySolve, load_theory_meanfield
+from fct.meanfield import TheorySolve, load_theory_meanfield, solve_path
 from fct.monitor import spectrum_records
 from fct.phase_view import ensemble_statistics
 from fct.spatial_exp import ExpSetting, select_setting, settings_table
@@ -187,13 +187,13 @@ def load_ring_theory(run: RingRun, log=print) -> TheorySolve:
     does not need the setting to be trained. FileNotFoundError, naming the command that makes
     it, if the solve stage has not run; StaleCacheError for a solve of another config."""
     chosen = run.chosen
-    try:
-        return load_theory_meanfield(chosen.directory, chosen.cfg, CPU, log=log)
-    except FileNotFoundError as err:
+    path = solve_path(chosen.directory)
+    if not path.exists():
         raise FileNotFoundError(
-            f"{run_title(run)} has no mean-field theory yet ({err}); run "
+            f"{run_title(run)} has no mean-field theory yet ({path} does not exist); run "
             f"`python -m fct exp run {run.root} --index {chosen.setting.index} --stage solve`"
-        ) from err
+        )
+    return load_theory_meanfield(chosen.directory, chosen.cfg, CPU, log=log)
 
 
 def trained(runs: Mapping[str, RingRun]) -> dict[str, RingRun]:
