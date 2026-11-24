@@ -1,7 +1,7 @@
 ---
 type: data-science
 complexity: complex
-status: in review
+status: done
 ---
 
 <!-- status: todo | in progress | in review | done | blocked |
@@ -264,3 +264,18 @@ Smoke geometry (beta 10), q = 0 power of mode 1:
   - **Scope** (one data realisation, P = 32) is stated in the note and here.
   - **Style.** Docstrings for `gibbs.operators` and every script function; lines wrapped to
     100; the symmetry check's floor named (`sys.float_info.min`).
+
+## Merge (PM, 2026-11-24)
+Review: adversarial, by a fresh reviewer. The sampler is correct: the conditionals were re-derived
+and checked against an independent dense Gaussian with non-trivial kernels, the MC error handling
+is right, and a rerun is bit-identical. Fix first, on:
+- the remainder claims (cut-dependent offset fits);
+- tests blind to the input/output kernels, the readout gain and λ;
+- the N=1024 power.
+All were fixed in round 1 (16053fd): fits at four cuts with and without an offset, H1/H2 stated as
+hypotheses, general-config conditional tests (all four mutations now fail), a projected run size,
+the cache key, NaN handling, independent seeds (the scan was rerun) and docstrings. main 001e1d1 was
+merged in (no conflict; only new files); PM reran test_gibbs, test_gibbs_scan and
+test_ring_meanfield: 46 passed.
+PI direction (2026-11-24): the theory only needs to be correct as N → ∞, so the N=1024 run
+(16384 chains, about 10 GPU h) is optional and was not submitted.
