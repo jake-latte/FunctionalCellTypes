@@ -180,11 +180,13 @@ def main(argv: list[str] | None = None) -> None:
     cfg = setting_as_linear(args.preset, args.setting)
     dataset = make_dataset(cfg.data, torch.device("cpu"), resolve_dtype(cfg.dtype))
     beta = resolve_beta(cfg)
-    runs = [("beta", cfg, beta, args.beta_stop or 100 * beta)]
+    runs = [("beta", cfg, beta, 100 * beta if args.beta_stop is None else args.beta_stop)]
     if args.lambda_max_stop is not None:
         if cfg.spatial.lambda_max is None:
             parser.error("--lambda-max-stop needs a setting with spatial.lambda_max set")
-        fixed = ct.with_parameter(cfg, "beta", args.lambda_max_beta or beta)
+        fixed = ct.with_parameter(
+            cfg, "beta", beta if args.lambda_max_beta is None else args.lambda_max_beta
+        )
         runs.append(("lambda_max", fixed, cfg.spatial.lambda_max, args.lambda_max_stop))
     args.out.mkdir(parents=True, exist_ok=True)
     stem = f"{args.preset}_{args.setting}"
