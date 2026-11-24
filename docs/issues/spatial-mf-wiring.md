@@ -1,7 +1,7 @@
 ---
 type: infrastructure
 complexity: complex
-status: in review
+status: done
 ---
 
 <!-- status: todo | in progress | in review | done | blocked |
@@ -356,3 +356,16 @@ near it).
 | spatial_n_scan | 4 | N=1024 | tanh (as id) | 164 | 1024 | 64 | 1 | 63 | 0.0625 | NOT_NORMALISABLE_WINDOW | 1, 0.5, 0.25, 0.125, 0.0625 | 1 | 50 | 3 | -5.7 |
 | spatial_tiny | 0 | N=4 | tanh (as id) | 16 | 4 | 6 | 1 | 0.0192 | 1.5 | solved | 1 | 1 | 11 | 0 | 1.08 |
 | spatial_tiny | 1 | N=8 | tanh (as id) | 16 | 8 | 6 | 1 | 0.0192 | 0.75 | solved | 1 | 1 | 13 | 0 | 1 |
+
+## Merge (PM, 2026-11-24)
+Reviews:
+- First review (a06e349): wiring correct. Found a too-wide back-off and that the real presets mostly
+  have no solve.
+- Confirmation review (5e78c15): merge. Retry set {window, damping floor, residual rose} (PM
+  decision, matching the PI's intent); exactly 34 solve pins moved; saddle_margins checked against
+  a dense computation.
+- Round 3 (22ccee6): the remaining test gaps were closed.
+PM full suite on 22ccee6: 3817 passed, EXIT 0.
+PI direction (2026-11-24): rings first (W5 ensembles: the solve stage does a theory-only solve per
+setting; W6 against predicted_spectra and the SGLD ensembles), then map the boundary where the
+saddle stops being normalisable.
