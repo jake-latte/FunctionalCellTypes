@@ -339,3 +339,17 @@ def test_runs_are_reproducible_from_the_seed():
     other = gibbs.run_chains(problem, U, 4, 3, 5, seed=12)
     assert torch.equal(first.chain_means, again.chain_means)
     assert not torch.equal(first.chain_means, other.chain_means)
+
+
+@pytest.mark.parametrize("rank", [3, 1])
+def test_thin_qr_is_a_qr_factorisation_at_full_and_deficient_rank(rank):
+    """The fast path (full rank) and the Householder fallback (rank 1 of 3) both give G = Q R
+    with Q orthonormal."""
+    gen = torch.Generator().manual_seed(0)
+    G = torch.randn(4, 50, rank, generator=gen, dtype=F64) @ torch.randn(
+        4, rank, 3, generator=gen, dtype=F64
+    )
+    Q, R = gibbs._thin_qr(G)
+    torch.testing.assert_close(Q @ R, G, rtol=0, atol=1e-12 * float(G.abs().max()))
+    eye = torch.eye(3, dtype=F64).expand(4, -1, -1)
+    torch.testing.assert_close(Q.mT @ Q, eye, rtol=0, atol=1e-12)

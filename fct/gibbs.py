@@ -79,6 +79,9 @@ F64, CPU = torch.float64, torch.device("cpu")
 N_BOOT = 1000
 # A prior square root must be symmetric to this, relative to its largest entry.
 SYMMETRY_RTOL = 1e-10
+# The fast thin QR's basis is accepted when max |Q^T Q - I| is below this; Householder QR reaches
+# about 1e-15, so 1e-12 leaves the draws exact to well below any Monte Carlo error.
+ORTHONORMAL_TOL = 1e-12
 
 
 @dataclass(frozen=True, eq=False)
@@ -263,12 +266,31 @@ def prior_state(ops: GibbsOperators, n_chains: int, gen: torch.Generator) -> Gib
     )
 
 
+def _thin_qr(G: Tensor) -> tuple[Tensor, Tensor]:
+    """G (C, N, r) = Q R with Q orthonormal, by CholeskyQR2 (two passes of the Cholesky factor of
+    the r x r Gram matrix): matrix products and r x r factorisations only, where a batched
+    Householder QR of tall matrices is slow on a GPU (19 ms against 0.6 ms on the CPU at
+    C = N = 256). It is accurate while cond(G) is below about 1 / sqrt(eps); a rank-deficient or
+    worse-conditioned G (a Cholesky fails, or Q is not orthonormal to ORTHONORMAL_TOL) falls back
+    to Householder QR for the whole batch."""
+    R1, info1 = torch.linalg.cholesky_ex(G.mT @ G, upper=True)
+    Q1 = torch.linalg.solve_triangular(R1, G, upper=True, left=False)
+    R2, info2 = torch.linalg.cholesky_ex(Q1.mT @ Q1, upper=True)
+    Q = torch.linalg.solve_triangular(R2, Q1, upper=True, left=False)
+    eye = torch.eye(G.shape[-1], dtype=G.dtype, device=G.device)
+    error = (Q.mT @ Q - eye).abs().amax()
+    # one host sync per call: the check decides between two code paths
+    if bool((info1 == 0).all() & (info2 == 0).all() & (error < ORTHONORMAL_TOL)):
+        return Q, R2 @ R1
+    return torch.linalg.qr(G)
+
+
 def _low_rank_eig(G: Tensor, inner: Tensor | None) -> tuple[Tensor, Tensor]:
     """(Q_a (C, N, r), f_a (C, r)): an orthonormal Q_a and eigenvalues f_a >= 0 with
     G inner G^T = Q_a diag(f_a) Q_a^T, for G (C, N, r) and inner (r, r) PSD (I if None), from a
     thin QR of G and an r x r eigendecomposition. A rank-deficient G gives f_a = 0 on the
     missing directions, where the precision is the prior's, as it should be."""
-    Q, R = torch.linalg.qr(G)
+    Q, R = _thin_qr(G)
     middle = R @ R.mT if inner is None else R @ inner @ R.mT
     f, rotation = torch.linalg.eigh(0.5 * (middle + middle.mT))
     return Q @ rotation, f.clamp(min=0)

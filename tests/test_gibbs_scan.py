@@ -1,0 +1,85 @@
+"""fct.gibbs_scan: the exact posterior against the ring theory, its denominators, and the
+large-N regime of linear_ring, where the exact posterior must agree with `predicted_spectra`."""
+
+import numpy as np
+import pytest
+import torch
+
+from fct import gibbs
+from fct import gibbs_scan as gs
+from fct.exp import preset
+from fct.linear_ring import budget_se, law_statistics, predicted_law
+from fct.linear_theory import theory_parameters
+
+CUDA = torch.device("cuda:0") if torch.cuda.is_available() else torch.device("cpu")
+
+
+def test_theory_spectra_at_the_measured_s2_is_predicted_spectra():
+    law = predicted_law(gs.smoke_exp(16), 0)
+    measured = theory_parameters(law.cfg, law.dataset).s2
+    np.testing.assert_array_equal(gs.theory_spectra(law.cfg, law.dataset, measured), law.D.numpy())
+
+
+def test_the_formula_denominator_is_the_uniform_latent_limit():
+    law = predicted_law(gs.smoke_exp(16), 0)
+    # P a^2 (3K + 1) / 12 and P a^2 / 12 at P = 32, K = 2, a = 1
+    np.testing.assert_allclose(gs.formula_s2(law.cfg), [32 * 7 / 12, 32 / 12], rtol=1e-15)
+    refs = gs.denominators(law, mean_field=law.D.numpy())
+    # with measured s_1^2 = 18.82 against 18.67, the formula lowers the q = 0 power of mode 1
+    # by about 1.07% (docs/results/ring_meanfield_vs_predicted_2026-11.md)
+    lower = 1 - refs["predicted_formula"][0, 0] / refs["predicted"][0, 0]
+    assert 0.009 < lower < 0.012, lower
+    # the prior is lambda_q sx2_k, so its two conventions differ by exactly s2_formula / s2
+    s2 = theory_parameters(law.cfg, law.dataset).s2
+    np.testing.assert_allclose(
+        refs["prior_formula"] / refs["prior"],
+        (gs.formula_s2(law.cfg) / s2)[:, None] * np.ones_like(refs["prior"]),
+        rtol=1e-12,
+    )
+
+
+def test_the_formula_refuses_latents_not_on_zero_to_a():
+    cfg = predicted_law(gs.smoke_exp(16), 0).cfg
+    shifted = cfg.model_copy(update={"data": cfg.data.model_copy(update={"latent_min": -1.0})})
+    with pytest.raises(ValueError, match=r"\[0, a\]"):
+        gs.formula_s2(shifted)
+
+
+def test_scan_statistic_is_the_ring_statistics_then_the_q0_power():
+    law = predicted_law(gs.smoke_exp(16), 0)
+    values = gs.scan_statistic(law)(law.D)
+    torch.testing.assert_close(values[:-1], law_statistics(law)(law.D))
+    assert float(values[-1]) == float(law.D[0, 0])
+    assert len(gs.scan_labels(law)) == values.shape[0]
+
+
+def test_compare_gives_ratios_with_the_se_carried_over():
+    law = predicted_law(gs.smoke_exp(16), 0)
+    run = gibbs.run_chains(
+        gibbs.problem_from_config(law.cfg, law.dataset),
+        gibbs.monitor_frame(law.dataset), 16, 10, 400, seed=0,
+    )  # fmt: skip
+    refs = {"predicted": law.D.numpy(), "half": 0.5 * law.D.numpy()}
+    rows = gs.compare(run, law, refs)
+    q0 = rows[-1]
+    assert q0.statistic == "q0 power, mode 1"
+    assert q0.ratio["half"] == pytest.approx(2 * q0.ratio["predicted"], rel=1e-12)
+    assert q0.ratio_se["predicted"] == pytest.approx(q0.se / float(law.D[0, 0]), rel=1e-12)
+
+
+def test_linear_ring_is_in_the_large_n_regime():
+    """linear_ring (N 512, beta 10, K 3): the exact posterior lies within the preset's accuracy
+    budget (one delta-method SE at B_max = 4 x 32) of `predicted_spectra` on every primary
+    statistic, allowing 3 Monte Carlo SEs of the exact value. The data term moves the same
+    statistics by many budgets, so the test has power."""
+    law = predicted_law(preset("linear_ring"), 0)
+    problem = gibbs.problem_from_config(law.cfg, law.dataset)
+    run = gibbs.run_chains(problem, gibbs.monitor_frame(law.dataset), 128, 50, 400, 0, CUDA)
+    est = gibbs.chain_estimate(run, law_statistics(law))
+    predicted = law_statistics(law)(law.D)
+    budget = budget_se(law, base_B=32)
+    excess = (est.value - predicted).abs() - 3 * est.se
+    assert (excess <= budget).all(), (est.value - predicted) / budget
+    prior = gs.denominators(law, law.D.numpy())["prior"]
+    moved = (law_statistics(law)(torch.as_tensor(prior)) - predicted).abs() / budget
+    assert moved[0] > 10  # R(1)/R(0) of mode 1: the data term is far outside the budget
