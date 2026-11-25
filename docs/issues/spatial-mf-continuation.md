@@ -1,7 +1,7 @@
 ---
 type: data-science
 complexity: complex
-status: in review
+status: done
 ---
 
 <!-- status: todo | in progress | in review | done | blocked |
@@ -370,3 +370,17 @@ Ran:
 - ruff check and format: clean.
 - Full suite, serial, alone, on 28296ef (tmp/full2.log): `3967 passed, 16 warnings in
   985.08s (0:16:25)`.
+
+## Merge (PM, 2026-11-25)
+Confirmation review of round 1 (9aa4f75), verdict merge:
+- every round-1 fix is correct; the cold solve is bit for bit and NO_SADDLE_REACH_VERSION needs no bump;
+- the margin proposition was re-derived and checked on 113 random solved problems;
+- the L = 1 root-count scan reproduces: 12150 combinations, 0 without exactly one root;
+- 245 targeted tests passed; full suite 3967 passed on 28296ef (docs-only after that).
+The open LOW items go to W8c as its first commit:
+1. under accel "none" the fold amplification measures the iteration rate (refuse or tag the verdict);
+2. the stale module docstring about jumps and folds;
+3. picard_amplification is no longer diagnostic only;
+4. validate retrace_above, plus tests for the retrace branch and RETRACE_FAILED → unresolved;
+5. the issue text on the cold solve contradicts itself;
+plus the nits.
