@@ -1107,11 +1107,17 @@ def _add_mir_colorbar(fig: Figure, image, axes: Axes | Sequence[Axes], **kwargs)
 
 
 def _annotate_cells(
-    ax: Axes, values: np.ndarray, shades: np.ndarray, vmin: float, vmax: float
+    ax: Axes,
+    values: np.ndarray,
+    shades: np.ndarray,
+    vmin: float,
+    vmax: float,
+    spread: np.ndarray | None = None,
 ) -> None:
     """Write each finite value in its cell, in white on dark and black on light cells; `shades`
     are the values the cells are coloured by (they differ from `values` only where a
-    provisional value is clipped for colour)."""
+    provisional value is clipped for colour). A finite entry of `spread` (same shape as
+    `values`) is written below the value as "+- spread"."""
     middle = (vmin + vmax) / 2
     for (row, col), value in np.ndenumerate(values):
         if np.isfinite(value):
@@ -1119,12 +1125,23 @@ def _annotate_cells(
             ax.text(
                 col,
                 row,
-                f"{value:.2f}",
+                f"{value:.2f}" + _spread_text(spread, row, col),
                 ha="center",
                 va="center",
                 fontsize=ANNOTATION_SIZE,
                 color=colour,
             )
+
+
+def spread_label(spread: float) -> str:
+    """A spread to two significant figures, so a small one is never written as 0.000."""
+    return f"{spread:.2g}"
+
+
+def _spread_text(spread: np.ndarray | None, row: int, col: int) -> str:
+    if spread is None or not np.isfinite(spread[row, col]):
+        return ""
+    return f"\n\u00b1{spread_label(spread[row, col])}"
 
 
 PROVISIONAL = "provisional"  # row status of a running setting whose cells hold checkpoint values
@@ -1179,6 +1196,7 @@ def _draw_mir_cells(
     vmin: float,
     vmax: float,
     origin: str = "upper",
+    spread: np.ndarray | None = None,
 ) -> AxesImage:
     """Cells of a MIR heatmap: `shades` coloured on [vmin, vmax] (NaN in the missing-cell grey),
     labelled ticks, each finite value written in its cell. Returns the image for a colourbar."""
@@ -1189,7 +1207,7 @@ def _draw_mir_cells(
     ax.set_xticks(range(len(x_labels)), list(x_labels))
     ax.set_yticks(range(len(y_labels)), list(y_labels))
     ax.tick_params(length=0)
-    _annotate_cells(ax, values, shades, vmin, vmax)
+    _annotate_cells(ax, values, shades, vmin, vmax, spread)
     return image
 
 
@@ -1294,6 +1312,11 @@ def _check_positive(values: np.ndarray, what: str) -> None:
         raise ValueError(f"{what} must all be positive and finite for a log axis, got {values}")
 
 
+def _check_non_negative(values: np.ndarray, what: str) -> None:
+    if not (np.isfinite(values) & (values >= 0)).all():
+        raise ValueError(f"{what} must all be non-negative and finite, got {values}")
+
+
 def plot_neuron_tuning(
     curves: TuningCurves,
     neuron: int,
@@ -1367,7 +1390,9 @@ def fig_tuning(
 
 
 def _log_tick_label(value: float) -> str:
-    """10^k for a power of ten, else three significant figures."""
+    """10^k for a power of ten, else three significant figures; "0" for zero."""
+    if value == 0:
+        return "0"
     exponent = math.log10(value)
     if math.isclose(exponent, round(exponent)):
         return f"$10^{{{round(exponent)}}}$"
@@ -1382,16 +1407,25 @@ def plot_mir_matrix(
     ax: Axes | None = None,
     vmin: float = 0.0,
     vmax: float = 1.0,
+    allow_zero: bool = False,
+    spread: ArrayLike | None = None,
 ) -> Axes:
     """One layer's MIR over the (lambda_r, lambda_w) grid; `values` is (n_r, n_w), NaN cells grey.
+    `allow_zero` admits a lambda of exactly 0 (labelled "0"; the cells are evenly spaced, so
+    the axes are not drawn on a log scale); `spread` (n_r, n_w), e.g. the standard error over
+    an ensemble, is written under each value.
 
     It is a phase diagram: both lambdas increase from the bottom-left (`origin="lower"`),
     lambda_w along x and lambda_r up y, ticks labelled in powers of ten. The image is on
     `ax.images[0]` for a colourbar.
     """
     values, lam_r, lam_w = _np(values), _np(lambda_r_values), _np(lambda_w_values)
-    _check_positive(lam_r, "lambda_r_values")
-    _check_positive(lam_w, "lambda_w_values")
+    check = _check_non_negative if allow_zero else _check_positive
+    check(lam_r, "lambda_r_values")
+    check(lam_w, "lambda_w_values")
+    spread = None if spread is None else _np(spread)
+    if spread is not None and spread.shape != values.shape:
+        raise ValueError(f"spread {spread.shape} does not match values {values.shape}")
     if values.shape != (len(lam_r), len(lam_w)):
         raise ValueError(f"values {values.shape} do not match the grid {(len(lam_r), len(lam_w))}")
     _check_in_range(values, vmin, vmax)
@@ -1405,6 +1439,7 @@ def plot_mir_matrix(
         vmin,
         vmax,
         origin="lower",
+        spread=spread,
     )
     ax.set(xlabel=r"$\lambda_w$", ylabel=r"$\lambda_r$", title=title)
     return ax
@@ -1412,10 +1447,15 @@ def plot_mir_matrix(
 
 @_styled
 def fig_mir_matrix(
-    lambda_r_values: ArrayLike, lambda_w_values: ArrayLike, mir_by_layer: ArrayLike
+    lambda_r_values: ArrayLike,
+    lambda_w_values: ArrayLike,
+    mir_by_layer: ArrayLike,
+    allow_zero: bool = False,
+    spread_by_layer: ArrayLike | None = None,
 ) -> Figure:
     """One `plot_mir_matrix` per hidden layer, `mir_by_layer` (L, n_r, n_w), on one shared
-    colour scale (`_mir_colour_range`) and colourbar."""
+    colour scale (`_mir_colour_range`) and colourbar. `allow_zero` and `spread_by_layer` (same
+    shape as `mir_by_layer`) are as for `plot_mir_matrix`."""
     mir = _np(mir_by_layer)
     n_r, n_w = len(_np(lambda_r_values)), len(_np(lambda_w_values))
     if mir.ndim != 3 or mir.shape[1:] != (n_r, n_w):
@@ -1430,9 +1470,18 @@ def fig_mir_matrix(
         layout="constrained",
     )
     axes = list(axes[0])
+    spread = [None] * len(mir) if spread_by_layer is None else _np(spread_by_layer)
     for layer, (ax, values) in enumerate(zip(axes, mir, strict=True)):
         plot_mir_matrix(
-            values, lambda_r_values, lambda_w_values, f"layer {layer + 1}", ax, vmin, vmax
+            values,
+            lambda_r_values,
+            lambda_w_values,
+            f"layer {layer + 1}",
+            ax,
+            vmin,
+            vmax,
+            allow_zero,
+            spread[layer],
         )
         if layer:
             ax.set_ylabel("")
@@ -1441,10 +1490,14 @@ def fig_mir_matrix(
 
 
 def plot_mir_vs_ratio(
-    records: Iterable[MirRecord], ax: Axes | None = None, legend: bool = True
+    records: Iterable[MirRecord],
+    ax: Axes | None = None,
+    legend: bool = True,
+    means: Iterable[MirRecord] = (),
 ) -> Axes:
     """MIR of every network (one dot per record) against lambda_r / lambda_w on a log axis,
-    coloured by hidden layer."""
+    coloured by hidden layer. `means` (e.g. the mean over an ensemble's members of each
+    setting) are drawn on top as larger black-edged markers of the same colours."""
     records = list(records)
     if not records:
         raise ValueError("no records")
@@ -1466,6 +1519,14 @@ def plot_mir_vs_ratio(
             alpha=0.8,
             color=_layer_color(each),
         )
+    for lr, lw, layer, value in means:
+        check_layer(layer, n_layers)
+        check_finite_mir(value, lr, lw)
+        _check_positive(np.array([lr, lw]), "lambda_r and lambda_w of a mean")
+        ax.scatter(
+            lr / lw, value, s=(2 * MARKER_SIZE) ** 2, marker="D", color=_layer_color(layer),
+            edgecolor="black", linewidth=1.0, zorder=3,
+        )  # fmt: skip
     ax.set_xscale("log")
     ax.set(xlabel=r"$\lambda_r / \lambda_w$", ylabel="MIR")
     ax.grid(alpha=0.25, lw=0.5)
@@ -1475,10 +1536,10 @@ def plot_mir_vs_ratio(
 
 
 @_styled
-def fig_mir_vs_ratio(records: Iterable[MirRecord]) -> Figure:
+def fig_mir_vs_ratio(records: Iterable[MirRecord], means: Iterable[MirRecord] = ()) -> Figure:
     """`plot_mir_vs_ratio` on its own figure."""
     fig, ax = plt.subplots(figsize=(FIG_WIDTH * 0.6, 5), layout="constrained")
-    plot_mir_vs_ratio(records, ax)
+    plot_mir_vs_ratio(records, ax, means=means)
     return fig
 
 

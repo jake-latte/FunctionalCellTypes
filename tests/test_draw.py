@@ -432,6 +432,28 @@ def test_fig_mir_matrix_rejects_mismatched_axes_and_non_positive_lambdas():
         draw.fig_mir_matrix([1, 2], [0, 2], np.zeros((1, 2, 2)))
 
 
+def test_fig_mir_matrix_allows_a_zero_lambda_and_writes_the_spread_in_the_cells():
+    mir = np.full((1, 2, 2), 0.5)
+    spread = np.full((1, 2, 2), 0.25)
+    spread[0, 0, 0] = np.nan  # a cell with no spread is written without one
+    fig = draw.fig_mir_matrix([0, 1e-3], [1e-3, 1], mir, allow_zero=True, spread_by_layer=spread)
+    heat = next(ax for ax in fig.axes if ax.images)
+    assert next(t.get_text() for t in heat.get_yticklabels()) == "0"
+    assert sum("\u00b10.25" in t.get_text() for t in heat.texts) == 3
+    with pytest.raises(ValueError, match="spread"):
+        draw.fig_mir_matrix(
+            [0, 1], [1, 2], mir, allow_zero=True, spread_by_layer=np.zeros((1, 3, 3))
+        )
+    with pytest.raises(ValueError, match="non-negative"):
+        draw.fig_mir_matrix([-1, 1], [1, 2], mir, allow_zero=True)
+
+
+def test_mir_vs_ratio_draws_the_means_over_the_dots():
+    dots = [MirRecord(1e-3, 1.0, 0, 0.4), MirRecord(1e-3, 1.0, 0, 0.6)]
+    ax = draw.plot_mir_vs_ratio(dots, means=[MirRecord(1e-3, 1.0, 0, 0.5)])
+    assert [len(c.get_offsets()) for c in ax.collections] == [2, 1]
+
+
 def test_mir_heatmap_and_matrix_share_the_cell_drawing():
     ax = draw.plot_mir_matrix(np.full((2, 2), 0.5), [1, 10], [1, 10])
     assert ax.images[0].get_clim() == (0.0, 1.0)

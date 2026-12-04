@@ -69,3 +69,49 @@ def tiny_phase_exp() -> ExpConfig:
         "train.weight_lambda": TWO_LAMBDAS,
     }
     return ExpConfig.model_validate(tree)
+
+
+N_MEMBERS = 2
+PT_AXES = {  # the axes of the modularity phase-transition experiment, two points each
+    "net.phi": ["id", "tanh"],
+    "spatial.hidden.kernel.length_scale": [0.0, 0.1],
+    "train.weight_lambda": [1e-6, 1.0],
+    "train.rate_lambda": [0.0, 1e-6],
+}
+
+
+def tiny_ensemble_exp() -> ExpConfig:
+    """The axes of `modularity_phase_transition` (phi, hidden length scale, weight_lambda and
+    rate_lambda; no depth axis, L = 1) at the sizes of the `tiny` preset: an ensemble of
+    `N_MEMBERS` networks per setting, a 1-d grid spatial prior, SGLD. Settings are in index
+    order, phi slowest and rate_lambda fastest."""
+    tree = preset("phase_transition").model_dump()
+    grid = {"embedding": {"kind": "grid", "shape": None, "seed": 0}}
+    flat = {**grid, "kernel": {"length_scale": 0.0, "amplitude": 1.0}}
+    tree.update(
+        N=6,
+        P=16,
+        n_epochs=4,
+        log_int=2,
+        save_int=2,
+        monitor_int=2,
+        monitor_bins=4,
+        monitor_shuffles=2,
+        device="cpu",
+        lr=0.01 / 6,
+        description=None,
+        B=N_MEMBERS,
+        weight_lambda=1.0,
+        linear_teacher={**preset("tiny").linear_teacher.model_dump(), "n_features": 8},
+        spatial={
+            "d": 1,
+            "box": 1.0,
+            "input": flat,
+            "hidden": {**grid, "kernel": {"length_scale": 0.1, "amplitude": 1.0}},
+            "output": flat,
+            "min_rel_eig": 0.01,
+            "lambda_max": None,
+        },
+        axes=PT_AXES,
+    )
+    return ExpConfig.model_validate(tree)

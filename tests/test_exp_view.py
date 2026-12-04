@@ -44,7 +44,8 @@ from tests.draw_helpers import FakeDeviceTensor, on_fake_device
 from tests.report_helpers import QUIET, TWO_LAMBDAS, tiny_phase_exp
 
 LAMBDAS = TWO_LAMBDAS
-GLOBAL = {"depth": 1, "phi": "tanh", "kind": "corrected"}
+FACET = {DEPTH_AXIS: 1, PHI_AXIS: "tanh"}
+GLOBAL = {"facet": FACET, "kind": "corrected"}
 
 
 def history(raw: list[float], corrected: list[float]) -> dict:
@@ -102,7 +103,7 @@ def test_axis_values_are_the_axis_values_numbers_sorted():
 
 
 def test_choose_setting_snaps_every_axis_and_finds_the_one_setting():
-    choice = choose_setting(synthetic({}), L=2.2, phi="tanh", lambda_r=0.9, lambda_w=2e-6)
+    choice = choose_setting(synthetic({}), {DEPTH_AXIS: 2.2, PHI_AXIS: "tanh"}, 0.9, 2e-6)
     assert choice.snapped[DEPTH_AXIS].value == 2
     assert choice.snapped[LAMBDA_R_AXIS].value == 1.0
     assert choice.snapped[LAMBDA_W_AXIS].value == 1e-6
@@ -113,13 +114,13 @@ def test_choose_setting_snaps_every_axis_and_finds_the_one_setting():
 
 def test_choose_setting_rejects_an_unknown_activation():
     with pytest.raises(ValueError, match="phi.*tanh"):
-        choose_setting(synthetic({}), L=1, phi="gelu", lambda_r=1.0, lambda_w=1.0)
+        choose_setting(synthetic({}), {DEPTH_AXIS: 1, PHI_AXIS: "gelu"}, 1.0, 1.0)
 
 
 # ------------------------------------------------------------------ records and holes
 def test_a_matrix_with_a_hole_gives_a_nan_cell_and_the_known_values():
     results = synthetic({0: "done", 1: "done", 2: "done"})  # setting 3, (r1, w1), never ran
-    sel = exp_selection(results, depth=1, phi="tanh", kind="raw")
+    sel = exp_selection(results, FACET, "raw")
     assert sel.n_layers == 1 and sel.lambda_r_values == sel.lambda_w_values == LAMBDAS
     matrix = mir_matrix(sel.records, sel.lambda_r_values, sel.lambda_w_values, sel.n_layers)
     np.testing.assert_array_equal(matrix[0], [[0.0, 1.0], [2.0, np.nan]])
@@ -128,14 +129,14 @@ def test_a_matrix_with_a_hole_gives_a_nan_cell_and_the_known_values():
 
 def test_kind_toggles_between_raw_and_corrected():
     results = synthetic({1: "done"})
-    assert exp_selection(results, 1, "tanh", "raw").records[0].mir == 1.0
-    assert exp_selection(results, 1, "tanh", "corrected").records[0].mir == 1.5
+    assert exp_selection(results, FACET, "raw").records[0].mir == 1.0
+    assert exp_selection(results, FACET, "corrected").records[0].mir == 1.5
     with pytest.raises(ValueError, match="kind"):
-        exp_selection(results, 1, "tanh", "chance")
+        exp_selection(results, FACET, "chance")
 
 
 def test_partial_setting_is_marked_provisional_and_uses_its_latest_monitor_call():
-    sel = exp_selection(synthetic({0: "done", 1: "partial"}), 1, "tanh", "corrected")
+    sel = exp_selection(synthetic({0: "done", 1: "partial"}), FACET, "corrected")
     assert sel.provisional == [(1e-6, 1.0)]
     assert {(r.lambda_r, r.lambda_w): r.mir for r in sel.records}[(1e-6, 1.0)] == 1.5
 
@@ -145,13 +146,13 @@ def test_partial_setting_without_a_monitor_call_has_no_record_and_is_not_provisi
     results[1] = SettingResult(
         results[1].setting, "partial", Path("x"), history={"monitor_epoch": []}, epoch=1
     )
-    sel = exp_selection(results, 1, "tanh", "raw")
+    sel = exp_selection(results, FACET, "raw")
     assert [(r.lambda_r, r.lambda_w) for r in sel.records] == [(1e-6, 1e-6)]
     assert sel.provisional == []
 
 
 def test_two_layer_selection_has_a_record_per_layer():
-    sel = exp_selection(synthetic({8: "done"}), depth=2, phi="tanh", kind="raw")
+    sel = exp_selection(synthetic({8: "done"}), {DEPTH_AXIS: 2, PHI_AXIS: "tanh"}, "raw")
     assert sorted((r.layer, r.mir) for r in sel.records) == [(0, 8.0), (1, 8.1)]
 
 
@@ -161,7 +162,7 @@ def test_history_with_the_wrong_number_of_layers_fails_loudly():
         results[0].setting, "done", Path("x"), history=history([0.1, 0.2], [0.1, 0.2])
     )
     with pytest.raises(ValueError, match="layers"):
-        exp_selection(results, 1, "tanh", "raw")
+        exp_selection(results, FACET, "raw")
 
 
 def test_global_items_say_so_when_no_setting_has_data():
@@ -263,17 +264,12 @@ def results(root) -> list[SettingResult]:
 
 def choice_for(results: list[SettingResult], index: int):
     axes = results[index].setting.axes
-    return choose_setting(
-        results,
-        L=axes[DEPTH_AXIS],
-        phi=axes[PHI_AXIS],
-        lambda_r=axes[LAMBDA_R_AXIS],
-        lambda_w=axes[LAMBDA_W_AXIS],
-    )
+    facet = {a: axes[a] for a in (DEPTH_AXIS, PHI_AXIS)}
+    return choose_setting(results, facet, axes[LAMBDA_R_AXIS], axes[LAMBDA_W_AXIS])
 
 
 def test_global_matrix_from_a_real_root_has_the_hole_and_a_provisional_cell(results):
-    sel = exp_selection(results, 1, "tanh", "corrected")
+    sel = exp_selection(results, FACET, "corrected")
     assert len(sel.records) == 3  # settings 0, 1 and the checkpoint of 2; setting 3 never ran
     assert len(sel.provisional) == 1
     matrix = mir_matrix(sel.records, sel.lambda_r_values, sel.lambda_w_values, sel.n_layers)
@@ -351,11 +347,12 @@ def test_provisional_cells_are_listed_by_their_lambdas():
     assert "(lambda_r=1, lambda_w=1)" in fig.get_suptitle()
 
 
-def test_depth_is_coerced_to_an_int_and_a_fraction_is_rejected():
+def test_a_facet_no_setting_has_fails_loudly():
     results = synthetic({0: "done"})
-    assert exp_selection(results, 1.0, "tanh", "raw").n_layers == 1
-    with pytest.raises(ValueError, match="whole number"):
-        exp_selection(results, 1.5, "tanh", "raw")
+    with pytest.raises(ValueError, match="no setting has"):
+        exp_selection(results, {DEPTH_AXIS: 1.5, PHI_AXIS: "tanh"}, "raw")
+    with pytest.raises(ValueError, match="not an axis"):
+        exp_selection(results, {"net.nope": 1}, "raw")
 
 
 # ------------------------------------------------------------------ tuning of device tensors
