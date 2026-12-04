@@ -1,7 +1,7 @@
 ---
 type: infrastructure
 complexity: simple
-status: in review
+status: done
 ---
 
 <!-- status: todo | in progress | in review | done | blocked |
@@ -97,3 +97,9 @@ spatial prior.
   changing it needs the load cell rerun.
 - Re-executed against `tmp/modularity_pt` (read only, `find -newer` empty): no error,
   6 figures, 45 s. Targeted tests: 170 + 44 passed; no full suite.
+
+## Merge (2026-12-04)
+Review: fix first (the member recorded on SettingResult, and pending-extension settings), then a confirmation review: merge.
+MED-2 was checked on a real half-trained extension. main (toy items) was merged in. PM full suite at 2c55ca2: 4085 passed.
+Fast-forwarded to main. Left as notes: loading at a MEMBER that a pending setting lacks fails the whole load, and
+a pending setting's member heading does not say "extension pending".
