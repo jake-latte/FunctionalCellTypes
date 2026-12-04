@@ -74,6 +74,9 @@ WeightPenalty = Callable[[Net], Tensor]
 MONITOR_PREFIX = "monitor_"  # history keys of monitor results: monitor_epoch, monitor_<key>
 MONITOR_EPOCH = f"{MONITOR_PREFIX}epoch"
 _HISTORY_KEYS = ("epoch", "mse", "weight_l2", "rate_l2", "loss")
+# Logged only by runs with a negativity penalty (train.neg_lambda > 0), so the history of every
+# other run, and every cache made before the penalty existed, keeps its keys.
+_NEG_KEY = "neg_l2"
 # Extra history keys of SGLD runs: the gradient norm and the mean squared parameter
 # displacement per step (see `SGLD.last_msd`), both of the step taken at the logged epoch.
 _SGLD_KEYS = ("grad_norm", "param_msd")
@@ -180,20 +183,32 @@ def rate_coefficient(tc: TrainConfig) -> float:
     return tc.rate_lambda / (2.0 * law_beta(tc.optimizer, tc.beta))
 
 
+def neg_coefficient(tc: TrainConfig) -> float:
+    """neg_lambda / (2 beta): the coefficient of the negativity penalty sum min(phi, 0)^2 in the
+    loss, scaled exactly as `rate_coefficient` so the law exp(-beta L) carries the tilt
+    exp(-neg_lambda/2 * sum min(phi, 0)^2) for every beta."""
+    return tc.neg_lambda / (2.0 * law_beta(tc.optimizer, tc.beta))
+
+
 @dataclass(frozen=True)
 class LossCoefficients:
-    """The loss's two penalty coefficients: `prior` multiplies the weight prior's quadratic form
-    and `rate` the rate penalty sum phi^2. A type of its own, so a bare (weight_lambda,
-    rate_lambda) pair cannot be passed to `compute_loss` unscaled: build it with
+    """The loss's penalty coefficients: `prior` multiplies the weight prior's quadratic form,
+    `rate` the rate penalty sum phi^2 and `neg` the negativity penalty sum min(phi, 0)^2 (0 means
+    no such term, and the loss then has no `neg_l2` part). A type of its own, so a bare
+    (weight_lambda, rate_lambda) pair cannot be passed to `compute_loss` unscaled: build it with
     `loss_coefficients`, or by name where a test wants chosen values."""
 
     prior: float
     rate: float
+    neg: float = 0.0
 
 
 def loss_coefficients(tc: TrainConfig) -> LossCoefficients:
-    """The coefficients the config's loss carries: `prior_coefficient` and `rate_coefficient`."""
-    return LossCoefficients(prior=prior_coefficient(tc), rate=rate_coefficient(tc))
+    """The coefficients the config's loss carries: `prior_coefficient`, `rate_coefficient` and
+    `neg_coefficient`."""
+    return LossCoefficients(
+        prior=prior_coefficient(tc), rate=rate_coefficient(tc), neg=neg_coefficient(tc)
+    )
 
 
 def compute_loss(
@@ -203,7 +218,8 @@ def compute_loss(
     coefficients: LossCoefficients,
     weight_penalty: WeightPenalty | None = None,
 ) -> tuple[Tensor, dict[str, Tensor]]:
-    """0.5*N*mse + coefficients.prior*weight_l2 + coefficients.rate*rate_l2, plus its parts.
+    """0.5*N*mse + coefficients.prior*weight_l2 + coefficients.rate*rate_l2
+    (+ coefficients.neg*neg_l2 when `coefficients.neg` > 0), plus its parts.
 
     For an ensemble every part is (B,), member b's own value, and the returned loss is the
     SUM of the members' losses: member b's parameters enter only its own term, so the
@@ -211,7 +227,10 @@ def compute_loss(
     `weight_penalty` None is the net's own `weight_l2`.
 
     Callers pass `loss_coefficients(train_config)`: weight_lambda / (2 beta) and
-    rate_lambda / (2 beta), never the raw `train.weight_lambda` or `train.rate_lambda`.
+    rate_lambda / (2 beta) and neg_lambda / (2 beta), never the raw `train` fields.
+
+    `neg_l2` is the squared negative part of the rates, sum min(phi(h), 0)^2, over samples,
+    neurons and layers; it is a part (and a history key) only when `coefficients.neg` > 0.
 
     `rate_l2` is the squared rates phi(h) summed over samples, neurons and layers, so it grows
     with the number of samples P. `weight_l2` is `weight_penalty(net)`: by default the plain
@@ -236,7 +255,12 @@ def compute_loss(
             f"{tuple(mse.shape)} (one value per member for an ensemble)"
         )
     loss = 0.5 * net.N * mse + coefficients.prior * weight_l2 + coefficients.rate * rate_l2
-    parts = {"mse": mse, "weight_l2": weight_l2, "rate_l2": rate_l2, "loss": loss}
+    parts = {"mse": mse, "weight_l2": weight_l2, "rate_l2": rate_l2}
+    if coefficients.neg > 0:
+        neg_l2 = per_member(net, torch.clamp(net.phi(h), max=0.0).square())
+        loss = loss + coefficients.neg * neg_l2
+        parts[_NEG_KEY] = neg_l2
+    parts["loss"] = loss
     return loss.sum(), {k: v.detach() for k, v in parts.items()}
 
 
@@ -544,7 +568,10 @@ def _restore(
 
 def _log_line(epoch: int, n_epochs: int, parts: dict[str, float | list[float]]) -> str:
     """One line per logged epoch; for an ensemble the mean over members with (min..max)."""
-    labels = {"mse": "mse", "weight_l2": "weight penalty", "rate_l2": "rate L2", "loss": "loss"}
+    labels = {"mse": "mse", "weight_l2": "weight penalty", "rate_l2": "rate L2"}
+    if _NEG_KEY in parts:
+        labels[_NEG_KEY] = "negativity L2"
+    labels["loss"] = "loss"
     head = f"[{epoch:05d}/{n_epochs:05d}]"
     if not isinstance(parts["loss"], list):
         return f"{head} " + " ".join(f"{label}={parts[k]:.4f}" for k, label in labels.items())
@@ -564,8 +591,15 @@ def _to_host(value: Tensor) -> float | list[float]:
     return value.item() if value.ndim == 0 else value.tolist()
 
 
-def _history_keys(optimizer: str) -> tuple[str, ...]:
-    return _HISTORY_KEYS + (_SGLD_KEYS if optimizer == "sgld" else ())
+def _history_keys(tc: TrainConfig) -> tuple[str, ...]:
+    """The keys a run of `tc` logs, in the order of the loss parts."""
+    neg = (_NEG_KEY,) if tc.neg_lambda > 0 else ()
+    return (
+        _HISTORY_KEYS[:-1]
+        + neg
+        + _HISTORY_KEYS[-1:]
+        + (_SGLD_KEYS if tc.optimizer == "sgld" else ())
+    )
 
 
 def _record(history: History, epoch: int, parts: dict[str, float | list[float]]) -> None:
@@ -668,8 +702,8 @@ def _check_monitor_matches_config(cfg: Config, monitor: Monitor | None) -> None:
         raise ValueError("a monitor was passed but train.monitor_int=0 disables monitoring")
 
 
-def _new_history(monitored: bool, optimizer: str) -> History:
-    history: History = {key: [] for key in _history_keys(optimizer)}
+def _new_history(monitored: bool, tc: TrainConfig) -> History:
+    history: History = {key: [] for key in _history_keys(tc)}
     if monitored:
         history[MONITOR_EPOCH] = []
     return history
@@ -807,7 +841,7 @@ def _train_in(
         # Adam draws nothing from the global RNG; SGLD draws its step noise from it (or from
         # the member streams), which is why the RNG state is checkpointed.
         torch.manual_seed(tc.seed)
-        start, history = 0, _new_history(monitor is not None, tc.optimizer)
+        start, history = 0, _new_history(monitor is not None, tc)
         if tc.optimizer == "sgld" and cfg.is_whitened:
             # At the initial net only: a resumed run passed this when it started.
             _check_sgld_step_resolves_the_loss(net, dataset, tc, weight_penalty, log)

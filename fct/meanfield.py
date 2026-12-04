@@ -172,6 +172,21 @@ class SpatialPriorUnsupportedError(ValueError):
     alone."""
 
 
+class NegativityPenaltyUnsupportedError(ValueError):
+    """The config sets `train.neg_lambda` > 0: the exact linear mean-field theory has no
+    negativity term, so solving it would answer a different problem than the one trained."""
+
+
+def require_no_negativity_penalty(cfg: Config) -> None:
+    """Raise NegativityPenaltyUnsupportedError if cfg.train.neg_lambda > 0."""
+    if cfg.train.neg_lambda > 0:
+        raise NegativityPenaltyUnsupportedError(
+            f"train.neg_lambda = {cfg.train.neg_lambda}: the mean-field theory has no negativity "
+            "penalty (min(phi, 0)^2 is not in the action), so its solution would not describe "
+            "this loss; set neg_lambda = 0 or do not solve"
+        )
+
+
 class ReadoutUnsupportedError(ValueError):
     """The config sets `net.readout` to a scale whose action is not derived (the solver
     describes the readouts whose action is derived: "N" and "sqrt_D_over_N")."""
@@ -2445,7 +2460,9 @@ def solve_settings(cfg: Config, P: int, d_out: int) -> SolveSettings:
     """`SolveSettings` of `cfg` for a dataset of P points and d_out outputs: the one place both
     `run_meanfield` and `_config_provenance` derive them, so the record a loader expects is the
     record the solve writes. ReadoutUnsupportedError for a readout the action does not describe,
-    ValueError when n_points exceeds P."""
+    ValueError when n_points exceeds P, and when the config has a negativity penalty
+    (`require_no_negativity_penalty`)."""
+    require_no_negativity_penalty(cfg)
     return SolveSettings(
         meanfield=cfg.meanfield.model_copy(update={"beta": resolve_beta(cfg)}),
         readout_gain=action_readout_gain(cfg.net.readout, d_out),
@@ -2718,7 +2735,8 @@ def run_meanfield(
     Raises, before any file access: NonlinearMeanFieldDeferred unless cfg.net.phi is "id",
     SampledLinearSingleSiteDisabled for a linear one solved "sampled"
     (`require_exact_linear`), ValueError if the dataset's P or D_out is not the config's (the
-    cache hash describes the config), ReadoutUnsupportedError if cfg.net.readout is neither "N"
+    cache hash describes the config), NegativityPenaltyUnsupportedError if
+    cfg.train.neg_lambda > 0, ReadoutUnsupportedError if cfg.net.readout is neither "N"
     nor "sqrt_D_over_N" (the gain enters the constants, `network_constants`), ValueError if
     n_points exceeds P, and SpatialPriorUnsupportedError for a spatial prior on a solve that is
     not the exact linear one (`_run_settings`).

@@ -266,6 +266,7 @@ def test_an_sgld_hash_records_the_step_rule():
         "sample_int",
         "max_sample_bytes",
         "member_noise",
+        "neg_lambda",
     ):  # not hashed at default
         del payload["train"][field]
     legacy = hashlib.sha256(json.dumps(payload, sort_keys=True).encode()).hexdigest()[:12]

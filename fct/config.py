@@ -215,6 +215,12 @@ class TrainConfig(StrictModel):
     # (rate_lambda / 2) sum phi^2: rate_lambda is the notes' r.
     weight_lambda: NonNegFloat = 2e-4
     rate_lambda: NonNegFloat = 1e-3
+    # The negativity penalty neg_lambda / (2 beta) * sum min(phi(h), 0)^2 over samples, neurons
+    # and hidden layers (`fct.train.neg_coefficient`): a soft constraint h >= 0 with the same
+    # beta convention as the rate penalty. Identically 0 for relu. Hashed only above 0
+    # (`HASH_OMITTED_AT_DEFAULT`); the loss of a config without it is unchanged, so it needs no
+    # loss version of its own (the hash carries the field itself).
+    neg_lambda: NonNegFloat = 0.0
     log_int: PosInt = 100
     save_int: PosInt = 100
     seed: int = 0
@@ -698,6 +704,7 @@ HASH_OMITTED_AT_DEFAULT: dict[str, Any] = {
     "spatial.lambda_max": SpatialConfig().lambda_max,
     "spatial.parametrisation": SpatialConfig().parametrisation,
     "train.monitor_kind": TrainConfig().monitor_kind,
+    "train.neg_lambda": TrainConfig().neg_lambda,
     "train.sample_start": TrainConfig().sample_start,
     "train.sample_int": TrainConfig().sample_int,
     "train.member_noise": TrainConfig().member_noise,

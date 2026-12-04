@@ -143,6 +143,11 @@ def theory_rate(cfg: Config) -> float:
     rate_lambda / (2 beta) * sum phi^2 (`fct.train.rate_coefficient`) and the SGLD law is
     exp(-beta L), so r = rate_lambda."""
     _check_sgld(cfg)
+    if cfg.train.neg_lambda > 0:
+        raise ValueError(
+            f"train.neg_lambda = {cfg.train.neg_lambda}: the linear theory has no negativity "
+            "penalty, so its prediction would not describe this loss"
+        )
     return cfg.train.rate_lambda
 
 

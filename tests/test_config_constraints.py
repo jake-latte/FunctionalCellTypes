@@ -151,6 +151,7 @@ def test_train_section_hashes_hold_the_loss_version(sections):
     del payload["train"]["sample_start"], payload["train"]["sample_int"]  # no samples
     del payload["train"]["max_sample_bytes"]  # a guard: never hashed
     del payload["train"]["member_noise"]  # the global noise stream
+    del payload["train"]["neg_lambda"]  # no negativity penalty: not hashed
     if "meanfield" in sections:  # hashed in its flat pre-split layout, see hash_payload
         payload["meanfield"] = cfg.meanfield.hash_payload(cfg.net.phi)
         payload["meanfield_action_version"] = MEANFIELD_ACTION_VERSION
