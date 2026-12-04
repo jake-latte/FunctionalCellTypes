@@ -46,6 +46,7 @@ from fct.train import (
     prior_stiffness,
     train,
 )
+from tests.hash_helpers import drop_toy_fields
 from tests.report_helpers import QUIET
 
 CPU, F64 = torch.device("cpu"), torch.float64
@@ -259,6 +260,7 @@ def test_an_sgld_hash_records_the_step_rule():
     # LOSS_VERSION 5. Pinned as literals so that a version bump is a visible edit here.
     payload |= {"model_version": 2, "loss_version": 5}
     del payload["net"]["B"], payload["net"]["init"], payload["net"]["readout"]
+    del payload["net"]["bias"]  # no biases: the bias switch is not hashed
     del payload["data"]["teacher"], payload["data"]["orthonormal_scale"], payload["data"]["center"]
     del payload["train"]["monitor_kind"]
     for field in (
@@ -266,8 +268,10 @@ def test_an_sgld_hash_records_the_step_rule():
         "sample_int",
         "max_sample_bytes",
         "member_noise",
+        "neg_lambda",
     ):  # not hashed at default
         del payload["train"][field]
+    drop_toy_fields(payload)  # not hashed at their defaults
     legacy = hashlib.sha256(json.dumps(payload, sort_keys=True).encode()).hexdigest()[:12]
     assert cfg.section_hash("data", "net", "train", sgld_step_version=1) == legacy
     payload["sgld_step_version"] = SGLD_STEP_VERSION

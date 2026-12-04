@@ -108,7 +108,7 @@ class DataConfig(StrictModel):
     """
 
     # `task` selects the generator; the fields below it are grouped by the task that reads them.
-    task: Literal["position", "linear_teacher", "object_action", "what_where"] = "position"
+    task: Literal["position", "linear_teacher", "object_action", "what_where", "toy"] = "position"
     P: PosInt = 4096
     # position: input dimension of the embedding. linear_teacher: the number of features m of
     # both x and y. object_action / what_where: fixed by the task (2*grid_size**2 / 81) and
@@ -136,6 +136,13 @@ class DataConfig(StrictModel):
     max_objects: NonNegInt = 3
     # what_where
     n_motifs: PosInt = 8
+    # toy: z is uniform in a ball of radius toy_sector_radii[a] and dimension toy_sector_dims[a]
+    # in each symmetry sector a (independently), rotated by a seeded orthogonal S. D_in is fixed
+    # at K = sum(toy_sector_dims); the output dimension is toy_D_out (None -> K, else >= K).
+    # All three enter the hash only off their defaults (`HASH_OMITTED_AT_DEFAULT`).
+    toy_sector_dims: list[PosInt] = Field(default_factory=lambda: [2, 2], min_length=1)
+    toy_sector_radii: list[PosFloat] = Field(default_factory=lambda: [1.0, 1.0])
+    toy_D_out: PosInt | None = None
     seed: int = 0
 
     @model_validator(mode="before")
@@ -199,6 +206,29 @@ class NetConfig(StrictModel):
     # in the large-data limit (latex/notes/large_data_saddle_point.tex, Section 6). Hashed only
     # when it is not "N", so every earlier cache keeps its hash.
     readout: Readout = "N"
+    # Biases (`fct.model.MLP`): a hidden bias b_l per layer inside the pre-activation,
+    # h^l = W_l phi(h^{l-1}) + b_l, and an output bias c outside the readout gain,
+    # Z = c_r V^T phi(h^L) / N + c. They start at 0 and carry no prior: they are not in the weight
+    # penalty, b is held only by the rate penalty on phi(h), c only by the fit, so SGLD with
+    # biases needs train.rate_lambda > 0 (`Config`). The mean-field theories and the spatial prior
+    # do not describe them and refuse them (`refuse_bias`). Hashed only when true, so every
+    # earlier cache keeps its hash.
+    bias: bool = False
+
+
+class BiasUnsupportedError(ValueError):
+    """A theory or prior that has no biases in its model was given a net with them."""
+
+
+def refuse_bias(net: NetConfig, reader: str) -> None:
+    """BiasUnsupportedError naming `reader` when the net has biases (`net.bias`): the mean-field
+    theories and the spatial prior are derived for the bias-free network, and a bias would
+    otherwise be silently left out of their predictions."""
+    if net.bias:
+        raise BiasUnsupportedError(
+            f"{reader} describes the network without biases, but net.bias is true; set "
+            "net.bias = false"
+        )
 
 
 class TrainConfig(StrictModel):
@@ -215,6 +245,12 @@ class TrainConfig(StrictModel):
     # (rate_lambda / 2) sum phi^2: rate_lambda is the notes' r.
     weight_lambda: NonNegFloat = 2e-4
     rate_lambda: NonNegFloat = 1e-3
+    # The negativity penalty neg_lambda / (2 beta) * sum min(phi(h), 0)^2 over samples, neurons
+    # and hidden layers (`fct.train.neg_coefficient`): a soft constraint h >= 0 with the same
+    # beta convention as the rate penalty. Identically 0 for relu. Hashed only above 0
+    # (`HASH_OMITTED_AT_DEFAULT`); the loss of a config without it is unchanged, so it needs no
+    # loss version of its own (the hash carries the field itself).
+    neg_lambda: NonNegFloat = 0.0
     log_int: PosInt = 100
     save_int: PosInt = 100
     seed: int = 0
@@ -692,12 +728,17 @@ HASH_OMITTED_AT_DEFAULT: dict[str, Any] = {
     "net.B": NetConfig().B,
     "net.init": NetConfig().init,
     "net.readout": NetConfig().readout,
+    "net.bias": NetConfig().bias,
     "data.teacher": DataConfig().teacher,
     "data.orthonormal_scale": DataConfig().orthonormal_scale,
     "data.center": DataConfig().center,
+    "data.toy_sector_dims": DataConfig().toy_sector_dims,
+    "data.toy_sector_radii": DataConfig().toy_sector_radii,
+    "data.toy_D_out": DataConfig().toy_D_out,
     "spatial.lambda_max": SpatialConfig().lambda_max,
     "spatial.parametrisation": SpatialConfig().parametrisation,
     "train.monitor_kind": TrainConfig().monitor_kind,
+    "train.neg_lambda": TrainConfig().neg_lambda,
     "train.sample_start": TrainConfig().sample_start,
     "train.sample_int": TrainConfig().sample_int,
     "train.member_noise": TrainConfig().member_noise,
@@ -750,6 +791,28 @@ class Config(StrictModel):
             raise ValueError(
                 f"train.weight_lambda is {self.train.weight_lambda!r} but net.init is "
                 '"prior", whose draw N(0, K / weight_lambda) needs weight_lambda > 0'
+            )
+        return self
+
+    @model_validator(mode="after")
+    def _the_spatial_prior_has_no_biases(self) -> Self:
+        if self.spatial is not None:
+            refuse_bias(self.net, "the spatial prior (its kernels act on weights only)")
+        return self
+
+    @model_validator(mode="after")
+    def _sgld_confines_the_hidden_bias(self) -> Self:
+        # The biases have no prior, so the law exp(-beta L) holds b only through the rate term.
+        # Without it b is unconfined for every phi (under phi = id, b and c trade along a
+        # direction the fit cannot see) and the chain diffuses. The rate term makes the law
+        # proper in b for phi = id (it grows like |b|^2); for a phi that flattens out on a
+        # half-line (relu, sigmoid, tanh) a b deep in that region stays flat even then, which
+        # this check does not catch.
+        if self.net.bias and self.train.optimizer == "sgld" and self.train.rate_lambda <= 0:
+            raise ValueError(
+                "net.bias is true under SGLD with train.rate_lambda = 0: the biases have no "
+                "prior and only the rate penalty confines the hidden bias, so its posterior is "
+                "improper; set rate_lambda > 0, or train with Adam"
             )
         return self
 

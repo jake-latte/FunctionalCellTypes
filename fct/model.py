@@ -6,6 +6,22 @@ the trained prior on xi is the plain |xi|^2. The factors live in a `Whitening` s
 non-persistent buffers, so the state dict holds exactly the parameters ("U", "J.<k>", "V") in
 both parametrisations and a loader rebuilds the factors from the config. Readers that analyse
 trained weights read `effective_weights(net)`; `net.U` is xi under whitening.
+
+Biases (`NetConfig.bias`). A net built with them also holds a hidden bias "b" (L, N), row l
+added to layer l's pre-activation, and an output bias "c" (D_out,) added to the readout:
+
+    h^1 = U x / sqrt(D_in) + b_1,   h^{l+1} = g J_l phi(h^l) / sqrt(N) + b_{l+1},
+    Z = c_r V^T phi(h^L) / N + c,
+
+with c_r the readout gain. b sits inside the pre-activation, so every reader of phi(h) (the rate
+penalty, the monitors, the analyses) sees the shifted rates. c is not scaled by c_r: the gain
+normalises a sum over N neurons, and c is one number per output with no sum to normalise (a
+gain on it would only rescale its parametrisation, not what the net can represent). The
+parameters are then "U", "V", "b", "c", "J.<k>" in that order (the module's own before the J
+list's, in the state dict as in the optimiser), and the biases are not weights: `weight_l2` and
+`effective_weights` leave them out (they carry no prior). A whitened net has no biases (the
+factors act on weights). They start at 0 and draw no random numbers, so a seed gives the same
+weights with or without them.
 """
 
 import hashlib
@@ -16,6 +32,9 @@ import torch
 
 from fct.activations import Activation, get_phi
 from fct.config import NetConfig, Readout
+
+# The parameter names of the biases (module docstring); every other parameter is a weight.
+BIAS_NAMES = ("b", "c")
 
 # (S_rows, S_cols) of every parameter, by parameter name, each in the parameter's stored
 # orientation: W = S_rows xi S_cols.
@@ -91,7 +110,7 @@ def _same_whitening(a: Whitening | None, b: Whitening | None) -> bool:
 
 
 def readout_gain(readout: Readout, D_out: int) -> float:
-    """The factor c of the readout Z = c V^T phi(h^L) / N: 1 for "N", sqrt(D_out) for
+    """The factor c_r of the readout Z = c_r V^T phi(h^L) / N: 1 for "N", sqrt(D_out) for
     "sqrt_D_over_N". ValueError for any other name."""
     if readout == "N":
         return 1.0
@@ -102,11 +121,12 @@ def readout_gain(readout: Readout, D_out: int) -> float:
 
 class MLP(torch.nn.Module):
     """L-layer network storing pre-activations H, with a linear readout of the last layer's
-    post-activations, Z = c V^T phi(h^L) / N, whose gain c is `readout_gain` (1 by default).
+    post-activations, Z = c_r V^T phi(h^L) / N, whose gain c_r is `readout_gain` (1 by default).
 
     Parameters are U (N, D_in), J_1..J_{L-1} (N, N) and V (N, D_out), drawn N(0, init_std^2);
     the 1/sqrt(D_in), g/sqrt(N) and 1/N factors live in `forward`. With `whitening` the
-    parameters are xi and the forward pass uses `effective_weights` (module docstring).
+    parameters are xi and the forward pass uses `effective_weights` (module docstring). With
+    `bias` it also holds the biases b (L, N) and c (D_out,), which start at 0 (module docstring).
     """
 
     B = 1  # a single network: the ensemble size `fct.train` checks against `net.B`
@@ -126,8 +146,11 @@ class MLP(torch.nn.Module):
         whitening: Factors | None = None,
         init_std: float = 1.0,
         gain: float = 1.0,  # every config path (`make_net`) passes the gain from net.readout
+        bias: bool = False,
     ):
-        """generator: source of the initial weights (must live on `device`); None -> global RNG."""
+        """generator: source of the initial weights (must live on `device`); None -> global RNG.
+        The biases start at 0 and draw nothing, so a seed gives the same weights with or
+        without them and, at the start, the same function."""
         super().__init__()
         for name, size in {"D_in": D_in, "D_out": D_out, "N": N, "L": L}.items():
             if size < 1:
@@ -141,7 +164,12 @@ class MLP(torch.nn.Module):
 
         # Drawn in this order (U, V, then J) so a seed always gives the same weights.
         U, V = init(N, D_in), init(N, D_out)
-        self._set(U, [init(N, N) for _ in range(1, L)], V, g, phi, whitening, gain)
+        J = [init(N, N) for _ in range(1, L)]
+        b = c = None
+        if bias:
+            zeros = {"device": device, "dtype": dtype}
+            b, c = torch.zeros(L, N, **zeros), torch.zeros(D_out, **zeros)
+        self._set(U, J, V, g, phi, whitening, gain, b, c)
 
     def _set(
         self,
@@ -152,9 +180,15 @@ class MLP(torch.nn.Module):
         phi: Activation,
         whitening: Factors | None,
         gain: float,
+        b: torch.Tensor | None = None,
+        c: torch.Tensor | None = None,
     ) -> None:
         """Hold U (N, D_in), each J (N, N) and V (N, D_out) as parameters, with g, phi and the
-        readout gain, and the whitening factors (checked against the parameters) if any."""
+        readout gain, the biases b (L, N) and c (D_out,) if given (both or neither), and the
+        whitening factors (checked against the parameters) if any."""
+        _check_biases(b, c, U, L=len(J) + 1, D_out=V.shape[1])
+        if whitening is not None and b is not None:
+            raise ValueError("a whitened net has no biases: its factors act on weights only")
         if not 0 < gain < math.inf:
             raise ValueError(f"the readout gain must be positive and finite, got {gain}")
         self.readout_gain = float(gain)
@@ -163,10 +197,16 @@ class MLP(torch.nn.Module):
         self.U = torch.nn.Parameter(U)
         self.V = torch.nn.Parameter(V)
         self.J = torch.nn.ParameterList([torch.nn.Parameter(w) for w in J])
+        self.b = None if b is None else torch.nn.Parameter(b)
+        self.c = None if c is None else torch.nn.Parameter(c)
         self.whitening: Whitening | None = None
         if whitening is not None:
             _check_factors_fit(whitening, self.named_parameters())
             self.whitening = Whitening(whitening, like=self.U)
+
+    @property
+    def has_bias(self) -> bool:
+        return self.b is not None
 
     @classmethod
     def from_weights(
@@ -178,17 +218,20 @@ class MLP(torch.nn.Module):
         phi: Activation,
         whitening: Factors | None = None,
         gain: float = 1.0,  # every config path (`make_net`) passes the gain from net.readout
+        b: torch.Tensor | None = None,
+        c: torch.Tensor | None = None,
     ) -> "MLP":
         """An MLP holding the given parameters as they are (no copy, no random draw): U (N, D_in),
-        each J (N, N), V (N, D_out), which are xi when `whitening` is given. ValueError for
-        shapes that do not fit together."""
+        each J (N, N), V (N, D_out), which are xi when `whitening` is given, and the biases
+        b (L, N) and c (D_out,), both or neither. ValueError for shapes that do not fit
+        together."""
         N = U.shape[0]
         if U.ndim != 2 or V.ndim != 2 or V.shape[0] != N or any(w.shape != (N, N) for w in J):
             shapes = [tuple(w.shape) for w in (U, *J, V)]
             raise ValueError(f"weights of shapes {shapes} do not make an MLP")
         net = cls.__new__(cls)
         torch.nn.Module.__init__(net)
-        net._set(U, list(J), V, g, phi, whitening, gain)
+        net._set(U, list(J), V, g, phi, whitening, gain, b, c)
         return net
 
     # Derived from the parameters so they stay correct after net.to(...).
@@ -206,21 +249,22 @@ class MLP(torch.nn.Module):
             raise ValueError(f"x must have shape (P, D_in={self.D_in}), got {tuple(x.shape)}")
         W = effective_weights(self)
 
-        H = [(1 / math.sqrt(self.D_in)) * torch.einsum("id, pd -> pi", W["U"], x)]
+        b = [None] * self.L if self.b is None else list(self.b)  # each (N,)
+        H = [_plus((1 / math.sqrt(self.D_in)) * torch.einsum("id, pd -> pi", W["U"], x), b[0])]
         for layer in range(self.L - 1):
             z_prev = self.phi(H[-1])
             J = W[f"J.{layer}"]
             h_next = (self.g / math.sqrt(self.N)) * torch.einsum("ij, pj -> pi", J, z_prev)
-            H.append(h_next)
+            H.append(_plus(h_next, b[layer + 1]))
 
         Z = (self.readout_gain / self.N) * torch.einsum(
             "id, pi -> pd", W["V"], self.phi(H[-1])
         )  # P, D_out
-        return torch.stack(H, dim=1), Z
+        return torch.stack(H, dim=1), _plus(Z, self.c)
 
     def weight_l2(self) -> torch.Tensor:
-        """Sum of squares of every parameter (of xi under whitening)."""
-        return torch.stack([p.square().sum() for p in self.parameters()]).sum()
+        """Sum of squares of every weight (of xi under whitening); the biases are not in it."""
+        return torch.stack([p.square().sum() for _, p in weight_items(self)]).sum()
 
 
 class EnsembleMLP(torch.nn.Module):
@@ -242,7 +286,7 @@ class EnsembleMLP(torch.nn.Module):
             raise ValueError(f"an ensemble needs at least {least} members, got {len(members)}")
         first = members[0]
         for b, m in enumerate(members[1:], start=1):
-            for name in ("D_in", "D_out", "N", "L", "g", "phi", "readout_gain"):
+            for name in ("D_in", "D_out", "N", "L", "g", "phi", "readout_gain", "has_bias"):
                 if getattr(m, name) != getattr(first, name):
                     raise ValueError(
                         f"member {b} has {name}={getattr(m, name)!r}, member 0 "
@@ -265,6 +309,9 @@ class EnsembleMLP(torch.nn.Module):
         self.U = stack(lambda m: m.U)
         self.V = stack(lambda m: m.V)
         self.J = torch.nn.ParameterList([stack(lambda m, k=k: m.J[k]) for k in range(first.L - 1)])
+        # (B, L, N) and (B, D_out): member j's biases at index j, like its weights.
+        self.b = stack(lambda m: m.b) if first.has_bias else None
+        self.c = stack(lambda m: m.c) if first.has_bias else None
         self.whitening: Whitening | None = None
         if first.whitening is not None:
             self.whitening = Whitening(first.whitening.as_dict(), like=self.U)
@@ -272,6 +319,10 @@ class EnsembleMLP(torch.nn.Module):
     @property
     def B(self) -> int:
         return self.U.shape[0]
+
+    @property
+    def has_bias(self) -> bool:
+        return self.b is not None
 
     @property
     def device(self) -> torch.device:
@@ -291,17 +342,21 @@ class EnsembleMLP(torch.nn.Module):
         # Every product is a batched matmul with a contiguous (B, P, .) result, and each scale
         # factor multiplies the smaller of weight and result: elementwise passes over large
         # tensors are what an ensemble pays for most on a CPU (they leave the cache).
-        H = [_scaled_matmul(x, W["U"].transpose(1, 2), 1 / math.sqrt(self.D_in))]
+        # Each member's bias broadcast over its P rows: (B, 1, N) per layer, (B, 1, D_out).
+        b = [None] * self.L if self.b is None else list(self.b.unsqueeze(2).unbind(1))
+        c = None if self.c is None else self.c.unsqueeze(1)
+        H = [_plus(_scaled_matmul(x, W["U"].transpose(1, 2), 1 / math.sqrt(self.D_in)), b[0])]
         for layer in range(self.L - 1):
             J = W[f"J.{layer}"].transpose(1, 2)
-            H.append(_scaled_matmul(self.phi(H[-1]), J, self.g / math.sqrt(self.N)))
+            h_next = _scaled_matmul(self.phi(H[-1]), J, self.g / math.sqrt(self.N))
+            H.append(_plus(h_next, b[layer + 1]))
 
         Z = _scaled_matmul(self.phi(H[-1]), W["V"], self.readout_gain / self.N)
-        return torch.stack(H, dim=2) if self.L > 1 else H[0].unsqueeze(2), Z
+        return torch.stack(H, dim=2) if self.L > 1 else H[0].unsqueeze(2), _plus(Z, c)
 
     def weight_l2(self) -> torch.Tensor:
-        """(B,): each member's sum of squares of its parameters (`MLP.weight_l2` per member)."""
-        return torch.stack([p.square().flatten(1).sum(1) for p in self.parameters()]).sum(0)
+        """(B,): each member's sum of squares of its weights (`MLP.weight_l2` per member)."""
+        return torch.stack([p.square().flatten(1).sum(1) for _, p in weight_items(self)]).sum(0)
 
     def member(self, b: int) -> MLP:
         """A plain `MLP` holding a copy of member b's parameters and of the whitening factors
@@ -311,6 +366,8 @@ class EnsembleMLP(torch.nn.Module):
         factors = None if self.whitening is None else self.whitening.as_dict()
         with torch.no_grad():
             J = [w[b].clone() for w in self.J]
+            hidden_bias = None if self.b is None else self.b[b].clone()
+            output_bias = None if self.c is None else self.c[b].clone()
             return MLP.from_weights(
                 self.U[b].clone(),
                 J,
@@ -319,20 +376,58 @@ class EnsembleMLP(torch.nn.Module):
                 self.phi,
                 whitening=factors,
                 gain=self.readout_gain,
+                b=hidden_bias,
+                c=output_bias,
             )
 
 
 Net = MLP | EnsembleMLP
 
 
+def weight_items(net: Net) -> list[tuple[str, torch.Tensor]]:
+    """(name, parameter) of every weight ("U", "V", "J.<k>"), in parameter order: every
+    parameter but the biases (`BIAS_NAMES`)."""
+    return [(name, p) for name, p in net.named_parameters() if name not in BIAS_NAMES]
+
+
 def effective_weights(net: Net) -> dict[str, torch.Tensor]:
-    """The weights the forward pass uses, by parameter name ("U", "J.<k>", "V"): the parameters
-    themselves for a plain net (the same tensors, nothing copied or rounded) and
-    S_rows xi S_cols for a whitened one, whose parameters are xi. Differentiable with respect
-    to the parameters. Readers that analyse trained weights read these, never `net.U`."""
+    """The weights the forward pass uses, by parameter name ("U", "J.<k>", "V"), never the
+    biases: the parameters themselves for a plain net (the same tensors, nothing copied or
+    rounded) and S_rows xi S_cols for a whitened one, whose parameters are xi. Differentiable
+    with respect to the parameters. Readers that analyse trained weights read these, never
+    `net.U`."""
     if net.whitening is None:
-        return dict(net.named_parameters())
-    return {name: net.whitening.whiten(name, xi) for name, xi in net.named_parameters()}
+        return dict(weight_items(net))
+    return {name: net.whitening.whiten(name, xi) for name, xi in weight_items(net)}
+
+
+def _plus(t: torch.Tensor, bias: torch.Tensor | None) -> torch.Tensor:
+    """t + bias, or t itself (the same tensor, so a bias-free pass is unchanged bit for bit)."""
+    return t if bias is None else t + bias
+
+
+def _check_biases(
+    b: torch.Tensor | None, c: torch.Tensor | None, U: torch.Tensor, L: int, D_out: int
+) -> None:
+    """ValueError unless b and c are both None or both given with shapes (L, N) and (D_out,)
+    and U's dtype and device (N = U.shape[0]): the forward pass adds them to U's products, so a
+    mismatch would fail there or silently promote the output's dtype."""
+    if (b is None) != (c is None):
+        raise ValueError("give both biases b and c, or neither")
+    if b is None:
+        return
+    N = U.shape[0]
+    if b.shape != (L, N) or c.shape != (D_out,):
+        raise ValueError(
+            f"the biases must have shape b {(L, N)} and c {(D_out,)}, got "
+            f"{tuple(b.shape)} and {tuple(c.shape)}"
+        )
+    for name, bias in (("b", b), ("c", c)):
+        if bias.dtype != U.dtype or bias.device != U.device:
+            raise ValueError(
+                f"the bias {name} must have U's dtype {U.dtype} and device {U.device}, got "
+                f"{bias.dtype} on {bias.device}"
+            )
 
 
 def _scaled_matmul(a: torch.Tensor, w: torch.Tensor, c: float) -> torch.Tensor:
@@ -371,7 +466,19 @@ def _make_member(
     cpu = torch.device("cpu")
     gain = readout_gain(cfg.readout, D_out)
     return MLP(
-        D_in, D_out, cfg.N, cfg.L, cfg.g, phi, cpu, dtype, generator, whitening, init_std, gain
+        D_in,
+        D_out,
+        cfg.N,
+        cfg.L,
+        cfg.g,
+        phi,
+        cpu,
+        dtype,
+        generator,
+        whitening,
+        init_std,
+        gain,
+        bias=cfg.bias,
     )
 
 

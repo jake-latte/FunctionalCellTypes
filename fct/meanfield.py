@@ -74,10 +74,12 @@ from fct.config import (
     EXACT_LINEAR_FIELDS,
     MEANFIELD_ACTION_VERSION,
     SPATIAL_MEANFIELD_VERSION,
+    BiasUnsupportedError,
     Config,
     MeanFieldConfig,
     SolverConfig,
     law_beta,
+    refuse_bias,
     resolve_dtype,
 )
 from fct.data import Dataset, check_dataset_sizes, task_dims
@@ -170,6 +172,21 @@ class SpatialPriorUnsupportedError(ValueError):
     """The config sets `spatial` for a solve that is not the exact linear one: only that solve
     has the spatial prior (`fct.spatial_meanfield`); the sampled solver knows the iid prior
     alone."""
+
+
+class NegativityPenaltyUnsupportedError(ValueError):
+    """The config sets `train.neg_lambda` > 0: the exact linear mean-field theory has no
+    negativity term, so solving it would answer a different problem than the one trained."""
+
+
+def require_no_negativity_penalty(cfg: Config) -> None:
+    """Raise NegativityPenaltyUnsupportedError if cfg.train.neg_lambda > 0."""
+    if cfg.train.neg_lambda > 0:
+        raise NegativityPenaltyUnsupportedError(
+            f"train.neg_lambda = {cfg.train.neg_lambda}: the mean-field theory has no negativity "
+            "penalty (min(phi, 0)^2 is not in the action), so its solution would not describe "
+            "this loss; set neg_lambda = 0 or do not solve"
+        )
 
 
 class ReadoutUnsupportedError(ValueError):
@@ -1898,8 +1915,9 @@ def solve(
     checkpoint_dir nothing touches disk. `on_outer` is called with an `OuterSnapshot` after
     every sweep run in this call, including the sweeps of a spatial attempt that fails and is
     retried at a smaller damping (the history it is given restarts with each attempt). `net` is a
-    single network (TypeError for an ensemble), used only to compare: its kernels and train MSE
-    enter the history.
+    single network (TypeError for an ensemble, BiasUnsupportedError for a net with biases, which
+    the action does not describe), used only to compare: its kernels and train MSE enter the
+    history.
 
     `readout_gain` is the c_r of the network's output c_r Vᵀφ/N (`network_constants`); it changes
     the constants the cfg leaves to follow the network, and so the result. `gamma` = D_out / N
@@ -2023,6 +2041,11 @@ def _check_single_net(net: MLP | None) -> None:
         raise TypeError(
             f"the solver compares with one network, got an ensemble of B={net.B}; "
             "pass one member (net.member(b))"
+        )
+    if net is not None and net.has_bias:
+        raise BiasUnsupportedError(
+            "the mean-field action describes the network without biases, but the net to "
+            "compare with has them (net.bias)"
         )
 
 
@@ -2445,7 +2468,9 @@ def solve_settings(cfg: Config, P: int, d_out: int) -> SolveSettings:
     """`SolveSettings` of `cfg` for a dataset of P points and d_out outputs: the one place both
     `run_meanfield` and `_config_provenance` derive them, so the record a loader expects is the
     record the solve writes. ReadoutUnsupportedError for a readout the action does not describe,
-    ValueError when n_points exceeds P."""
+    ValueError when n_points exceeds P, and when the config has a negativity penalty
+    (`require_no_negativity_penalty`)."""
+    require_no_negativity_penalty(cfg)
     return SolveSettings(
         meanfield=cfg.meanfield.model_copy(update={"beta": resolve_beta(cfg)}),
         readout_gain=action_readout_gain(cfg.net.readout, d_out),
@@ -2715,10 +2740,11 @@ def run_meanfield(
     gamma = D_out / net.N. `on_outer` is passed to `solve`. A config with a spatial prior is
     solved with its spatial kernels (`spatial_meanfield_inputs` on the points solved), so the
     result's Phi is the plain kernel and `result.spatial` holds C and the spectra (`solve`).
-    Raises, before any file access: NonlinearMeanFieldDeferred unless cfg.net.phi is "id",
-    SampledLinearSingleSiteDisabled for a linear one solved "sampled"
+    Raises, before any file access: BiasUnsupportedError for a net with biases (net.bias),
+    NonlinearMeanFieldDeferred unless cfg.net.phi is "id", SampledLinearSingleSiteDisabled for a linear one solved "sampled"
     (`require_exact_linear`), ValueError if the dataset's P or D_out is not the config's (the
-    cache hash describes the config), ReadoutUnsupportedError if cfg.net.readout is neither "N"
+    cache hash describes the config), NegativityPenaltyUnsupportedError if
+    cfg.train.neg_lambda > 0, ReadoutUnsupportedError if cfg.net.readout is neither "N"
     nor "sqrt_D_over_N" (the gain enters the constants, `network_constants`), ValueError if
     n_points exceeds P, and SpatialPriorUnsupportedError for a spatial prior on a solve that is
     not the exact linear one (`_run_settings`).
@@ -2816,7 +2842,9 @@ def _run_settings(cfg: Config, dataset: Dataset) -> SolveSettings:
     does not describe or n_points above P (`solve_settings`), and a spatial prior on a solve
     that is not the exact linear one. That last refusal is not reached while
     `require_exact_linear` refuses every other solve; it keeps the sampled solver, which knows
-    only the iid prior, from a spatial config once nonlinear solves are enabled."""
+    only the iid prior, from a spatial config once nonlinear solves are enabled. A net with
+    biases (net.bias) is refused first, BiasUnsupportedError: the action has none."""
+    refuse_bias(cfg.net, "the mean-field theory")
     require_exact_linear(cfg.net.phi, cfg.meanfield)
     D_out = check_dataset_sizes(cfg, dataset)
     settings = solve_settings(cfg, dataset.x.shape[0], D_out)

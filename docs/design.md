@@ -129,7 +129,7 @@ its default, the value every artefact written before the field existed implies, 
 byte-identical and an absent field means its default; at any other value it enters, and the artefact is new. The fields
 are listed once, in two tables of dotted paths: `config.HASH_OMITTED_AT_DEFAULT` for `section_hash` (`net.B`,
 `net.init`, `data.teacher`, `data.orthonormal_scale`, `data.center`, `spatial.lambda_max`, `spatial.parametrisation`, `train.monitor_kind`,
-`train.sample_start`, `train.sample_int`, `train.member_noise`) and
+`train.sample_start`, `train.sample_int`, `train.member_noise`, `train.neg_lambda`) and
 `exp.EXP_JSON_OMITTED_AT_DEFAULT` for exp.json (`description`, `B`, `init`, `linear_teacher.teacher`,
 `linear_teacher.orthonormal_scale`, `linear_teacher.center`, `spatial.parametrisation`, `monitor_kind`, `base_B`, `sample_start`, `sample_int`, `member_noise`, `max_sample_bytes`). A field that
 guards a run without changing any of its numbers is never hashed: `config.UNHASHED_TRAIN_FIELDS`
@@ -247,6 +247,7 @@ class TrainConfig(BaseModel):
     sample_start: int = 0               # burn-in: epoch of the first posterior sample (<= n_epochs); hashed only off 0
     sample_int: int = 0                 # mixing interval: epochs between samples; 0 draws none; > 0 needs SGLD; hashed only off 0
     member_noise: bool = False          # SGLD only: each member's noise from its own stream; required by sample_int > 0; hashed only when True
+    neg_lambda: float = 0.0             # negativity penalty neg_lambda/(2 beta) * sum min(phi(h), 0)^2 (>= 0); logged as neg_l2 and hashed only when > 0; refused by the mean-field solve, the linear theory and the Gibbs sampler
     max_sample_bytes: int = 20 * 10**9  # largest sample store a run may write (checked at run start); never hashed
     # samples_on (property): sample_int > 0. sample_start > 0 with sample_int = 0 is refused (it would be ignored)
 class MeanFieldConfig(BaseModel):      # the problem: the equations being solved
@@ -448,8 +449,8 @@ def make_net(cfg: NetConfig, D_in: int, D_out: int, device, dtype, whitening=Non
 ```python
 def compute_loss(net, x, y, coefficients: LossCoefficients, weight_penalty=None) -> tuple[Tensor, dict[str, Tensor]]   # None: the net's own weight_l2
     # ensemble: every part is (B,), member b's own, and the returned loss is the SUM over members (so member b's gradient is its own loss's)
-    # loss = 0.5*N*mse + coefficients.prior*weight_l2 + coefficients.rate*rate_l2; callers pass
-    #   loss_coefficients(cfg.train) = (train.weight_lambda / (2 beta), train.rate_lambda / (2 beta))
+    # loss = 0.5*N*mse + coefficients.prior*weight_l2 + coefficients.rate*rate_l2 (+ coefficients.neg*neg_l2 when neg > 0); callers pass
+    #   loss_coefficients(cfg.train) = (train.weight_lambda / (2 beta), train.rate_lambda / (2 beta), train.neg_lambda / (2 beta))
     #   (beta = law_beta(optimizer, beta): train.beta under SGLD, 1 under Adam); anything but a LossCoefficients raises TypeError
     # weight_l2 = weight_penalty(net): the sum of squares of every parameter by default, the spatial prior
     #   sum_l tr(M_post W_l M_pre W_l^T) from make_weight_penalty when cfg.spatial is set (see "Spatial weight prior in training")

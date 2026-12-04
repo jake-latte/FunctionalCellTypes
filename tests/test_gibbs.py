@@ -188,6 +188,9 @@ def test_problem_refuses_what_is_not_the_linear_one_layer_network():
     with pytest.raises(ValueError, match="rate_lambda"):
         gibbs.problem_from_config(cfg.model_copy(update={"train": cfg.train.model_copy(
             update={"rate_lambda": 0.5})}), dataset)  # fmt: skip
+    with pytest.raises(ValueError, match="neg_lambda"):
+        gibbs.problem_from_config(cfg.model_copy(update={"train": cfg.train.model_copy(
+            update={"neg_lambda": 0.5})}), dataset)  # fmt: skip
     with pytest.raises(ValueError, match="one hidden layer"):
         gibbs.problem_from_config(
             cfg.model_copy(update={"net": cfg.net.model_copy(update={"L": 2})}), dataset
