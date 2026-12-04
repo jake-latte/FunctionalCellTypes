@@ -8,14 +8,16 @@ phi id, 8..15 tanh; within a phi, 0..3 are length_scale 0 and 4..7 are 0.1; with
 w0 r1, w1 r0, w1 r1.
 """
 
+import dataclasses
 from pathlib import Path
 
 import numpy as np
 import pytest
 from matplotlib.figure import Figure
 
+from fct import draw
 from fct.exp import expand, run_setting, save_exp
-from fct.exp_report import mir_matrix
+from fct.exp_report import MirRecord, mir_matrix
 from fct.exp_view import (
     LAMBDA_R_AXIS,
     LAMBDA_W_AXIS,
@@ -46,10 +48,13 @@ def member_raw(index: int, member: int) -> float:
     return index / 32 + member / 64
 
 
-def history(index: int, offset: float = 0.0, member: int | None = None) -> dict:
+def history(
+    index: int, offset: float = 0.0, member: int | None = None, n_members: int = N_MEMBERS
+) -> dict:
     """Two monitor calls of a one-layer net, only the last is the final MIR. `member` None gives
-    the ensemble history (calls, members, layers), an int that member's own history."""
-    members = range(N_MEMBERS) if member is None else [member]
+    the ensemble history of `n_members` members (calls, members, layers), an int that member's
+    own history."""
+    members = range(n_members) if member is None else [member]
     last = [[member_raw(index, b) + offset] for b in members]
     first = [[-1.0] for _ in members]
     if member is not None:
@@ -72,7 +77,8 @@ def history(index: int, offset: float = 0.0, member: int | None = None) -> dict:
 
 
 def synthetic(status_by_index: dict[int, str]) -> list[SettingResult]:
-    """One ensemble result per setting: `done`, `partial` (provisional) or, by default, `missing`.
+    """One ensemble result per setting: `done`, `partial` (provisional), `pending` (partial, its
+    extension from one member to N_MEMBERS not trained yet) or, by default, `missing`.
     Member b of setting i has raw MIR i/32 + b/64 and corrected that plus 0.5."""
     out = []
     for s in expand(tiny_ensemble_exp()):
@@ -80,15 +86,19 @@ def synthetic(status_by_index: dict[int, str]) -> list[SettingResult]:
         if status == "missing":
             out.append(SettingResult(s, status, Path("none")))
             continue
+        pending = status == "pending"
         out.append(
             SettingResult(
                 s,
-                status,
+                "partial" if pending else status,
                 Path("x"),
+                note="the extension is pending" if pending else None,
                 history=history(s.index, member=0),
-                members=history(s.index),
+                members=history(s.index, n_members=1 if pending else N_MEMBERS),
                 epoch=4,
                 n_epochs=6,
+                member=0,
+                extension=(1, N_MEMBERS) if pending else None,
             )
         )
     return out
@@ -213,14 +223,14 @@ def test_global_items_name_the_facet_when_no_setting_has_data():
 
 
 def test_member_items_head_the_setting_with_the_member_and_the_ensemble_summary():
-    result = synthetic({12: "done"})[12]
-    (text,) = member_items(result, member=1, kind="raw")
+    result = dataclasses.replace(synthetic({12: "done"})[12], member=1)
+    (text,) = member_items(result, kind="raw")
     assert "member 1 of 2" in text
-    assert "mean 0.383" in text and "sem 0.008" in text  # 12/32 + 1/128, 1/128
+    assert "mean 0.383" in text and "sem 0.0078" in text  # 12/32 + 1/128, 1/128
 
 
 def test_member_items_of_a_missing_setting_are_empty():
-    assert member_items(synthetic({})[0], member=0, kind="raw") == []
+    assert member_items(synthetic({})[0], kind="raw") == []
 
 
 # ------------------------------------------------------------------ real tiny ensemble
@@ -236,8 +246,11 @@ def root(tmp_path_factory) -> Path:
 
 
 def test_the_modularity_report_loader_still_refuses_an_ensemble(root):
-    with pytest.raises(ValueError, match="axes|ensemble"):
+    with pytest.raises(ValueError, match="axes"):
         load_results(root)
+    # with the axes it needs present, it still refuses the ensemble rather than showing a member
+    with pytest.raises(ValueError, match="ensemble of B=2"):
+        load_results(root, required_axes=[LAMBDA_R_AXIS])
 
 
 def test_a_member_is_loaded_from_an_ensemble_with_the_whole_history_beside_it(root):
@@ -263,23 +276,74 @@ def test_global_figures_and_the_member_section_run_on_the_real_ensemble(root):
     assert isinstance(ratio_items(results, **GLOBAL)[-1], str | Figure)
     choice = choose_setting(results, FACET, 0.0, 1e-6)
     assert choice.result.setting.index == 12
-    (head,) = member_items(choice.result, member=1, kind="corrected")
+    (head,) = member_items(choice.result, kind="corrected")
     assert "member 1 of 2" in head
 
 
-def test_tuning_an_ensemble_without_a_member_fails_loudly(root):
-    results = load_exp_results(root, member=0)
-    choice = choose_setting(results, FACET, 0.0, 1e-6)
+def test_tuning_a_result_of_an_ensemble_with_no_member_fails_loudly(root):
+    choice = choose_setting(load_exp_results(root, member=0), FACET, 0.0, 1e-6)
+    memberless = dataclasses.replace(choice, result=dataclasses.replace(choice.result, member=None))
     with pytest.raises(ValueError, match="ensemble of B=2"):
-        tuning_items(root, choice, 0, 3, "mir_descending", 0, "corrected")
+        tuning_items(root, memberless, 0, 3, "mir_descending", 0, "corrected")
 
 
 def test_tuning_of_two_members_differs_and_names_the_member(root):
-    results = load_exp_results(root, member=0)
-    choice = choose_setting(results, FACET, 0.0, 1e-6)
-    texts = [
-        tuning_items(root, choice, 0, 3, "mir_descending", 0, "corrected", member=m)[0]
-        for m in range(N_MEMBERS)
+    choices = [
+        choose_setting(load_exp_results(root, member=m), FACET, 0.0, 1e-6) for m in range(N_MEMBERS)
     ]
+    texts = [tuning_items(root, c, 0, 3, "mir_descending", 0, "corrected")[0] for c in choices]
     assert "member 0" in texts[0] and "member 1" in texts[1]
     assert texts[0] != texts[1]  # the members are different networks
+
+
+def test_every_reader_shows_the_member_its_result_was_loaded_for(root):
+    """The heading, the tuning figure and its net all follow `result.member`: there is no second
+    member to change by mistake after the results are loaded."""
+    result = choose_setting(load_exp_results(root, member=1), FACET, 0.0, 1e-6).result
+    assert result.member == 1
+    (head,) = member_items(result, kind="raw")
+    assert "member 1 of 2" in head
+    first = load_exp_results(root, member=0)[12]
+    assert np.shape(first.members["loss"]) == np.shape(result.members["loss"])
+    np.testing.assert_allclose(result.history["loss"], np.asarray(result.members["loss"])[:, 1])
+
+
+# ------------------------------------------------------------------ a pending extension
+PENDING = {12: "done", 13: "done", 14: "pending"}
+
+
+def test_a_pending_extension_is_blank_labelled_and_counted_in_its_own_category():
+    sel = exp_selection(synthetic(PENDING), **GLOBAL)
+    assert sel.pending == [(0.0, 1.0, 1, N_MEMBERS)]
+    assert sel.unusable == [] and sel.n_members == N_MEMBERS  # one member does not disagree
+    assert {(r.lambda_r, r.lambda_w) for r in sel.records} == {(0.0, 1e-6), (1e-6, 1e-6)}
+    for build in (matrix_items, ratio_items):
+        text, fig = build(synthetic(PENDING), **GLOBAL)
+        assert "extension pending: 1 of 2 members" in text
+        assert "stale" not in text and "unreadable" not in text
+        assert "2 of 4 networks; 1 have none yet" in text  # 15 never ran; 14 is not "not run"
+        assert isinstance(fig, Figure)
+
+
+def test_tuning_a_pending_extension_refuses_with_a_clear_message():
+    choice = choose_setting(synthetic(PENDING), FACET, 0.0, 1.0)
+    assert choice.result.extension == (1, N_MEMBERS)
+    with pytest.raises(ValueError, match="extension pending, 1 of 2 members"):
+        tuning_items(Path("unused"), choice, 0, 3, "mir_descending", 0, "corrected")
+
+
+# ------------------------------------------------------------------ labels and refusals
+def test_the_scatter_title_says_what_dots_and_diamonds_are():
+    _, fig = ratio_items(synthetic({13: "done", 14: "done"}), **GLOBAL)
+    title = fig.get_suptitle()
+    assert "dots = 2 members" in title and "diamonds" in title and "mean of" not in title
+
+
+def test_a_small_standard_error_is_not_written_as_zero():
+    assert draw.spread_label(0.00012) == "0.00012" and draw.spread_label(0.25) == "0.25"
+
+
+def test_the_scatter_refuses_a_mean_with_a_non_positive_lambda_r():
+    record = MirRecord(1e-3, 1e-3, 0, 0.5)
+    with pytest.raises(ValueError, match="positive"):
+        draw.plot_mir_vs_ratio([record], means=[MirRecord(0.0, 1e-3, 0, 0.5)])

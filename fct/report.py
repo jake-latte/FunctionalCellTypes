@@ -100,7 +100,11 @@ class SettingResult:
     explains a setting that is not shown beyond what its status says (a dataset file that is
     missing, a checkpoint that cannot be used). `members` is the history of every member of an
     ensemble run, entries with a member axis ((logged epochs, B) or (monitor calls, B, layers));
-    `history` is then the selected member's own. It is None for a single network."""
+    `history` is then the selected member's own, and `member` its index (None for a single
+    network): the member every reader of this result must show, not one chosen again later.
+    `extension` is (members trained, members wanted) of a setting whose experiment was extended
+    and whose new members are not trained yet; such a result shows the trained ones, as
+    provisional, but its network is not complete."""
 
     setting: Setting
     status: Status
@@ -113,6 +117,8 @@ class SettingResult:
     epoch: int | None = None
     n_epochs: int | None = None
     members: dict | None = None
+    member: int | None = None
+    extension: tuple[int, int] | None = None
 
     @property
     def provisional(self) -> bool:
@@ -254,9 +260,11 @@ def _with_data(
     dataset,
     epoch: int,
     members: History | None = None,
+    member: int | None = None,
 ) -> SettingResult:
     """The result of a net (final or checkpointed): its history, example outputs and metrics.
-    `members` is the history of the whole ensemble that `net` is a member of, if it is one."""
+    `members` is the history of the whole ensemble that `net` is member `member` of, if it is
+    one."""
     # Predictions are scored on the whole training set: the experiment has no held-out data.
     everything = example_outputs(net, dataset, torch.arange(len(dataset.x)))
     shown = pick_examples(len(dataset.x), min(N_EXAMPLES, len(dataset.x)), EXAMPLE_SEED)
@@ -272,6 +280,7 @@ def _with_data(
         epoch=epoch,
         n_epochs=cfg.train.n_epochs,
         members=members,
+        member=None if members is None else member,
     )
 
 
@@ -326,12 +335,13 @@ def _load_pending_extension(
         net, history = load_trained_members(directory, cfg, cpu, dtype)
     except _UNREADABLE as err:  # StaleCacheError is a RuntimeError
         return _not_shown(setting, relative, f"train/final.pt not shown: {err}")
+    trained = 1 if isinstance(net, MLP) else net.B
     net, one, everyone = _select(net, history, member)
     result = _with_data(
-        setting, "partial", relative, cfg, net, one, dataset, cfg.train.n_epochs, everyone
+        setting, "partial", relative, cfg, net, one, dataset, cfg.train.n_epochs, everyone, member
     )
     note = f"the extension to net.B={cfg.net.B} members is pending; showing train/final.pt's net"
-    return dataclasses.replace(result, note=note)
+    return dataclasses.replace(result, note=note, extension=(trained, cfg.net.B))
 
 
 def _load_partial(
@@ -354,7 +364,7 @@ def _load_partial(
     except (OSError, ValueError) as err:
         return _not_shown(setting, relative, f"checkpoint not shown: {err}")
     net, one, everyone = _select(net, history, member)
-    return _with_data(setting, "partial", relative, cfg, net, one, dataset, epoch, everyone)
+    return _with_data(setting, "partial", relative, cfg, net, one, dataset, epoch, everyone, member)
 
 
 def load_setting_result(
@@ -372,9 +382,11 @@ def load_setting_result(
     partial one an unreadable or stale dataset or checkpoint file is reported in `note` instead,
     since its checkpoint may be replaced by a running job at any moment. Other exceptions (from the
     model code) propagate: they are bugs, not bad files. An ensemble run (net.B > 1) needs
-    `member`, the one network whose history and outputs the result shows (`fct.train.select_member`:
-    ValueError without it, IndexError out of range); `SettingResult.members` then holds the whole
-    ensemble's history. Raises ValueError likewise for an experiment whose monitor is not the MIR (`fct.monitor.require_mir_monitor`)."""
+    `member`, the one network whose history and outputs the result shows
+    (`fct.train.select_member`: ValueError without it, IndexError out of range);
+    `SettingResult.members` then holds the whole ensemble's history and `SettingResult.member`
+    the member shown. Raises ValueError likewise for an experiment whose monitor is not the MIR
+    (`fct.monitor.require_mir_monitor`)."""
     require_mir_monitor(exp.monitor_kind, "the report")
     directory = setting_dir(root, setting)
     relative = directory.relative_to(root)
@@ -395,7 +407,7 @@ def load_setting_result(
     net, history = load_trained(directory, cfg, torch.device("cpu"), resolve_dtype(cfg.dtype))
     net, one, everyone = _select(net, history, member)
     return _with_data(
-        setting, status, relative, cfg, net, one, dataset, cfg.train.n_epochs, everyone
+        setting, status, relative, cfg, net, one, dataset, cfg.train.n_epochs, everyone, member
     )
 
 
@@ -406,7 +418,8 @@ def load_results(
     exp.json: with no experiment there is nothing to report. UnmigratedExpError (an ExpError)
     if it holds only a legacy sweep.json: run `fct exp migrate ROOT`. ValueError if the
     experiment's axes lack any of `required_axes` (by default those of the modularity experiment:
-    net.L, net.phi and train.rate_lambda), or if it runs another monitor than the MIR (its history has no MIR)."""
+    net.L, net.phi and train.rate_lambda), or if it runs another monitor than the MIR (its
+    history has no MIR)."""
     root = Path(root)
     exp = load_exp(root)
     require_mir_monitor(exp.monitor_kind, "the report")

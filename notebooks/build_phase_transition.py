@@ -10,8 +10,8 @@ the whole facet as one heat-map per hidden layer and as a scatter against lambda
 ensemble's cell is the mean over its members with the standard error. All logic is in
 `fct.exp_view` and `fct.report`; each cell only calls it. Run
 
-    python notebooks/build_phase_transition.py ROOT            # execute, write tmp/phase_transition.ipynb
-    python notebooks/build_phase_transition.py --no-execute    # source only: notebooks/phase_transition.ipynb
+    python notebooks/build_phase_transition.py ROOT          # execute: tmp/phase_transition.ipynb
+    python notebooks/build_phase_transition.py --no-execute  # source only, to notebooks/
 
 ROOT is the experiment directory (the one holding exp.json); `$FCT_EXP_ROOT` works too. Only the
 source notebook is committed; an executed one records the ROOT path and its figures are large, so it
@@ -48,7 +48,9 @@ shuffle-bias-corrected MIR (default) or the raw one for the tuning order and bot
 
 PARAMETERS = """ROOT = None  # the experiment ROOT (holds exp.json); None reads $FCT_EXP_ROOT"""
 
-MEMBER = """MEMBER = 0  # member of each ensemble shown in the single-setting section; 0 for single networks"""
+MEMBER = """# Member of each ensemble shown in the single-setting section and the tuning. The results
+# are loaded for it: change it and rerun this cell and the load cell below.
+MEMBER = 0  # 0 for single networks"""
 
 SETUP = """import matplotlib as mpl
 
@@ -70,8 +72,8 @@ ROOT = ROOT or exp_root_from_env()
 RESULTS = load_exp_results(ROOT, MEMBER)
 show([overview_text(RESULTS), axes_text(RESULTS)])"""
 
-SELECTOR = """# Facet axis -> value, e.g. {"net.phi": "tanh", "net.L": 1}; a number is snapped to the nearest
-# axis value, a name must be exact, an axis left out takes its first value.
+SELECTOR = """# Facet axis -> value, e.g. {"net.phi": "tanh", "net.L": 1}; a number is snapped to the
+# nearest axis value, a name must be exact, an axis left out takes its first value.
 FACETS = {}
 LAMBDA_R = 1e-3  # rate regulariser, snapped to the nearest axis value
 LAMBDA_W = 1e-3  # weight regulariser, snapped to the nearest axis value
@@ -80,9 +82,7 @@ MIR_KIND = "corrected"  # "corrected" (shuffle-bias-corrected) or "raw"; used be
 CHOICE = choose_setting(RESULTS, FACETS, LAMBDA_R, LAMBDA_W)
 show([snap_text(CHOICE)])"""
 
-SETTING_PLOTS = (
-    """show(member_items(CHOICE.result, MEMBER, MIR_KIND) + setting_items(CHOICE.result))"""
-)
+SETTING_PLOTS = """show(member_items(CHOICE.result, MIR_KIND) + setting_items(CHOICE.result))"""
 
 TUNING = """N_PLOT_NEURONS = 6
 PLOT_LAYER = 1  # hidden layer, counted from 1
@@ -91,12 +91,12 @@ NEURON_SEED = 0  # only for "random"
 
 show(
     tuning_items(
-        ROOT, CHOICE, PLOT_LAYER - 1, N_PLOT_NEURONS, NEURON_ORDER, NEURON_SEED, MIR_KIND, MEMBER
+        ROOT, CHOICE, PLOT_LAYER - 1, N_PLOT_NEURONS, NEURON_ORDER, NEURON_SEED, MIR_KIND
     )
 )"""
 
-MATRIX = """# Facet of the global figures: a dict like FACETS naming every facet axis; by default the
-# facet of the chosen setting.
+MATRIX = """# Facet of the global figures: a dict like FACETS naming every facet axis; by default
+# the facet of the chosen setting.
 GLOBAL_FACET = facet_of(CHOICE)
 
 show(matrix_items(RESULTS, GLOBAL_FACET, MIR_KIND))"""
@@ -120,13 +120,15 @@ def build_notebook() -> NotebookNode:
         new_markdown_cell("## Choose a setting"),
         new_code_cell(SELECTOR),
         new_markdown_cell(
-            "## The chosen setting (one member of an ensemble): loss, example outputs, MIR over training"
+            "## The chosen setting (one member of an ensemble): "
+            "loss, example outputs, MIR over training"
         ),
         new_code_cell(SETTING_PLOTS),
         new_markdown_cell("## Tuning of the neurons of one layer (of the same member)"),
         new_code_cell(TUNING),
         new_markdown_cell(
-            "## MIR over the (lambda_r, lambda_w) axes, one matrix per layer (ensemble mean and standard error)"
+            "## MIR over the (lambda_r, lambda_w) axes, one matrix per layer "
+            "(ensemble mean and standard error)"
         ),
         new_code_cell(MATRIX),
         new_markdown_cell(

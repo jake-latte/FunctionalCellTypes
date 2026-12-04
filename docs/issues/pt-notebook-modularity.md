@@ -87,3 +87,13 @@ spatial prior.
 
 - `fct/presets/modularity_phase_transition.json` is uncommitted in the PI's tree;
   whether to commit it is the PI's decision.
+- Review round 1 fixes: `SettingResult.member` records the member a result was
+  loaded for, and `member_items`, `tuning_items` and `load_setting_data` read it from
+  there (no second `MEMBER`); a setting whose ensemble extension is pending
+  (`SettingResult.extension`) is a blank cell labelled "extension pending: b0 of B
+  members", counted apart from "not run" and "unusable", and tuning it raises.
+- Known limits, left as they are: one NaN member makes the mean of its setting NaN
+  and blanks that cell; `MEMBER` is a notebook variable only, with no CLI option, and
+  changing it needs the load cell rerun.
+- Re-executed against `tmp/modularity_pt` (read only, `find -newer` empty): no error,
+  6 figures, 45 s. Targeted tests: 170 + 44 passed; no full suite.

@@ -1132,10 +1132,15 @@ def _annotate_cells(
             )
 
 
+def spread_label(spread: float) -> str:
+    """A spread to two significant figures, so a small one is never written as 0.000."""
+    return f"{spread:.2g}"
+
+
 def _spread_text(spread: np.ndarray | None, row: int, col: int) -> str:
     if spread is None or not np.isfinite(spread[row, col]):
         return ""
-    return f"\n\u00b1{spread[row, col]:.3f}"
+    return f"\n\u00b1{spread_label(spread[row, col])}"
 
 
 PROVISIONAL = "provisional"  # row status of a running setting whose cells hold checkpoint values
@@ -1516,6 +1521,7 @@ def plot_mir_vs_ratio(
     for lr, lw, layer, value in means:
         check_layer(layer, n_layers)
         check_finite_mir(value, lr, lw)
+        _check_positive(np.array([lr, lw]), "lambda_r and lambda_w of a mean")
         ax.scatter(
             lr / lw, value, s=(2 * MARKER_SIZE) ** 2, marker="D", color=_layer_color(layer),
             edgecolor="black", linewidth=1.0, zorder=3,

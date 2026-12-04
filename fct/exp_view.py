@@ -16,8 +16,9 @@ Three layers, as in `fct.report`:
 The heat-maps are over (train.weight_lambda, train.rate_lambda), which every experiment must have.
 Every other axis is a facet (`lambda_exp`: depth and activation; `modularity_phase_transition`:
 activation and the hidden length scale); there is one heat-map and scatter per combination of
-their values, and the notebook reads the axes from the experiment. A setting still running is shown from its latest checkpoint and labelled "provisional"; a
-setting with no usable data is a blank cell, never a made-up value.
+their values, and the notebook reads the axes from the experiment. A setting still running is
+shown from its latest checkpoint and labelled "provisional"; a setting with no usable data, or
+whose extension to more ensemble members is pending, is a blank cell, never a made-up value.
 """
 
 import math
@@ -33,7 +34,7 @@ from torch import Tensor
 
 from fct.config import Config, resolve_dtype
 from fct.data import get_dataset
-from fct.draw import fig_mir_matrix, fig_mir_vs_ratio, fig_tuning
+from fct.draw import fig_mir_matrix, fig_mir_vs_ratio, fig_tuning, spread_label
 from fct.exp import load_exp, same_value, setting_config, setting_dir
 from fct.exp_report import MirRecord, mir_matrix
 from fct.model import MLP
@@ -262,6 +263,9 @@ class ExpSelection:
     n_layers: int
     provisional: list[tuple[float, float]]
     n_settings: int  # settings of this facet, with or without a record
+    # (lambda_r, lambda_w, members trained, members wanted) of settings whose experiment was
+    # extended and whose new members are not trained yet: blank, and not counted as "not run"
+    pending: list[tuple[float, float, int, int]]
     # (lambda_r, lambda_w, why) of settings that cannot be shown as results of this experiment: a
     # final.pt from another config (stale) or an unreadable checkpoint or dataset (noted)
     unusable: list[tuple[float, float, str]]
@@ -313,6 +317,18 @@ def _standard_error(values: np.ndarray) -> float:
     return float("nan") if len(values) < 2 else float(values.std(ddof=1) / math.sqrt(len(values)))
 
 
+def _setting_cells(
+    result: SettingResult, last: np.ndarray
+) -> tuple[list[MirRecord], dict[Cell, np.ndarray], dict[Cell, float]]:
+    """Per layer of one setting whose last MIR of its members is `last` ((B, layers)): the record
+    (mean over the members), the (B,) values behind it and its standard error."""
+    lr, lw = result.setting.axes[LAMBDA_R_AXIS], result.setting.axes[LAMBDA_W_AXIS]
+    cells = [(lr, lw, layer) for layer in range(last.shape[1])]
+    records = [MirRecord(*cell, float(last[:, cell[2]].mean())) for cell in cells]
+    members = {cell: last[:, cell[2]] for cell in cells}
+    return records, members, {cell: _standard_error(members[cell]) for cell in cells}
+
+
 def exp_selection(
     results: Sequence[SettingResult], facet: Mapping[str, Any], kind: str
 ) -> ExpSelection:
@@ -320,17 +336,20 @@ def exp_selection(
 
     `kind` is "raw" or "corrected" (shuffle-bias-corrected). A finished setting gives its final
     MIR, a partial one the last monitor call of its checkpoint (listed in `provisional`); a
-    setting with no MIR yet gives no record. The record of an ensemble is the mean over its
-    members. ValueError if no setting has these values, or if the histories of the facet's
-    settings disagree in their number of layers (or differ from `net.L` when that is a facet
-    axis) or of members."""
+    setting with no MIR yet, or whose ensemble extension is pending (listed in `pending`),
+    gives no record. The record of an ensemble is the mean over its members. ValueError if no
+    setting has these values, or if the histories of the facet's settings disagree in their
+    number of layers (or differ from `net.L` when that is a facet axis) or of members."""
     _check_kind(kind)
     values = axis_values(results)
     chosen = _settings_of_facet(results, facet)
-    records, members, sem, provisional, unusable = [], {}, {}, [], []
+    records, members, sem, provisional, unusable, pending = [], {}, {}, [], [], []
     depths, sizes = set(), set()
     for r in chosen:
         lr, lw = r.setting.axes[LAMBDA_R_AXIS], r.setting.axes[LAMBDA_W_AXIS]
+        if r.extension:
+            pending.append((lr, lw, *r.extension))
+            continue
         if r.status == "stale" or r.note:
             unusable.append((lr, lw, r.note or r.status))
         last = _last_member_mir(r, kind)
@@ -338,10 +357,10 @@ def exp_selection(
             continue
         sizes.add(last.shape[0])
         depths.add(last.shape[1])
-        for layer in range(last.shape[1]):
-            records.append(MirRecord(lr, lw, layer, float(last[:, layer].mean())))
-            members[(lr, lw, layer)] = last[:, layer]
-            sem[(lr, lw, layer)] = _standard_error(last[:, layer])
+        new_records, new_members, new_sem = _setting_cells(r, last)
+        records += new_records
+        members.update(new_members)
+        sem.update(new_sem)
         if r.provisional:
             provisional.append((lr, lw))
     expected = {int(facet[DEPTH_AXIS])} if DEPTH_AXIS in facet else depths
@@ -365,6 +384,7 @@ def exp_selection(
         depths.pop() if depths else 1,
         provisional,
         len(chosen),
+        pending,
         unusable,
     )
 
@@ -469,10 +489,10 @@ def load_exp_results(root: Path | str, member: int) -> list[SettingResult]:
     return load_results(root, member=member, required_axes=LAMBDA_AXES)
 
 
-def load_setting_data(root: Path, result: SettingResult, member: int | None = None) -> SettingData:
+def load_setting_data(root: Path, result: SettingResult) -> SettingData:
     """The net and dataset of a setting that has data: a done one from final.pt, a partial one
-    from its latest checkpoint. An ensemble needs `member` (ValueError without it, IndexError
-    out of range): no reader looks at one network without being told which.
+    from its latest checkpoint. Of an ensemble, the member `result.member` that `result` shows
+    (ValueError if it has none: no reader looks at one network without being told which).
     ValueError for one without data (see `result.status`). The dataset file exists whenever
     `result` has data, so nothing is generated."""
     if result.history is None:
@@ -482,7 +502,7 @@ def load_setting_data(root: Path, result: SettingResult, member: int | None = No
     directory = setting_dir(root, result.setting)
     cpu, dtype = torch.device("cpu"), resolve_dtype(cfg.dtype)
     net, history, epoch = load_weights(directory, cfg, cpu, dtype, result.status == "done")
-    net, _ = select_member(net, history, member)
+    net, _ = select_member(net, history, result.member)
     return SettingData(net, get_dataset(directory, cfg), cfg, epoch)
 
 
@@ -498,22 +518,27 @@ def tuning_items(
     order: str,
     seed: int,
     kind: str,
-    member: int | None = None,
 ) -> list[Item]:
     """Prose and the tuning figure of `n_neurons` neurons of hidden layer `layer` (0-based) of
-    the chosen setting (member `member`, required for an ensemble), picked by `order` ("random",
-    "mir_ascending", "mir_descending"; `seed` is for random). A setting with no data gives
-    just a message."""
+    the chosen setting (of an ensemble, the member its result was loaded for), picked by `order`
+    ("random", "mir_ascending", "mir_descending"; `seed` is for random). A setting with no data
+    gives just a message; ValueError for one whose ensemble extension is pending."""
     if order not in ORDERS:
         raise ValueError(f"order must be one of {ORDERS}, got {order!r}")
     _check_kind(kind)
     result = choice.result
     label = f"{result.setting.task} {setting_label(result.setting)}"
+    if result.extension:
+        trained, wanted = result.extension
+        raise ValueError(
+            f"{label}: extension pending, {trained} of {wanted} members trained; tuning needs "
+            "the complete ensemble, so choose another setting or wait for the extension"
+        )
     if result.history is None:
         return [f"**{label}: {result.status}**: no data, so no tuning curves."]
-    data = load_setting_data(root, result, member)
+    data = load_setting_data(root, result)
     if result.members is not None:
-        label += f", member {member}"
+        label += f", member {result.member}"
     tc = data.cfg.train
     view = tuning_view(
         data.net, data.dataset, layer, tc.monitor_bins, kind, tc.monitor_shuffles, tc.seed
@@ -540,10 +565,11 @@ def _cells(pairs: Sequence[tuple[float, float]]) -> str:
     return ", ".join(f"(lambda_r={lr:g}, lambda_w={lw:g})" for lr, lw in pairs)
 
 
-def _global_title(kind: str, sel: ExpSelection) -> str:
+def _global_title(kind: str, sel: ExpSelection, members_shown: str) -> str:
+    """`members_shown` says what an ensemble's marks are, e.g. "cell = mean of 8 members"."""
     title = f"{kind} MIR of every network, {facet_label(sel.facet)}"
     if sel.n_members > 1:
-        title += f" (mean of {sel.n_members} members)"
+        title += f" ({members_shown.format(B=sel.n_members)})"
     if not sel.provisional:
         return title
     n = len(sel.provisional)
@@ -553,7 +579,7 @@ def _global_title(kind: str, sel: ExpSelection) -> str:
 
 def _global_text(kind: str, sel: ExpSelection) -> str:
     n_cells = len({(r.lambda_r, r.lambda_w) for r in sel.records})
-    n_not_run = sel.n_settings - n_cells - len(sel.unusable)
+    n_not_run = sel.n_settings - n_cells - len(sel.unusable) - len(sel.pending)
     text = (
         f"{facet_label(sel.facet)}: {kind} layer-average MIR of {n_cells} of {sel.n_settings} "
         f"networks; {n_not_run} have none yet (blank in the matrix)."
@@ -565,6 +591,12 @@ def _global_text(kind: str, sel: ExpSelection) -> str:
         )
     if sel.provisional:
         text += f" {len(sel.provisional)} shown are {_PROVISIONAL}: {_cells(sel.provisional)}."
+    if sel.pending:
+        listed = "; ".join(
+            f"(lambda_r={lr:g}, lambda_w={lw:g}): extension pending: {done} of {wanted} members"
+            for lr, lw, done, wanted in sel.pending
+        )
+        text += f" {len(sel.pending)} network(s) are blank, not yet complete: {listed}."
     if sel.unusable:
         listed = "; ".join(
             f"(lambda_r={lr:g}, lambda_w={lw:g}): {why}" for lr, lw, why in sel.unusable
@@ -596,7 +628,7 @@ def matrix_items(
     fig = fig_mir_matrix(
         sel.lambda_r_values, sel.lambda_w_values, matrix, allow_zero=True, spread_by_layer=spread
     )
-    fig.suptitle(_global_title(kind, sel))
+    fig.suptitle(_global_title(kind, sel, "cell = mean of {B} members"))
     return [_global_text(kind, sel), fig]
 
 
@@ -628,16 +660,18 @@ def ratio_items(
         for v in sel.members[(r.lambda_r, r.lambda_w, r.layer)]
     ]
     fig = fig_mir_vs_ratio(dots, means=shown if sel.n_members > 1 else ())
-    fig.suptitle(_global_title(kind, sel))
+    fig.suptitle(_global_title(kind, sel, "dots = {B} members, diamonds = their means"))
     return [text, fig]
 
 
-def member_items(result: SettingResult, member: int, kind: str) -> list[Item]:
+def member_items(result: SettingResult, kind: str) -> list[Item]:
     """The sentence that heads the single-setting section of an ensemble: which member the loss,
-    examples and MIR history are of, and the spread over all members of its final MIR per layer.
-    Nothing for a single network, or a setting with no data."""
+    examples and MIR history are of (the member `result` was loaded for), and the spread over
+    all members of its final MIR per layer. Nothing for a single network, or a setting with no
+    data."""
     if result.members is None or result.history is None:
         return []
+    member = result.member
     last = _last_member_mir(result, kind)
     label = f"{result.setting.task} {setting_label(result.setting)}"
     if last is None:
@@ -652,7 +686,7 @@ def member_items(result: SettingResult, member: int, kind: str) -> list[Item]:
         f"below are of **member {member} of {n}**."
     )
     layers = "; ".join(
-        f"layer {i + 1}: mean {col.mean():.3f}, sem {_standard_error(col):.3f}, "
+        f"layer {i + 1}: mean {col.mean():.3f}, sem {spread_label(_standard_error(col))}, "
         f"min {col.min():.3f}, max {col.max():.3f}"
         for i, col in enumerate(last.T)
     )
