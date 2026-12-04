@@ -2,18 +2,19 @@
 
 from typing import Any
 
-from fct.config import HASH_OMITTED_AT_DEFAULT, Config
-from fct.schema import exclude_at_default
+from fct.config import DataConfig
+
+# Data fields added after the hand-written expected hashes below were first written. Each is
+# omitted from the hash while at its default. Listed by name, not read from the production
+# table, so the tests that name older fields by hand still check those independently.
+TOY_FIELDS = ("toy_sector_dims", "toy_sector_radii", "toy_D_out")
 
 
-def drop_omitted_at_default(
-    cfg: Config, payload: dict[str, Any], keep: tuple[str, ...] = ()
-) -> None:
-    """Remove from `payload` (a dump of `cfg`, edited in place) every field the production table
-    `HASH_OMITTED_AT_DEFAULT` leaves out while it holds its default, except the field names in
-    `keep`. Tests that name the fields of an older generation by hand call this for the rest, so
-    a field added later does not move their expected hash."""
-    for section, fields in exclude_at_default(cfg, HASH_OMITTED_AT_DEFAULT).items():
-        for name in fields:
-            if name not in keep and section in payload:
-                payload[section].pop(name, None)
+def drop_toy_fields(payload: dict[str, Any]) -> None:
+    """Remove from `payload["data"]` (a config dump, edited in place) each toy field that holds
+    its default."""
+    for name in TOY_FIELDS:
+        if payload["data"][name] == DataConfig.model_fields[name].get_default(
+            call_default_factory=True
+        ):
+            del payload["data"][name]

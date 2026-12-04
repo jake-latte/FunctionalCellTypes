@@ -51,9 +51,8 @@ Data: z = z_blocks S^T (z = S z_blocks), x = z, y = z M^T.
 4. Deterministic per seed, differs across seeds (S, M, samples).
 5. Existing hashes unchanged: the guard is tests/test_exp_hashes.py::test_a_preset_keeps_its_hashes
    (the preset pins). Tests that rebuild an expected hash from the config dump now drop the
-   production table's omitted-at-default fields through tests/hash_helpers.py, and
-   test_schema.py's expected table lists the three toy fields. (An earlier version of this note
-   claimed these passed before the dump-based helpers were fixed; they did not.)
+   toy fields (while at their defaults) through tests/hash_helpers.py, and
+   test_schema.py's expected table lists the three toy fields.
 6. task toy, phi id, L = 1, 5 epochs through train_from_config: finite loss.
 7. data.center = true and an empty sector list are refused; resample refuses a reference whose
    sectors / M do not match the config.

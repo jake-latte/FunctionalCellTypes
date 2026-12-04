@@ -59,7 +59,7 @@ from fct.exp import (
 )
 from fct.meanfield import meanfield_hash
 from fct.train import train_hash
-from tests.hash_helpers import drop_omitted_at_default
+from tests.hash_helpers import drop_toy_fields
 from tests.pinned_runs import LEGACY_CONFIG_FILE
 
 PINS_FILE = Path(__file__).parent / "fixtures" / "preset_hashes.json"
@@ -206,7 +206,7 @@ def _data_hash_without_teacher(cfg: Config) -> str:
     for field in ("orthonormal_scale", "center"):
         if hashed["data"][field] == DataConfig.model_fields[field].default:
             del hashed["data"][field]
-    drop_omitted_at_default(cfg, hashed, keep=("teacher", "orthonormal_scale", "center"))
+    drop_toy_fields(hashed)
     return hashlib.sha256(json.dumps(hashed, sort_keys=True).encode()).hexdigest()[:12]
 
 

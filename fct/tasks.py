@@ -490,15 +490,20 @@ def _redefine_what_where(cfg: DataConfig, new: Dataset, reference: Dataset) -> D
 def _redefine_toy(cfg: DataConfig, new: Dataset, reference: Dataset) -> Dataset:
     extras = reference.extras
     k, d_out = _toy_dims(cfg)
-    held = (
-        extras["sector_dims"].tolist(),
-        extras["sector_radii"].tolist(),
-        tuple(extras["M"].shape),
+    radii = extras["sector_radii"]
+    # The radii are stored in the data dtype, so they equal the config's float64 values only up
+    # to that dtype's rounding; the dims and the M shape are integers and match exactly.
+    same_radii = radii.shape == (len(cfg.toy_sector_radii),) and torch.allclose(
+        radii, torch.tensor(cfg.toy_sector_radii, dtype=radii.dtype)
     )
-    if held != (list(cfg.toy_sector_dims), list(cfg.toy_sector_radii), (d_out, k)):
+    same_shape = extras["sector_dims"].tolist() == list(cfg.toy_sector_dims) and tuple(
+        extras["M"].shape
+    ) == (d_out, k)
+    if not (same_radii and same_shape):
         raise ValueError(
-            f"reference.extras (sector dims, radii, M shape) = {held} does not match the "
-            f"config's toy sectors {cfg.toy_sector_dims}, {cfg.toy_sector_radii} and "
+            f"reference.extras (sector dims {extras['sector_dims'].tolist()}, radii "
+            f"{radii.tolist()}, M shape {tuple(extras['M'].shape)}) does not match the config's "
+            f"toy sectors {cfg.toy_sector_dims}, {cfg.toy_sector_radii} and "
             f"(D_out, K) = {(d_out, k)}"
         )
     z_blocks = torch.stack(list(new.factors.values()), dim=1)

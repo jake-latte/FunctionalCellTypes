@@ -171,7 +171,7 @@ def test_toy_fields_enter_the_hash_off_default_only():
 def test_toy_refuses_center_and_empty_sectors():
     with pytest.raises(ValidationError, match="center"):
         _cfg(center=True)
-    with pytest.raises(ValidationError):
+    with pytest.raises(ValidationError, match="at least 1 item"):
         _cfg(toy_sector_dims=[], toy_sector_radii=[], D_in=1)
 
 
@@ -195,3 +195,11 @@ def test_toy_trains_end_to_end_with_phi_id(tmp_path):
     ds = make_dataset(cfg.data, CPU, F64)
     _, history = train_from_config(cfg, ds, tmp_path, log=lambda _: None)
     assert all(math.isfinite(v) for v in history["loss"])
+
+
+def test_resample_accepts_a_float32_reference_with_inexact_radii():
+    # 0.3 is not representable in float32: the stored radii differ from the config's by rounding.
+    cfg = _cfg(P=20, toy_sector_radii=[0.3, 1.0, 2.0])
+    ref = make_dataset(cfg, CPU, torch.float32)
+    new = resample(cfg, ref, 9, CPU, torch.float32)
+    assert new.x.shape == ref.x.shape
