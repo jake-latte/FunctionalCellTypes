@@ -1,7 +1,7 @@
 ---
 type: infrastructure
 complexity: simple
-status: in review
+status: done
 ---
 
 <!-- status: todo | in progress | in review | done | blocked |
@@ -58,3 +58,8 @@ Data: z = z_blocks S^T (z = S z_blocks), x = z, y = z M^T.
    sectors / M do not match the config.
 8. ruff check and format clean. Results: see the commit report (toy tests, the five hash-related
    test files); the full suite is run at merge.
+
+## Merge (2026-12-04)
+Two review rounds plus a confirmation review: the ball sampler (KS-checked), S, M, the factors and seeding are verified.
+Fixed: the hash-test helpers, the center refusal, a float32-tolerant reference check, and the isotropy test. PM full suite at ba2a2e1:
+3983 passed. Fast-forwarded to main.
