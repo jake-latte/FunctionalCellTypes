@@ -186,7 +186,7 @@ class MLP(torch.nn.Module):
         """Hold U (N, D_in), each J (N, N) and V (N, D_out) as parameters, with g, phi and the
         readout gain, the biases b (L, N) and c (D_out,) if given (both or neither), and the
         whitening factors (checked against the parameters) if any."""
-        _check_biases(b, c, N=U.shape[0], L=len(J) + 1, D_out=V.shape[1])
+        _check_biases(b, c, U, L=len(J) + 1, D_out=V.shape[1])
         if whitening is not None and b is not None:
             raise ValueError("a whitened net has no biases: its factors act on weights only")
         if not 0 < gain < math.inf:
@@ -407,18 +407,27 @@ def _plus(t: torch.Tensor, bias: torch.Tensor | None) -> torch.Tensor:
 
 
 def _check_biases(
-    b: torch.Tensor | None, c: torch.Tensor | None, N: int, L: int, D_out: int
+    b: torch.Tensor | None, c: torch.Tensor | None, U: torch.Tensor, L: int, D_out: int
 ) -> None:
-    """ValueError unless b and c are both None or both given with shapes (L, N) and (D_out,)."""
+    """ValueError unless b and c are both None or both given with shapes (L, N) and (D_out,)
+    and U's dtype and device (N = U.shape[0]): the forward pass adds them to U's products, so a
+    mismatch would fail there or silently promote the output's dtype."""
     if (b is None) != (c is None):
         raise ValueError("give both biases b and c, or neither")
     if b is None:
         return
+    N = U.shape[0]
     if b.shape != (L, N) or c.shape != (D_out,):
         raise ValueError(
             f"the biases must have shape b {(L, N)} and c {(D_out,)}, got "
             f"{tuple(b.shape)} and {tuple(c.shape)}"
         )
+    for name, bias in (("b", b), ("c", c)):
+        if bias.dtype != U.dtype or bias.device != U.device:
+            raise ValueError(
+                f"the bias {name} must have U's dtype {U.dtype} and device {U.device}, got "
+                f"{bias.dtype} on {bias.device}"
+            )
 
 
 def _scaled_matmul(a: torch.Tensor, w: torch.Tensor, c: float) -> torch.Tensor:

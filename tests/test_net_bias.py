@@ -126,6 +126,28 @@ def test_from_weights_takes_both_biases_or_neither():
         MLP.from_weights(*args, b=net.b, c=torch.zeros(5, dtype=F64))
 
 
+def test_from_weights_refuses_biases_of_another_dtype_or_device():
+    net = _net(True, 2)
+    args = (net.U, list(net.J), net.V, net.g, net.phi)
+    with pytest.raises(ValueError, match="dtype"):
+        MLP.from_weights(*args, b=net.b.float(), c=net.c)
+    # the meta device stands in for a GPU: a device other than U's, present on every machine
+    with pytest.raises(ValueError, match="device"):
+        MLP.from_weights(*args, b=net.b, c=torch.zeros(net.c.shape, dtype=F64, device="meta"))
+
+
+def test_a_whitened_net_refuses_biases():
+    """The config validator refuses biases with a spatial prior; this is the net's own check."""
+    net = _net(True, 1)
+    N, D_in, D_out = net.U.shape[0], net.U.shape[1], net.V.shape[1]
+    factors = {
+        "U": (torch.eye(N, dtype=F64), torch.eye(D_in, dtype=F64)),
+        "V": (torch.eye(N, dtype=F64), torch.eye(D_out, dtype=F64)),
+    }
+    with pytest.raises(ValueError, match="whitened net has no biases"):
+        MLP.from_weights(net.U, [], net.V, net.g, net.phi, whitening=factors, b=net.b, c=net.c)
+
+
 # --------------------------------------------------------------- 2. the biases are learned
 
 
@@ -389,6 +411,44 @@ def test_the_mean_field_solve_refuses_a_net_with_biases():
         solve(ds.x, ds.y, 1, 1.0, 0.01, identity, 1.0, MeanFieldConfig(), net=net, gamma=0.25)
 
 
+def _spatial_biased_cfg() -> tuple[Config, object]:
+    """A biased net with a spatial prior. `model_copy` skips the validator that refuses this
+    pair, so what is tested is each reader's own refusal."""
+    cfg, ds = _linear_biased_cfg()
+    return cfg.model_copy(update={"spatial": SpatialConfig()}), ds
+
+
+def test_the_gibbs_sampler_refuses_biases():
+    from fct.gibbs import problem_from_config
+
+    cfg, ds = _spatial_biased_cfg()
+    with pytest.raises(BiasUnsupportedError, match="the Gibbs sampler"):
+        problem_from_config(cfg, ds)
+
+
+def test_the_spatial_mean_field_inputs_refuse_biases():
+    from fct.spatial_meanfield import spatial_meanfield_inputs
+
+    cfg, ds = _spatial_biased_cfg()
+    with pytest.raises(BiasUnsupportedError, match="the spatial mean field"):
+        spatial_meanfield_inputs(cfg, ds)
+
+
+def test_the_cli_reports_a_bias_refusal_in_one_line(tmp_path, monkeypatch, capsys):
+    """run_setting is a stub raising the refusal, to test the CLI's mapping of it alone."""
+    from fct import cli
+    from fct.config import refuse_bias
+
+    def refuse(*args, **kwargs):
+        refuse_bias(NetConfig(bias=True), "the stub")
+
+    monkeypatch.setattr(cli, "run_setting", refuse)
+    monkeypatch.setattr(cli, "_load_exp", lambda root: None)
+    assert cli.main(["exp", "run", str(tmp_path), "--index", "0", "--stage", "solve"]) == 1
+    err = capsys.readouterr().err.strip()
+    assert err.startswith("error:") and "net.bias" in err and "\n" not in err
+
+
 def test_the_linear_theory_refuses_biases():
     from fct.linear_theory import network_parameters
 
@@ -401,7 +461,7 @@ def test_the_hidden_features_of_bare_weights_refuse_biases():
     from fct.large_data import hidden_features
 
     net = _net(True, 1)
-    with pytest.raises(ValueError, match="b"):
+    with pytest.raises(ValueError, match=r"got also \['b', 'c'\]"):
         hidden_features(dict(net.state_dict()), _x(), phi=torch.tanh)
 
 

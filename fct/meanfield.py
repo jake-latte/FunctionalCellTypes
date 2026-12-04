@@ -2723,8 +2723,8 @@ def run_meanfield(
     gamma = D_out / net.N. `on_outer` is passed to `solve`. A config with a spatial prior is
     solved with its spatial kernels (`spatial_meanfield_inputs` on the points solved), so the
     result's Phi is the plain kernel and `result.spatial` holds C and the spectra (`solve`).
-    Raises, before any file access: NonlinearMeanFieldDeferred unless cfg.net.phi is "id",
-    SampledLinearSingleSiteDisabled for a linear one solved "sampled"
+    Raises, before any file access: BiasUnsupportedError for a net with biases (net.bias),
+    NonlinearMeanFieldDeferred unless cfg.net.phi is "id", SampledLinearSingleSiteDisabled for a linear one solved "sampled"
     (`require_exact_linear`), ValueError if the dataset's P or D_out is not the config's (the
     cache hash describes the config), ReadoutUnsupportedError if cfg.net.readout is neither "N"
     nor "sqrt_D_over_N" (the gain enters the constants, `network_constants`), ValueError if
