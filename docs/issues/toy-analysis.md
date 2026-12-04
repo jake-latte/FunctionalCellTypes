@@ -122,7 +122,7 @@ undo S.
 ## Results
 
 - tests/test_toy_analysis.py: 33 passed. `ruff check` and `ruff format --check`: clean.
-- Full suite: see the commit report.
+- Full suite, serial, at 421bb5e (tmp/full.log): 4085 passed, 16 warnings in 1656.51s.
 
 Exploratory runs, not committed and not a results note:
 - Setup: dims (2, 2), radii (1, 0.5), N = 32, B = 3, P = 1000, phi id, bias, neg_lambda 1,
