@@ -21,6 +21,7 @@ from fct.exp_view import (
     LAMBDA_W_AXIS,
     PHI_AXIS,
     SCALE_AXIS,
+    axes_text,
     axis_values,
     choose_setting,
     exp_selection,
@@ -130,6 +131,12 @@ def test_log_snap_keeps_a_zero_candidate_for_an_exact_zero_request_only():
     assert near.value == 1e-6 and not near.exact  # a positive request never snaps to 0
     with pytest.raises(ValueError, match="non-positive"):
         snap_to_axis(0.0, [1e-6, 1e-3], log=True)
+
+
+def test_axes_text_lists_the_facets_and_the_heat_map_axes():
+    text = axes_text(synthetic({}))
+    assert "phi: id, tanh" in text and "length_scale: 0, 0.1" in text
+    assert "lambda_w: 1e-06, 1" in text and "lambda_r: 0, 1e-06" in text
 
 
 # ------------------------------------------------------------------ ensemble summaries

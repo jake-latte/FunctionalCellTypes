@@ -1,15 +1,17 @@
-"""The phase-transition notebook (the viewer for the `lambda_exp` preset): structure of the source, and an end-to-end execution on a tiny
-phase-transition experiment with a done, a partial and many missing settings."""
+"""The phase-transition notebook, one builder for the `lambda_exp` axes (depth, activation) and for
+an ensemble experiment with a hidden length-scale axis (`modularity_phase_transition`): structure
+of the source, and end-to-end executions on a tiny experiment of each kind."""
 
 from pathlib import Path
 
 import nbformat
 import pytest
+from nbclient.exceptions import CellExecutionError
 
 from fct.exp import expand, run_setting, save_exp, setting_dir
 from notebooks.build_modularity import execute_notebook, with_root
 from notebooks.build_phase_transition import build_notebook
-from tests.report_helpers import QUIET, tiny_phase_exp
+from tests.report_helpers import QUIET, tiny_ensemble_exp, tiny_phase_exp
 
 N_SETTINGS = 16
 FIGURES_ONE_SETTING = 3  # loss curves, example outputs, MIR history
@@ -51,8 +53,8 @@ def test_source_notebook_validates_has_no_outputs_and_no_path():
 def test_source_notebook_exposes_the_selector_and_plot_parameters():
     code = _code(build_notebook())
     for name in (
-        "L =",
-        "PHI =",
+        "MEMBER =",
+        "FACETS =",
         "LAMBDA_R =",
         "LAMBDA_W =",
         "N_PLOT_NEURONS =",
@@ -99,8 +101,9 @@ def test_executes_on_a_done_a_partial_and_missing_settings(root):
 
 def test_a_missing_selection_gives_a_message_and_no_setting_plots(root):
     source = build_notebook()
-    selector = next(c for c in source.cells if c.source.startswith("L = 1"))
-    selector.source = selector.source.replace("L = 1", "L = 2")  # no L=2 setting has run
+    selector = next(c for c in source.cells if "FACETS =" in c.source)
+    # no L=2 setting has run; the facets are read from the experiment, so L is a FACETS key
+    selector.source = selector.source.replace("FACETS = {}", 'FACETS = {"net.L": 2}')
     nb = execute_notebook(source, root)
     text = _text_outputs(nb)
     assert "ERROR" not in text
@@ -115,3 +118,53 @@ def test_the_committed_notebook_is_what_the_builder_produces():
     assert [(c.cell_type, c.source) for c in committed.cells] == [
         (c.cell_type, c.source) for c in build_notebook().cells
     ]
+
+
+# ------------------------------------------------------------------ an ensemble experiment
+MEMBER_FACETS = 'FACETS = {"net.phi": "tanh", "spatial.hidden.kernel.length_scale": 0.1}'
+
+
+def _parametrised(**replacements: str):
+    """The source notebook with each key replaced by its value in every cell."""
+    source = build_notebook()
+    for cell in source.cells:
+        for old, new in replacements.items():
+            cell.source = cell.source.replace(old, new)
+    return source
+
+
+@pytest.fixture(scope="module")
+def ensemble_root(tmp_path_factory) -> Path:
+    """The ensemble experiment with the axes of modularity_phase_transition; settings 12 and 13
+    (tanh, length scale 0.1, weight_lambda 1e-6, rate_lambda 0 and 1e-6) trained."""
+    root = tmp_path_factory.mktemp("modpt_nb")
+    exp = tiny_ensemble_exp()
+    save_exp(exp, root)
+    for index in (12, 13):
+        run_setting(exp, index, root, **QUIET)
+    return root
+
+
+def test_executes_on_an_ensemble_experiment_with_a_length_scale_axis(ensemble_root):
+    source = _parametrised(
+        **{
+            "FACETS = {}": MEMBER_FACETS,
+            "LAMBDA_R = 1e-3": "LAMBDA_R = 0.0",
+            "MEMBER = 0": "MEMBER = 1",
+        }
+    )
+    nb = execute_notebook(source, ensemble_root)
+    text = _text_outputs(nb)
+    assert "ERROR" not in text
+    assert "2 done, 0 partial (provisional), 14 missing" in text
+    assert "length_scale: 0, 0.1" in text  # the facet axes are read from the experiment
+    assert "member 1 of 2" in text  # the single-setting section names the member
+    assert "mean over its members" in text  # the global figures summarise the ensemble
+    # the setting's three figures, the tuning figure, the matrix and the scatter
+    assert _n_figures(nb) == FIGURES_ONE_SETTING + 3
+
+
+def test_a_member_out_of_range_stops_the_notebook_loudly(ensemble_root):
+    source = _parametrised(**{"MEMBER = 0": "MEMBER = 5"})
+    with pytest.raises(CellExecutionError, match="IndexError"):
+        execute_notebook(source, ensemble_root)

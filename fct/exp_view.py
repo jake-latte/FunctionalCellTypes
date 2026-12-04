@@ -151,6 +151,18 @@ def facet_label(facet: Mapping[str, Any]) -> str:
     return ", ".join(f"{axis_name(a)}={_format(v)}" for a, v in facet.items())
 
 
+def axes_text(results: Sequence[SettingResult]) -> str:
+    """The axes of the experiment in prose: the facets (one heat-map each) and the heat-map axes."""
+    values = axis_values(results)
+
+    def listed(axis: str) -> str:
+        return f"{axis_name(axis)}: {', '.join(map(_format, values[axis]))}"
+
+    facets = "; ".join(map(listed, facet_axes(results))) or "none"
+    lambdas = "; ".join(map(listed, LAMBDA_AXES))
+    return f"Heat-map axes: {lambdas}. Facet axes (one heat-map per combination): {facets}."
+
+
 @dataclass(frozen=True)
 class Choice:
     """The setting nearest a request, how each requested value was snapped, and the facet axes
