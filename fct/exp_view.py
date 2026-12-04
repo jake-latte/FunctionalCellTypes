@@ -469,9 +469,10 @@ def load_exp_results(root: Path | str, member: int) -> list[SettingResult]:
     return load_results(root, member=member, required_axes=LAMBDA_AXES)
 
 
-def load_setting_data(root: Path, result: SettingResult, member: int = 0) -> SettingData:
+def load_setting_data(root: Path, result: SettingResult, member: int | None = None) -> SettingData:
     """The net and dataset of a setting that has data: a done one from final.pt, a partial one
-    from its latest checkpoint; of an ensemble, its member `member` (IndexError out of range).
+    from its latest checkpoint. An ensemble needs `member` (ValueError without it, IndexError
+    out of range): no reader looks at one network without being told which.
     ValueError for one without data (see `result.status`). The dataset file exists whenever
     `result` has data, so nothing is generated."""
     if result.history is None:
@@ -497,10 +498,10 @@ def tuning_items(
     order: str,
     seed: int,
     kind: str,
-    member: int = 0,
+    member: int | None = None,
 ) -> list[Item]:
     """Prose and the tuning figure of `n_neurons` neurons of hidden layer `layer` (0-based) of
-    the chosen setting (member `member` of an ensemble), picked by `order` ("random",
+    the chosen setting (member `member`, required for an ensemble), picked by `order` ("random",
     "mir_ascending", "mir_descending"; `seed` is for random). A setting with no data gives
     just a message."""
     if order not in ORDERS:

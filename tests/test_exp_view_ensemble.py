@@ -267,6 +267,13 @@ def test_global_figures_and_the_member_section_run_on_the_real_ensemble(root):
     assert "member 1 of 2" in head
 
 
+def test_tuning_an_ensemble_without_a_member_fails_loudly(root):
+    results = load_exp_results(root, member=0)
+    choice = choose_setting(results, FACET, 0.0, 1e-6)
+    with pytest.raises(ValueError, match="ensemble of B=2"):
+        tuning_items(root, choice, 0, 3, "mir_descending", 0, "corrected")
+
+
 def test_tuning_of_two_members_differs_and_names_the_member(root):
     results = load_exp_results(root, member=0)
     choice = choose_setting(results, FACET, 0.0, 1e-6)

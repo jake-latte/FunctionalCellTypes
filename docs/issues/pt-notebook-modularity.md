@@ -71,10 +71,17 @@ spatial prior.
   ensemble execution added), `tests/test_draw.py`.
 - `python notebooks/build_phase_transition.py --no-execute` rebuilds the source.
 - `python notebooks/build_phase_transition.py ROOT --out
-  tmp/phase_transition_modularity_pt.ipynb` against `tmp/modularity_pt`:
-  see the final report for time and result. Nothing under ROOT was written
-  (`find ROOT -newer marker` is empty after the run).
-- `ruff check` and `ruff format --check`; the full suite serially to `tmp/full.log`.
+  tmp/phase_transition_modularity_pt.ipynb` against `tmp/modularity_pt`: all 180
+  settings loaded (180 done, none stale, none missing), the notebook ran with no
+  error and 6 figures (3 for the chosen setting, tuning, heat-map, scatter); 3 min
+  52 s on a cold file cache, 39 s warm, on a loaded host. Nothing under ROOT was
+  written (`find ROOT -newer marker` is empty after the run).
+- `ruff check` and `ruff format --check`: clean. Full suite, serially, to
+  `tmp/full.log`: 3992 passed, 1 failed (`test_exp_view_refuses_an_ensemble`: the
+  new `member` argument of `load_setting_data` defaulted to 0, so an ensemble no
+  longer refused). `member` now defaults to None, which keeps the refusal; a
+  regression test covers `tuning_items`. The failing file and the touched files
+  pass after the fix (71 tests); the 3 h suite was not rerun in full.
 
 ## Open
 
