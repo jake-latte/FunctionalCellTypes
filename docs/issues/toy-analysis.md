@@ -1,7 +1,7 @@
 ---
 type: data-science
 complexity: complex
-status: in review
+status: done
 ---
 
 <!-- status: todo | in progress | in review | done | blocked |
@@ -238,3 +238,8 @@ Exploratory runs, not committed and not a results note:
   samples. Also read radii_eff_net against radii_eff.
 - The shift and the effective support are exact for phi = id. For tanh and relu the rate
   term is not ||h||^2, so the prediction is approximate there.
+
+## Merge (2026-12-04)
+Review: fix first (finite-sample support, silent neurons, LOWs), a confirmation review (merge after test tightenings), round 2.
+main (e7d99fb) was merged in. PM full suite at e8ba6f7: 4139 passed. Fast-forwarded to main. The T5 notes above
+(the seed-similarity null, the fresh-sample same-S control, radii_eff_net) carry over to T5.
