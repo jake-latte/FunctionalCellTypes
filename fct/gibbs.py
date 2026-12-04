@@ -159,8 +159,8 @@ def _check_square_root(name: str, A: Tensor, size: int | None) -> None:
 def problem_from_config(cfg: Config, dataset: Dataset) -> GibbsProblem:
     """The posterior a config's SGLD run samples: its data, its spatial prior's square roots
     (`S` whitened, `S_floored` under the penalty), beta, weight_lambda and readout gain. Raises
-    for anything the sampler's derivation does not cover: L != 1, phi != id, a rate penalty, an
-    optimiser other than SGLD (no temperature), no spatial prior."""
+    for anything the sampler's derivation does not cover: L != 1, phi != id, a rate or negativity
+    penalty, an optimiser other than SGLD (no temperature), no spatial prior."""
     net, train = cfg.net, cfg.train
     if net.L != 1:
         raise ValueError(f"the Gibbs sampler is for one hidden layer, got net.L = {net.L}")
@@ -170,6 +170,11 @@ def problem_from_config(cfg: Config, dataset: Dataset) -> GibbsProblem:
         raise ValueError(
             f"rate_lambda = {train.rate_lambda}: the rate penalty is not in the sampler's "
             "conditionals (they assume rate_lambda = 0)"
+        )
+    if train.neg_lambda != 0:
+        raise ValueError(
+            f"neg_lambda = {train.neg_lambda}: the negativity penalty is not in the sampler's "
+            "conditionals (they assume neg_lambda = 0)"
         )
     if train.optimizer != "sgld":
         raise ValueError(f"the posterior exp(-beta L) is SGLD's; optimizer is {train.optimizer!r}")

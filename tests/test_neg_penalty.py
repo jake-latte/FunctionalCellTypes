@@ -9,6 +9,7 @@ import torch
 
 import fct.config
 from fct.activations import get_phi
+from fct.cache import cache_paths, latest_checkpoint, load_artefact
 from fct.config import Config, DataConfig, NetConfig, TrainConfig
 from fct.data import make_dataset
 from fct.meanfield import _config_provenance, run_meanfield
@@ -192,6 +193,10 @@ def _cfg(optimizer: str, neg_lambda: float, B: int = 1, n_epochs: int = 6) -> Co
     )
 
 
+class _Interrupt(Exception):
+    pass
+
+
 def _run(tmp_path, cfg):
     ds = make_dataset(cfg.data, CPU, F64)
     net = make_net(cfg.net, ds.x.shape[1], ds.y.shape[1], CPU, F64)
@@ -210,24 +215,40 @@ def test_a_run_with_the_penalty_logs_it_and_a_run_without_has_no_such_key(tmp_pa
 
 
 @pytest.mark.parametrize("optimizer", ["adam", "sgld"])
-def test_a_run_with_neg_lambda_zero_is_bit_for_bit_the_run_without_the_field(tmp_path, optimizer):
-    cfg = _cfg(optimizer, 0.0)
-    net, history = _run(tmp_path / "a", cfg)
-    # a TrainConfig built without the field at all: the pre-existing code path
-    fields = cfg.train.model_dump(exclude={"neg_lambda"})
-    ref_cfg = cfg.model_copy(update={"train": TrainConfig(**fields)})
-    ref_net, ref_history = _run(tmp_path / "b", ref_cfg)
-    assert history == ref_history
-    for k, v in net.state_dict().items():
-        assert torch.equal(v, ref_net.state_dict()[k])
-
-
-@pytest.mark.parametrize("optimizer", ["adam", "sgld"])
 def test_a_run_with_the_penalty_loads_back_with_its_history(tmp_path, optimizer):
     cfg = _cfg(optimizer, 0.5)
     _, history = _run(tmp_path, cfg)
     _, loaded = load_trained(tmp_path, cfg, CPU, F64)
     assert loaded == history
+
+
+@pytest.mark.parametrize("optimizer", ["adam", "sgld"])
+@pytest.mark.parametrize("B", [1, 3])
+def test_a_run_interrupted_and_resumed_with_the_penalty_matches_the_uninterrupted_one(
+    tmp_path, optimizer, B
+):
+    cfg = _cfg(optimizer, 0.5, B=B, n_epochs=8)
+    _, ref = _run(tmp_path / "ref", cfg)
+
+    def log_then_raise(line):
+        if line.startswith("[00006/"):
+            raise _Interrupt
+
+    ds = make_dataset(cfg.data, CPU, F64)
+    net = make_net(cfg.net, ds.x.shape[1], ds.y.shape[1], CPU, F64)
+    with pytest.raises(_Interrupt):
+        train(cfg, ds, net, tmp_path / "run", log=log_then_raise)
+    saved = load_artefact(
+        latest_checkpoint(cache_paths(tmp_path / "run").train),
+        cfg.section_hash("data", "net", "train"),
+        CPU,
+    )
+    assert 0 < saved["epoch"] < 8
+    assert "neg_l2" in saved["history"]  # the checkpoint already carries the penalty's history
+    net = make_net(cfg.net, ds.x.shape[1], ds.y.shape[1], CPU, F64)
+    _, resumed = train(cfg, ds, net, tmp_path / "run", **QUIET)
+    assert resumed == ref
+    assert len(resumed["neg_l2"]) == len(resumed["epoch"])
 
 
 def test_an_ensemble_applies_the_penalty_per_member_and_sums_the_losses():

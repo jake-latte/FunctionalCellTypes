@@ -56,3 +56,11 @@ default-omitted `neg_lambda` like their siblings (test_config_constraints x3, te
 test_sgld, test_sgld_step_scale, test_spatial_prior); no pinned hash moved. After that edit those
 files plus test_exp_hashes, test_prior_convention and test_neg_penalty were rerun: 392 passed. The
 whole suite was not rerun after the edit.
+
+## Notes for T5 (not implemented)
+
+- LOW-1: the SGLD run-start stability check covers only the weight prior. For non-whitened SGLD
+  the negativity term's curvature limits the step: roughly N*lr*neg_lambda*P*lambda_max/(beta*D_in)
+  < 2 is unchecked, and there is no NaN guard, so a too-large neg_lambda diverges silently.
+- LOW-4: `neg_lambda` is not a shared field of `ExpConfig`, so an experiment cannot sweep or
+  preset it through exp.json yet.

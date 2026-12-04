@@ -247,7 +247,8 @@ def compute_loss(
         )
     h, z = net(x)
     mse = per_member(net, (y - z).square(), torch.mean)
-    rate_l2 = per_member(net, net.phi(h).square())
+    rates = net.phi(h)
+    rate_l2 = per_member(net, rates.square())
     weight_l2 = (type(net).weight_l2 if weight_penalty is None else weight_penalty)(net)
     if weight_l2.shape != mse.shape:
         raise ValueError(
@@ -257,7 +258,7 @@ def compute_loss(
     loss = 0.5 * net.N * mse + coefficients.prior * weight_l2 + coefficients.rate * rate_l2
     parts = {"mse": mse, "weight_l2": weight_l2, "rate_l2": rate_l2}
     if coefficients.neg > 0:
-        neg_l2 = per_member(net, torch.clamp(net.phi(h), max=0.0).square())
+        neg_l2 = per_member(net, torch.clamp(rates, max=0.0).square())
         loss = loss + coefficients.neg * neg_l2
         parts[_NEG_KEY] = neg_l2
     parts["loss"] = loss
@@ -593,16 +594,20 @@ def _to_host(value: Tensor) -> float | list[float]:
 
 def _history_keys(tc: TrainConfig) -> tuple[str, ...]:
     """The keys a run of `tc` logs, in the order of the loss parts."""
-    neg = (_NEG_KEY,) if tc.neg_lambda > 0 else ()
-    return (
-        _HISTORY_KEYS[:-1]
-        + neg
-        + _HISTORY_KEYS[-1:]
-        + (_SGLD_KEYS if tc.optimizer == "sgld" else ())
-    )
+    keys: list[str] = []
+    for key in _HISTORY_KEYS:
+        keys.append(key)
+        if key == "rate_l2" and tc.neg_lambda > 0:
+            keys.append(_NEG_KEY)
+    return tuple(keys) + (_SGLD_KEYS if tc.optimizer == "sgld" else ())
 
 
 def _record(history: History, epoch: int, parts: dict[str, float | list[float]]) -> None:
+    logged = {k for k in history if k != "epoch" and not k.startswith(MONITOR_PREFIX)}
+    if set(parts) != logged:  # the loss's penalty switch and the history's must agree
+        raise ValueError(
+            f"the loss parts {sorted(parts)} differ from the history keys {sorted(logged)}"
+        )
     history["epoch"].append(epoch)
     for key, value in parts.items():
         history[key].append(value)
