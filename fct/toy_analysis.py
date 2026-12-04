@@ -1,8 +1,8 @@
 """The toy model's predicted quantities (latex/article/appendix/toy.tex, "Introducing
 Symmetry") measured on a trained one-hidden-layer net of task 'toy'.
 
-Pure functions on torch tensors (no file I/O, no `Config`), except the two readers at the end
-(`toy_encoders`, `load_toy_run`). Conventions, with the toy task's data (`fct.tasks.toy`):
+Pure functions on torch tensors (no file I/O), except the two readers at the end
+(`toy_encoders`, `load_toy_run`); `prior_shift` reads numbers from a `Config`. Conventions, with the toy task's data (`fct.tasks.toy`):
 
   encoder        W (N, K) with h = W z + b: the effective first layer U / sqrt(D_in) of the
                  net (`toy_encoders`), so that h is exactly the pre-activation the net computes.
@@ -28,13 +28,19 @@ The measures, each a per-network estimator:
   sector weights   q^_a = tr(Q~_aa) / d_a = ||U~_a||_F^2 / d_a. toy.tex's optimum
                        Q* = (sum_b d_b sqrt(lambda_b + a_b^2) / v) sum_a q_a P_a,
                        q_a = 1 / sqrt(lambda_a + a_a^2)
-                   has Q~*_aa = const * q_a I_{d_a}, so q^_a = const * q_a, with lambda_a and
-                   a_a read from the data (`sector_data_stats`). The constant (it holds v, the
-                   readout norm) is fitted by least squares (`weight_ratios`); the ratios
-                   q^_a / (scale q_a) are predicted 1. The block anisotropy
-                   ||Q~_aa - q^_a I|| / ||Q~_aa|| is predicted 0 too.
-  rates            the fraction of samples with phi(h_i) >= 0, per neuron and over all.
-                   toy.tex's bias b_i* = s_S(-u_i) = sum_a a_a ||u~_{a,i}|| makes it 1.
+                   has Q~*_aa = const * q_a I_{d_a}, so q^_a = const * q_a, with lambda_a read
+                   from the data (`sector_data_stats`) and a_a the effective support
+                   (`effective_support`): on finite data a neuron's directional support is
+                   below the radius max_p ||z~_a||, which is kept as a reported alternative.
+                   The constant (it holds v, the readout norm) is fitted by least squares
+                   (`weight_ratios`); the ratios q^_a / (scale q_a) are predicted 1. The weight
+                   prior shifts C to C + shift I (`prior_shift`), optional. The block
+                   anisotropy ||Q~_aa - q^_a I|| / ||Q~_aa|| is predicted 0 too.
+  rates            the fraction of samples with phi(h_i) >= 0, per neuron, and overall over
+                   the active (not silent) neurons, with the lowest rate and the mean negative
+                   part. toy.tex's bias b_i* = s_S(-u_i) = sum_a a_a ||u~_{a,i}|| (radius a_a)
+                   makes it 1, and so does the data's own b_i^emp = max_p (-W z_p)_i; the
+                   trained b is reported against both.
   seeds            Q~_aa is predicted isotropic, so its principal frame is not what breaks
                    the symmetry. Two measures compare members (seeds) of one dataset (one S):
                    the largest principal angle between the top-r eigenvector subspaces of
@@ -55,13 +61,14 @@ from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
+import numpy as np
 import torch
 from torch import Tensor
 
 from fct.activations import get_phi
 from fct.config import Config, load_config, resolve_device, resolve_dtype
 from fct.data import Dataset, get_dataset
-from fct.model import effective_weights
+from fct.model import Net, effective_weights
 from fct.spectrum import member_mean_sem
 from fct.train import load_trained
 
@@ -73,14 +80,20 @@ ACTIVE_TOL = 1e-6
 # Delta apart overlap by exp(-kappa Delta^2 / 2), so kappa = 10 resolves about 25 degrees.
 KAPPA = 10.0
 
+# Directions over which `effective_support` averages the data's directional support.
+SUPPORT_DIRECTIONS = 1024
+
 # The scalar and per-sector fields of `ToyMeasures` that `summarise_members` averages.
 SUMMARY_FIELDS = (
     "off_block_mass",
     "mixing_summary",
     "weight_scale",
     "weight_ratios",
+    "weight_ratios_max",
     "block_anisotropy",
     "nonneg_overall",
+    "mean_negative",
+    "n_silent",
 )
 
 
@@ -198,7 +211,8 @@ def sector_weights(W: Tensor, sectors: Sectors) -> Tensor:
 
 def sector_block_anisotropy(W: Tensor, sectors: Sectors) -> Tensor:
     """(M,): ||Q~_aa - q^_a I||_F / ||Q~_aa||_F, 0 when the block is isotropic (always for
-    d_a = 1); NaN for a sector no neuron loads, whose q^_a = 0 already reports it."""
+    d_a = 1) and at most sqrt(1 - 1/d_a), reached by a rank-one block; NaN for a sector no
+    neuron loads, whose q^_a = 0 already reports it."""
 
     def anisotropy(block: Tensor) -> Tensor:
         gram = block.T @ block
@@ -226,14 +240,66 @@ def sector_data_stats(x: Tensor, sectors: Sectors) -> tuple[Tensor, Tensor]:
     return lambdas, radii
 
 
-def predicted_sector_weights(lambdas: Tensor, radii: Tensor) -> Tensor:
-    """toy.tex's q_a = 1 / sqrt(lambda_a + a_a^2) (M,), up to Q*'s overall constant."""
+def _unit_directions(d: int, n: int, seed: int, like: Tensor) -> Tensor:
+    """(n, d) directions uniform on the sphere, from numpy's PCG64 seeded with `seed`. Not from
+    torch: a torch generator seeded like the data (`fct.tasks.toy` draws the ball's Gaussian
+    directions from torch with data.seed) would replay the samples' own directions, and every
+    replayed direction would find a sample at the full radius."""
+    gaussian = np.random.default_rng(seed).standard_normal((n, d))
+    directions = torch.as_tensor(gaussian, dtype=like.dtype, device=like.device)
+    return torch.nn.functional.normalize(directions, dim=1)
+
+
+def effective_support(
+    x: Tensor, sectors: Sectors, n_directions: int = SUPPORT_DIRECTIONS, seed: int = 0
+) -> Tensor:
+    """(M,): a_a^eff = sqrt(mean_e s_a(e)^2), with s_a(e) = max_p e . z~_{a,p} the data's
+    directional support in sector a, over a fixed set of n_directions random unit e.
+
+    toy.tex's a_a enters through each neuron's support s(-u), which on P samples is below the
+    radius max_p ||z~_a||, more so as d_a grows (P = 1000 in the unit ball: 0.987, 0.968, 0.889
+    at d = 2, 3, 6). The energy charges a neuron with direction e the term s_a(e)^2 n^2, so its
+    average over directions is the mean square, and a_a^eff is its root. The directions are
+    fixed and random rather than the neurons' own, so the prediction is a property of the
+    data alone, the same for every network compared with it."""
+    if n_directions < 1:
+        raise ValueError(f"n_directions must be >= 1, got {n_directions}")
+
+    def support(block: Tensor) -> Tensor:
+        e = _unit_directions(block.shape[1], n_directions, seed, block)
+        return (block @ e.T).max(dim=0).values.square().mean().sqrt()
+
+    return torch.stack([support(b) for b in _sector_latents(x, sectors)])
+
+
+def predicted_sector_weights(lambdas: Tensor, radii: Tensor, shift: float = 0.0) -> Tensor:
+    """toy.tex's q_a = 1 / sqrt(lambda_a + a_a^2) (M,), up to Q*'s overall constant; with
+    `shift` (`prior_shift`), 1 / sqrt(lambda_a + a_a^2 + shift), the optimum for
+    C + shift I."""
     if lambdas.shape != radii.shape or lambdas.ndim != 1:
         raise ValueError(
             f"lambdas and radii must be (M,) each, got {tuple(lambdas.shape)} and "
             f"{tuple(radii.shape)}"
         )
-    return 1.0 / (lambdas + radii.square()).sqrt()
+    if shift < 0:
+        raise ValueError(f"the shift must be non-negative, got {shift}")
+    return 1.0 / (lambdas + radii.square() + shift).sqrt()
+
+
+def prior_shift(cfg: Config) -> float:
+    """The isotropic shift weight_lambda D_in / (rate_lambda P) that the weight prior adds to
+    toy.tex's C, in the units of the rate penalty.
+
+    `fct.train.compute_loss` has prior (weight_lambda / 2 beta) ||U||^2 and rate
+    (rate_lambda / 2 beta) sum_p ||phi(h_p)||^2. With U = sqrt(D_in) W and, for phi = id, the
+    rate sum_p ||h_p||^2 = P (tr(W Sigma W^T) + ||b||^2), the two together are
+    (rate_lambda P / 2 beta) (energy + shift tr Q): C becomes C + shift I. beta cancels. Exact
+    for phi = id only; the prior on V is the readout constraint and is not part of it.
+    ValueError for rate_lambda = 0 (no rate term to compare with)."""
+    tc = cfg.train
+    if tc.rate_lambda <= 0:
+        raise ValueError("train.rate_lambda is 0: the prior has no rate penalty to shift")
+    return tc.weight_lambda * cfg.data.D_in / (tc.rate_lambda * cfg.data.P)
 
 
 def weight_ratios(q_hat: Tensor, q_pred: Tensor) -> tuple[float, Tensor]:
@@ -251,6 +317,15 @@ def weight_ratios(q_hat: Tensor, q_pred: Tensor) -> tuple[float, Tensor]:
 
 
 # ------------------------------------------------------------------------------------ rates
+def active_neurons(W: Tensor, active_tol: float = ACTIVE_TOL) -> Tensor:
+    """(N,) bool: neurons whose squared loading ||w_i||^2 is above active_tol times the
+    largest. A silent neuron's rate is its constant bias, whose sign carries no information."""
+    if W.ndim != 2:
+        raise ValueError(f"the encoder must have shape (N, K), got {tuple(W.shape)}")
+    energy = W.square().sum(dim=1)
+    return energy > active_tol * energy.max()
+
+
 def hidden_rates(W: Tensor, b: Tensor | None, x: Tensor, phi: Callable[[Tensor], Tensor]) -> Tensor:
     """phi(h) (P, N), h = x W^T + b."""
     if W.ndim != 2:
@@ -265,12 +340,34 @@ def hidden_rates(W: Tensor, b: Tensor | None, x: Tensor, phi: Callable[[Tensor],
     return phi(h)
 
 
-def nonneg_fraction(rates: Tensor) -> tuple[Tensor, float]:
-    """(per neuron (N,), overall): the fraction of samples with phi(h) >= 0."""
+def _check_rates(rates: Tensor, active: Tensor | None) -> Tensor:
+    """The active mask (all True when None), checked against rates (P, N)."""
     if rates.ndim != 2:
         raise ValueError(f"rates must have shape (P, N), got {tuple(rates.shape)}")
+    if active is None:
+        return torch.ones(rates.shape[1], dtype=torch.bool, device=rates.device)
+    if active.shape != (rates.shape[1],) or active.dtype != torch.bool:
+        raise ValueError(f"active must be a bool (N = {rates.shape[1]},) mask")
+    if not active.any():
+        raise ValueError("no neuron is active: the rate measures are undefined")
+    return active
+
+
+def nonneg_fraction(rates: Tensor, active: Tensor | None = None) -> tuple[Tensor, float]:
+    """(per neuron (N,), overall): the fraction of samples with phi(h) >= 0, per neuron for
+    every neuron, overall the mean over the `active` neurons (all when None)."""
+    active = _check_rates(rates, active)
     per = (rates >= 0).to(rates.dtype).mean(dim=0)
-    return per, per.mean().item()
+    return per, per[active].mean().item()
+
+
+def negativity(rates: Tensor, active: Tensor | None = None) -> tuple[float, float, float]:
+    """(lowest rate, mean negative part, relative) over samples and the `active` neurons: the
+    minimum of phi(h), the mean of max(-phi(h), 0), and that mean over the mean |phi(h)|."""
+    active = _check_rates(rates, active)
+    kept = rates[:, active]
+    mean_negative = (-kept).clamp(min=0.0).mean()
+    return kept.min().item(), mean_negative.item(), (mean_negative / kept.abs().mean()).item()
 
 
 def predicted_bias(norms: Tensor, radii: Tensor) -> Tensor:
@@ -283,10 +380,27 @@ def predicted_bias(norms: Tensor, radii: Tensor) -> Tensor:
     return norms @ radii
 
 
+def required_bias(W: Tensor, x: Tensor) -> Tensor:
+    """b_i^emp = max_p (-x W^T)_{p,i} (N,): the smallest bias that keeps neuron i's
+    pre-activation non-negative on the data themselves."""
+    return -hidden_rates(W, None, x, lambda h: h).min(dim=0).values
+
+
+def _bias_ratio(b: Tensor, reference: Tensor, active: Tensor) -> Tensor:
+    """b_i / reference_i for active neurons, NaN for silent ones."""
+    ratio = b / reference.where(active, torch.ones_like(reference))
+    return ratio.where(active, torch.full_like(ratio, math.nan))
+
+
 # --------------------------------------------------------------------------- one network
 @dataclass(frozen=True)
 class ToyMeasures:
-    """Every measure of one network (module docstring); (N,) per neuron, (M,) per sector."""
+    """Every measure of one network (module docstring); (N,) per neuron, (M,) per sector.
+
+    The prediction is q_a from the effective support (`effective_support`), shifted by
+    `shift`; the `_max` fields are the same with the support radius. `shift_fraction` is
+    shift / min_a (lambda_a + a_a^eff^2), the size of the prior's correction. The bias ratios
+    are b_i / b_i* and b_i / b_i^emp (None without a bias; NaN for silent neurons)."""
 
     off_block_mass: float
     mixing: Tensor
@@ -295,12 +409,24 @@ class ToyMeasures:
     block_anisotropy: Tensor
     lambdas: Tensor
     radii: Tensor
+    radii_eff: Tensor
+    shift: float
+    shift_fraction: float
     predicted_weights: Tensor
     weight_scale: float
     weight_ratios: Tensor
+    predicted_weights_max: Tensor
+    weight_ratios_max: Tensor
+    n_silent: int
     nonneg_per_neuron: Tensor
     nonneg_overall: float
+    min_rate: float
+    mean_negative: float
+    relative_negative: float
     predicted_bias: Tensor
+    required_bias: Tensor
+    bias_ratio_predicted: Tensor | None
+    bias_ratio_required: Tensor | None
 
 
 def toy_measures(
@@ -309,16 +435,24 @@ def toy_measures(
     x: Tensor,
     sectors: Sectors,
     phi: Callable[[Tensor], Tensor],
+    shift: float = 0.0,
     active_tol: float = ACTIVE_TOL,
 ) -> ToyMeasures:
     """The measures of one network (encoder W (N, K), hidden bias b (N,) or None) on the data
-    x (P, K), with lambda_a and a_a read from x."""
+    x (P, K), with lambda_a and the supports read from x and the prediction shifted by `shift`
+    (`prior_shift` of the run's config, 0 for toy.tex's own C)."""
     norms = loading_norms(W, sectors)
+    active = active_neurons(W, active_tol)
     lambdas, radii = sector_data_stats(x, sectors)
+    radii_eff = effective_support(x, sectors)
     q_hat = sector_weights(W, sectors)
-    q_pred = predicted_sector_weights(lambdas, radii)
+    q_pred = predicted_sector_weights(lambdas, radii_eff, shift)
+    q_pred_max = predicted_sector_weights(lambdas, radii, shift)
     scale, ratios = weight_ratios(q_hat, q_pred)
-    per, overall = nonneg_fraction(hidden_rates(W, b, x, phi))
+    rates = hidden_rates(W, b, x, phi)
+    per, overall = nonneg_fraction(rates, active)
+    lowest, mean_negative, relative = negativity(rates, active)
+    b_star, b_emp = predicted_bias(norms, radii), required_bias(W, x)
     return ToyMeasures(
         off_block_mass=off_block_mass(W, sectors),
         mixing=cross_sector_mixing(norms, active_tol),
@@ -327,12 +461,24 @@ def toy_measures(
         block_anisotropy=sector_block_anisotropy(W, sectors),
         lambdas=lambdas,
         radii=radii,
+        radii_eff=radii_eff,
+        shift=shift,
+        shift_fraction=shift / (lambdas + radii_eff.square()).min().item(),
         predicted_weights=q_pred,
         weight_scale=scale,
         weight_ratios=ratios,
+        predicted_weights_max=q_pred_max,
+        weight_ratios_max=weight_ratios(q_hat, q_pred_max)[1],
+        n_silent=int((~active).sum()),
         nonneg_per_neuron=per,
         nonneg_overall=overall,
-        predicted_bias=predicted_bias(norms, radii),
+        min_rate=lowest,
+        mean_negative=mean_negative,
+        relative_negative=relative,
+        predicted_bias=b_star,
+        required_bias=b_emp,
+        bias_ratio_predicted=None if b is None else _bias_ratio(b, b_star, active),
+        bias_ratio_required=None if b is None else _bias_ratio(b, b_emp, active),
     )
 
 
@@ -372,6 +518,12 @@ def sector_frame(W: Tensor, sectors: Sectors, sector: int) -> tuple[Tensor, Tens
     return mu.flip(0), vectors.flip(1)
 
 
+def _loads(block: Tensor, W: Tensor, active_tol: float = ACTIVE_TOL) -> bool:
+    """Whether a sector block of W carries more than active_tol of W's squared loading: an
+    unloaded block is zero only up to the round-off of the rotation by S."""
+    return bool(block.square().sum() > active_tol * W.square().sum())
+
+
 def _largest_principal_angle(a: Tensor, b: Tensor) -> Tensor:
     """The largest principal angle between the column spans of orthonormal a, b (d, r):
     atan2(||(I - a a^T) b||_2, sigma_min(a^T b)), accurate near 0 and near pi / 2 alike."""
@@ -383,10 +535,14 @@ def _largest_principal_angle(a: Tensor, b: Tensor) -> Tensor:
 def frame_angles(W_a: Tensor, W_b: Tensor, sectors: Sectors, r: int = 1) -> Tensor:
     """(M,): per sector, the largest principal angle (in [0, pi / 2]) between the top-r
     eigenvector subspaces of Q~_aa of two networks; 0 for a sector with d_a <= r, whose
-    subspace is the whole sector. For d_a = 2, r = 1 it is the rotation angle between the two
-    frames, folded mod pi into [0, pi / 2]."""
+    subspace is the whole sector; NaN for a sector one of them does not load. For d_a = 2,
+    r = 1 it is the rotation angle between the two frames, folded mod pi into [0, pi / 2]."""
+
+    blocks_a, blocks_b = sector_loadings(W_a, sectors), sector_loadings(W_b, sectors)
 
     def angle(sector: int, d: int) -> Tensor:
+        if not (_loads(blocks_a[sector], W_a) and _loads(blocks_b[sector], W_b)):
+            return torch.full((), math.nan, dtype=W_a.dtype, device=W_a.device)
         if d <= r:
             return torch.zeros((), dtype=W_a.dtype, device=W_a.device)
         top_a = sector_frame(W_a, sectors, sector)[1][:, :r]
@@ -435,7 +591,7 @@ def loading_similarity(
         raise ValueError(f"kappa must be positive, got {kappa}")
 
     def similarity(a: Tensor, b: Tensor) -> Tensor:
-        if a.square().sum() == 0 or b.square().sum() == 0:
+        if not (_loads(a, W_a, active_tol) and _loads(b, W_b, active_tol)):
             return torch.full((), math.nan, dtype=a.dtype, device=a.device)
         da, db = _active_directions(a, active_tol), _active_directions(b, active_tol)
         cross = _kernel_mean(da, db, kappa)
@@ -484,7 +640,7 @@ def toy_sectors(dataset: Dataset) -> Sectors:
     return Sectors(S=extras["S"], dims=tuple(int(d) for d in extras["sector_dims"].tolist()))
 
 
-def toy_encoders(net) -> tuple[Tensor, Tensor | None]:
+def toy_encoders(net: Net) -> tuple[Tensor, Tensor | None]:
     """(W (B, N, K), b (B, N) or None) of a trained one-hidden-layer `MLP` (B = 1) or
     `EnsembleMLP`: W = U / sqrt(D_in), the effective first layer, so h = W z + b is the
     net's pre-activation. Detached. ValueError for L != 1."""
@@ -508,12 +664,13 @@ class ToyRun:
     sectors: Sectors
     phi: Callable[[Tensor], Tensor]
     cfg: Config
+    shift: float | None  # `prior_shift`, None without a rate penalty
 
 
 def load_toy_run(cache_dir: Path | str) -> ToyRun:
     """Read the trained run in CACHE_DIR (config.json, data/dataset.pt, train/final.pt).
-    ValueError, before reading any weights, for a run that is not of task 'toy' or not
-    L = 1."""
+    ValueError, before reading any weights, for a run that is not of task 'toy', not L = 1,
+    or has a spatial weight prior."""
     cache_dir = Path(cache_dir)
     cfg = load_config(cache_dir / "config.json")
     if cfg.data.task != "toy":
@@ -522,7 +679,13 @@ def load_toy_run(cache_dir: Path | str) -> ToyRun:
         raise ValueError(
             f"the toy analysis needs a one-hidden-layer net (L = 1), got L = {cfg.net.L}"
         )
+    if cfg.spatial is not None:
+        raise ValueError(
+            f"the run in {cache_dir} has a spatial weight prior; the toy analysis (and its "
+            "prior shift) assumes the plain weight L2 norm"
+        )
     dataset = get_dataset(cache_dir, cfg)
     net, _ = load_trained(cache_dir, cfg, resolve_device(cfg), resolve_dtype(cfg.dtype))
     W, b = toy_encoders(net)
-    return ToyRun(W, b, dataset, toy_sectors(dataset), get_phi(cfg.net.phi), cfg)
+    shift = prior_shift(cfg) if cfg.train.rate_lambda > 0 else None
+    return ToyRun(W, b, dataset, toy_sectors(dataset), get_phi(cfg.net.phi), cfg, shift)

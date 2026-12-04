@@ -6,6 +6,7 @@ coordinates by W = U~ S^T, so the measures have to undo a random S to recover th
 
 import math
 
+import numpy as np
 import pytest
 import torch
 
@@ -14,17 +15,22 @@ from fct.config import Config, DataConfig, save_config
 from fct.data import make_dataset
 from fct.toy_analysis import (
     Sectors,
+    active_neurons,
     cross_sector_mixing,
+    effective_support,
     frame_angles,
     hidden_rates,
     load_toy_run,
     loading_norms,
     loading_similarity,
     mixing_summary,
+    negativity,
     nonneg_fraction,
     off_block_mass,
     predicted_bias,
     predicted_sector_weights,
+    prior_shift,
+    required_bias,
     sector_block_anisotropy,
     sector_data_stats,
     sector_gram,
@@ -342,8 +348,8 @@ def test_predicted_bias_is_the_support_function():
 
 # ---------------------------------------------------------------------------- a whole network
 def test_toy_measures_of_the_predicted_solution():
-    """The toy solution itself (q_a = 1/sqrt(lambda_a + a_a^2), b = s(-u)) gives every
-    predicted value."""
+    """The toy solution itself (q_a = 1/sqrt(lambda_a + a_a^2) with the effective support,
+    b = s(-u) with the support radius) gives every predicted value."""
     sec = _sectors((2, 1), seed=16)
     gen = torch.Generator().manual_seed(2)
     blocks = torch.cat(
@@ -356,7 +362,7 @@ def test_toy_measures_of_the_predicted_solution():
     )
     x = blocks @ sec.S.T
     lambdas, radii = sector_data_stats(x, sec)
-    q = predicted_sector_weights(lambdas, radii)
+    q = predicted_sector_weights(lambdas, effective_support(x, sec))
     W = _to_data(_disentangled((2, 1), (5 * q).tolist()), sec)
     b = predicted_bias(loading_norms(W, sec), radii)
     m = toy_measures(W, b, x, sec, ID)
@@ -367,8 +373,180 @@ def test_toy_measures_of_the_predicted_solution():
     torch.testing.assert_close(m.sector_weights, 5 * q)
     torch.testing.assert_close(m.lambdas, lambdas)
     torch.testing.assert_close(m.radii, radii)
-    assert m.nonneg_overall == 1.0
+    torch.testing.assert_close(m.radii_eff, effective_support(x, sec))
+    torch.testing.assert_close(m.predicted_weights_max, predicted_sector_weights(lambdas, radii))
+    # the max-radius prediction is a different, reported alternative
+    assert not torch.allclose(m.weight_ratios_max, torch.ones(2, dtype=F64))
+    assert m.shift == 0.0 and m.shift_fraction == 0.0
+    assert m.nonneg_overall == 1.0 and m.n_silent == 1
+    assert m.min_rate >= 0.0 and m.mean_negative == 0.0
     assert m.mixing.shape == m.nonneg_per_neuron.shape == (W.shape[0],)
+    # the trained bias against toy.tex's b* and against the bias the data require
+    active = active_neurons(W)
+    torch.testing.assert_close(
+        m.bias_ratio_predicted[active], torch.ones(int(active.sum()), dtype=F64)
+    )
+    assert bool(torch.isnan(m.bias_ratio_predicted[~active]).all())
+    assert bool((m.bias_ratio_required[active] >= 1.0).all())
+    torch.testing.assert_close(m.required_bias, required_bias(W, x))
+
+
+def test_toy_measures_without_bias_has_no_bias_ratios():
+    sec = _sectors((1, 1), seed=19)
+    W = _to_data(torch.tensor([[1.0, 0.0], [0.0, 1.0]], dtype=F64), sec)
+    m = toy_measures(W, None, _grid_latents(sec), sec, ID)
+    assert m.bias_ratio_predicted is None and m.bias_ratio_required is None
+    assert m.nonneg_overall == 0.5
+
+
+# ----------------------------------------------------------------- finite-sample support
+def _ball_directional_support(d: int, P: int) -> float:
+    """sqrt E[(max_p e.z_p)^2] for P points uniform in the unit d-ball and a fixed unit e: the
+    projection e.z has density proportional to (1 - t^2)^((d - 1) / 2) on [-1, 1]."""
+    t = np.linspace(-1.0, 1.0, 400_001)
+    cdf = np.cumsum((1 - t**2) ** ((d - 1) / 2))
+    cdf /= cdf[-1]
+    density = np.gradient(cdf**P, t)
+    return float(np.sqrt(np.trapezoid(t**2 * density, t)))
+
+
+@pytest.mark.parametrize(("d", "expected"), [(2, 0.9873), (3, 0.9676), (6, 0.8885)])
+def test_effective_support_is_the_finite_sample_directional_support(d, expected):
+    from fct.tasks import _uniform_ball
+
+    P = 1000
+    assert _ball_directional_support(d, P) == pytest.approx(expected, abs=2e-4)
+    sec = _sectors((d, 1), seed=20)
+    # sector 0 a ball, sector 1 the interval [-1, 1], whose support is its two end points
+    gen = torch.Generator().manual_seed(d)
+    blocks = torch.cat(
+        [_uniform_ball(d, 1.0, P, gen, F64), 2 * torch.rand(P, 1, dtype=F64, generator=gen) - 1],
+        dim=1,
+    )
+    x = blocks @ sec.S.T
+    eff = effective_support(x, sec)
+    # the spread across data seeds is about 0.002 at every d
+    assert eff[0].item() == pytest.approx(expected, abs=0.01)
+    # a 1-d sector's directions are +-1: the rms of max z and max -z, in some proportion
+    top, bottom = blocks[:, -1].max(), -blocks[:, -1].min()
+    assert eff[1].item() == pytest.approx(((top**2 + bottom**2) / 2).sqrt().item(), rel=0.02)
+    _, radii = sector_data_stats(x, sec)
+    assert radii[0].item() > eff[0].item()
+    torch.testing.assert_close(effective_support(x, sec), eff)  # deterministic
+
+
+def test_effective_support_does_not_share_the_datas_random_stream():
+    """Directions drawn from torch's generator with the data's own seed would reproduce sample
+    points, and the support would come out near the radius (0.92 instead of 0.89 at d = 6)."""
+    from fct.tasks import _uniform_ball
+
+    sec = Sectors(S=torch.eye(6, dtype=F64), dims=(6,))
+    for seed in (0, 1):
+        z = _uniform_ball(6, 1.0, 1000, torch.Generator().manual_seed(seed), F64)
+        assert effective_support(z, sec, seed=seed).item() == pytest.approx(0.8885, abs=0.01)
+
+
+def test_required_bias_is_the_largest_negative_drive():
+    sec = _sectors((1, 1), seed=21)
+    x = _grid_latents(sec)
+    W = _to_data(torch.tensor([[1.0, 0.0], [0.0, -2.0], [0.0, 0.0]], dtype=F64), sec)
+    b = required_bias(W, x)
+    torch.testing.assert_close(b, torch.tensor([0.99, 1.98, 0.0], dtype=F64))
+    assert nonneg_fraction(hidden_rates(W, b, x, ID))[1] == 1.0
+
+
+# ------------------------------------------------------------ the prior's isotropic shift
+def test_the_prior_shift_moves_the_prediction_isotropically():
+    lambdas = torch.tensor([1.0, 0.25], dtype=F64)
+    radii = torch.tensor([1.0, 0.5], dtype=F64)
+    q = predicted_sector_weights(lambdas, radii, shift=0.5)
+    torch.testing.assert_close(q, torch.tensor([1 / math.sqrt(2.5), 1.0], dtype=F64))
+
+
+def test_prior_shift_is_weight_lambda_D_in_over_rate_lambda_P():
+    cfg = Config(
+        data=_toy_data_cfg(P=200),
+        net={"N": 4, "L": 1, "bias": True},
+        train={"weight_lambda": 1e-3, "rate_lambda": 0.05},
+    )
+    assert prior_shift(cfg) == pytest.approx(1e-3 * 3 / (0.05 * 200))
+    no_rate = cfg.model_copy(update={"train": cfg.train.model_copy(update={"rate_lambda": 0.0})})
+    with pytest.raises(ValueError, match="rate_lambda"):
+        prior_shift(no_rate)
+
+
+def test_the_prior_shift_is_the_weight_prior_in_units_of_the_rate_penalty():
+    """The derivation checked against compute_loss: for phi = id and one neuron loading a
+    1-d sector, weight prior + rate penalty = rate/2 * P * w^2 * (lambda_a + shift)."""
+    from fct.model import MLP
+    from fct.train import compute_loss, loss_coefficients
+
+    cfg = Config(
+        data=_toy_data_cfg(P=50),
+        net={"N": 2, "L": 1, "phi": "id", "bias": True},
+        train={"weight_lambda": 0.3, "rate_lambda": 0.7},
+    )
+    ds = make_dataset(cfg.data, CPU, F64)
+    sec = toy_sectors(ds)
+    lambdas, _ = sector_data_stats(ds.x, sec)
+    w = 0.8
+    U = torch.zeros(2, 3, dtype=F64)
+    U[0] = math.sqrt(3) * w * sec.S[:, 2]  # W = U / sqrt(D_in) loads sector 1 with norm w
+    net = MLP.from_weights(
+        U,
+        [],
+        torch.zeros(2, 3, dtype=F64),
+        1.0,
+        ID,
+        b=torch.zeros(1, 2, dtype=F64),
+        c=torch.zeros(3, dtype=F64),
+    )
+    coeff = loss_coefficients(cfg.train)
+    _, parts = compute_loss(net, ds.x, torch.zeros_like(ds.y), coeff)
+    penalty = coeff.prior * parts["weight_l2"] + coeff.rate * parts["rate_l2"]
+    expected = 0.7 / 2 * 50 * w**2 * (lambdas[1].item() + prior_shift(cfg))
+    assert penalty.item() == pytest.approx(expected)
+
+
+# ----------------------------------------------------------- silent neurons and rates
+def test_silent_neurons_are_left_out_of_the_nonneg_fraction_and_counted():
+    sec = _sectors((1, 1), seed=22)
+    x = _grid_latents(sec)
+    u = torch.tensor([[1.0, 0.0], [0.0, 1.0], [0.0, 0.0], [0.0, 0.0]], dtype=F64)
+    W = _to_data(u, sec)
+    b = torch.tensor([0.5, 1.0, 1e-9, -1e-9], dtype=F64)
+    active = active_neurons(W)
+    assert active.tolist() == [True, True, False, False]
+    per, overall = nonneg_fraction(hidden_rates(W, b, x, ID), active)
+    torch.testing.assert_close(per, torch.tensor([0.75, 1.0, 1.0, 0.0], dtype=F64))
+    assert overall == pytest.approx(1.75 / 2)
+    m = toy_measures(W, b, x, sec, ID)
+    assert m.n_silent == 2 and m.nonneg_overall == pytest.approx(1.75 / 2)
+
+
+def test_negativity_reports_the_size_of_negative_rates():
+    rates = torch.tensor([[1.0, -0.5, -9.0], [3.0, 0.5, 9.0]], dtype=F64)
+    active = torch.tensor([True, True, False])
+    lowest, mean_negative, relative = negativity(rates, active)
+    assert lowest == -0.5
+    assert mean_negative == pytest.approx(0.5 / 4)
+    assert relative == pytest.approx(0.5 / 5.0)
+
+
+def test_frame_angles_are_nan_for_a_sector_a_member_does_not_load():
+    sec = _sectors((2, 2), seed=23)
+    a = _to_data(torch.tensor([[2.0, 0.0, 1.0, 0.0], [0.0, 1.0, 0.0, 3.0]], dtype=F64), sec)
+    b = _to_data(torch.tensor([[2.0, 0.0, 0.0, 0.0], [0.0, 1.0, 0.0, 0.0]], dtype=F64), sec)
+    angles = frame_angles(a, b, sec)
+    assert angles[0].item() == pytest.approx(0.0, abs=1e-7)
+    assert math.isnan(angles[1].item())
+    assert math.isnan(loading_similarity(a, b, sec)[1].item())
+
+
+def test_anisotropy_is_largest_for_a_rank_one_block():
+    sec = _sectors((3,), seed=24)
+    W = _to_data(torch.tensor([[0.0, 2.0, 0.0]], dtype=F64), sec)
+    assert sector_block_anisotropy(W, sec).item() == pytest.approx(math.sqrt(1 - 1 / 3))
 
 
 def test_summarise_members_gives_mean_and_standard_error():
@@ -482,6 +660,24 @@ def test_toy_encoders_refuse_a_deep_net(tmp_path):
     with pytest.raises(ValueError, match="L = 1"):
         toy_encoders(net)
     with pytest.raises(ValueError, match="L = 1"):
+        load_toy_run(tmp_path)
+
+
+def test_load_toy_run_reports_the_prior_shift(tmp_path):
+    cfg, _, _ = _train_toy(tmp_path)
+    assert load_toy_run(tmp_path).shift == pytest.approx(prior_shift(cfg))
+
+
+def test_load_toy_run_refuses_a_spatial_prior_run(tmp_path):
+    cfg = Config(
+        data=_toy_data_cfg(),
+        net={"N": 4, "L": 1},
+        spatial={},
+        dtype="float64",
+        device="cpu",
+    )
+    save_config(cfg, tmp_path / "config.json")
+    with pytest.raises(ValueError, match="spatial"):
         load_toy_run(tmp_path)
 
 

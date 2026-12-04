@@ -39,17 +39,55 @@ Item T4 of docs/issues/toy-program.md. Module `fct/toy_analysis.py`, tests
        Q* = (sum_b d_b sqrt(lambda_b + a_b^2) / v) sum_a q_a P_a,   q_a = 1 / sqrt(lambda_a + a_a^2).
 
    So Q~*_aa = const * q_a I_{d_a}. The brief's formula agrees with toy.tex.
-   - lambda_a and a_a are empirical, from the training data: lambda_a = mean_p ||z~_a||^2 / d_a
-     (no mean subtracted, since the latents are zero-mean by construction) and
-     a_a = max_p ||z~_a||.
+   - lambda_a is empirical: lambda_a = mean_p ||z~_a||^2 / d_a (no mean subtracted, since the
+     latents are zero-mean by construction).
+   - a_a is by default the **effective support** (`effective_support`):
+     a_a^eff = sqrt(mean_e s_a(e)^2), where s_a(e) = max_p e . z~_a is the data's directional
+     support.
+     - Why: toy.tex's a_a enters through each neuron's s(-u). On P samples this is below the
+       radius max_p ||z~_a||, more so as d grows. For P = 1000 in the unit ball, the analytic
+       values are 0.987, 0.968 and 0.889 at d = 2, 3 and 6.
+     - Why the mean square: the energy charges a neuron of direction e with s_a(e)^2 n^2, so
+       the average over directions is a mean square, and a_a^eff is its root. It agrees with
+       the mean to 1e-3.
+     - Which directions: a fixed set of 1024 random directions, not the neurons' own. The
+       prediction is then a property of the data alone, the same for every network compared
+       with it.
+     - The directions come from numpy's PCG64, not torch. The toy task draws the ball's
+       Gaussian directions from torch with data.seed, so a torch generator with a matching
+       seed would replay sample directions. Each replayed direction finds a sample at the
+       full radius: 0.92 instead of 0.89 at d = 6. A test covers this.
+   - The max-radius prediction is kept as a reported alternative (`predicted_weights_max`,
+     `weight_ratios_max`).
+   - Optional isotropic shift (`prior_shift`, `toy_measures(shift=...)`):
+     C -> C + shift I, with shift = weight_lambda D_in / (rate_lambda P).
+     - Derivation: compute_loss has the prior (weight_lambda/2beta) ||U||^2 and the rate
+       (rate_lambda/2beta) sum_p ||phi(h_p)||^2. With U = sqrt(D_in) W and phi = id, the rate
+       is P (tr(W Sigma W^T) + ||b||^2). So prior + rate = (rate_lambda P/2beta)
+       (energy + shift tr Q), and beta cancels.
+     - Checked against compute_loss in a test.
+     - Exact for phi = id only. The prior on V is the readout constraint and is not part of
+       it.
+     - `shift_fraction` = shift / min_a (lambda_a + a_a^eff^2) reports its size.
+     - `load_toy_run` returns the run's shift (None when rate_lambda = 0).
    - The constant (it holds v = ||V||_F^2) is fitted by least squares,
      scale = q^ . q / q . q. The reported ratios are q^_a / (scale q_a), each predicted 1.
    - Also reported is the block anisotropy ||Q~_aa - q^_a I||_F / ||Q~_aa||_F, predicted 0
-     (Q* is isotropic in each sector). It is NaN for an unloaded sector, whose q^_a = 0
-     already flags it.
-4. **Non-negative rates**: the fraction of samples with phi(h_i) >= 0, h = x W^T + b, per
-   neuron and overall. Also reported is toy.tex's bias b_i* = s_S(-u_i) = sum_a a_a ||u~_{a,i}||
-   (`predicted_bias`), with which every rate is non-negative on the data (tested).
+     (Q* is isotropic in each sector). Its maximum is sqrt(1 - 1/d_a), reached by a rank-one
+     block. It is NaN for an unloaded sector, whose q^_a = 0 already flags it.
+4. **Non-negative rates**: the fraction of samples with phi(h_i) >= 0, h = x W^T + b.
+   - It is given per neuron. The overall value is taken over the active neurons only:
+     silent neurons (||w_i||^2 below 1e-6 of the largest) are left out, since a silent
+     neuron's rate is its constant bias, whose sign is arbitrary. Their count is reported
+     (`n_silent`).
+   - The size of the negativity is reported too (`negativity`): the lowest rate, the mean
+     negative part mean max(-phi, 0), and that mean over mean |phi|.
+   - The trained b is compared with two biases, as per-neuron ratios (NaN for silent
+     neurons, None without a bias):
+     - toy.tex's b_i* = s_S(-u_i) = sum_a a_a ||u~_{a,i}|| with the radius
+       (`predicted_bias`);
+     - the bias the data require, b_i^emp = max_p (-x W^T)_{p,i} (`required_bias`).
+     Both make every rate non-negative (tested).
 5. **Across seeds** (`seed_comparison`, members of one dataset, so one S). These are pairwise
    (B, B, M) matrices.
    - Frame angle: the largest principal angle between the top-r eigenvector subspaces of
@@ -57,7 +95,7 @@ Item T4 of docs/issues/toy-program.md. Module `fct/toy_analysis.py`, tests
      [0, pi/2]. For d_a = 2, r = 1 it is the rotation angle mod pi. Each member's frame gap
      (mu_r - mu_{r+1}) / mu_1 is reported alongside. **Caveat:** Q~_aa is predicted
      isotropic, so at the optimum its frame is undefined, and the angle is then noise. Read it
-     only where the gap is clearly above 0.
+     only where the gap is clearly above 0. NaN when either member does not load the sector.
    - Loading similarity, which needs no anisotropy. It uses unit directions e_i, weights
      w_i = n_{a,i}^2 and the kernel k = exp(kappa (e . e' - 1)), with kappa = 10 (about 25
      degrees):
@@ -73,8 +111,8 @@ Item T4 of docs/issues/toy-program.md. Module `fct/toy_analysis.py`, tests
 Ensembles: `toy_encoders` and `load_toy_run` always return a member axis, W (B, N, K) and
 b (B, N), with B = 1 for a single net. `summarise_members` gives the mean and SE
 (`fct.spectrum.member_mean_sem`, std ddof 1 / sqrt B, B >= 2) of the off-block mass, the
-mixing summary, the weight scale and ratios, the block anisotropy and the overall
-non-negative fraction.
+mixing summary, the weight scale and both sets of ratios, the block anisotropy, the overall
+non-negative fraction, the mean negative part and the silent count.
 
 Refusals:
 - a non-toy dataset (`toy_sectors`) and a non-toy run (`load_toy_run`, before reading any
@@ -83,9 +121,12 @@ Refusals:
 - inconsistent shapes of W, b and x;
 - a non-orthogonal S, or sector dims that do not sum to K;
 - a zero encoder, for the off-block mass and the mixing summary;
+- a spatial-prior run (`load_toy_run`): the analysis and its shift assume the plain weight
+  L2 norm;
+- prior_shift with rate_lambda = 0;
 - a seed comparison of fewer than 2 members.
 
-## Synthetic ground truth (tests/test_toy_analysis.py, 33 tests)
+## Synthetic ground truth (tests/test_toy_analysis.py, 48 tests)
 
 Every encoder is built in the sector basis and rotated by a random S, so the measures must
 undo S.
@@ -114,15 +155,30 @@ undo S.
   (lambda, a) and b* = sum_a a_a n_a are checked by hand.
 - The predicted solution itself (q = 5 q_pred, b = b*) gives every predicted value.
   `summarise_members` gives the mean and SE.
+- Finite-sample support. For a uniform ball with P = 1000 at d = 2, 3 and 6, a_eff matches
+  the analytic sqrt E[(max_p e.z)^2] (0.9873, 0.9676, 0.8885; the projection density is
+  proportional to (1 - t^2)^((d-1)/2)) within 0.01, where the seed spread is 0.002. It is
+  below the radius, deterministic, and right for a 1-d sector. It is unaffected by a data
+  seed equal to its own.
+- `required_bias` is checked by hand and gives non-negative rates.
+- The prior shift: q = 1/sqrt(lambda + a^2 + shift) by hand; prior_shift's formula; and
+  prior + rate from `compute_loss` = rate/2 P w^2 (lambda + shift) for one neuron.
+- Silent neurons at b = +-1e-9: left out of the overall fraction (1.75/2) and counted (2).
+  `negativity` is checked by hand.
+- frame_angles and loading_similarity give NaN for an unloaded sector. A rank-one block
+  reaches the anisotropy maximum sqrt(1 - 1/3).
 - Readers. A 3-epoch toy run (phi id, bias, B = 2):
   - `toy_encoders` reproduces the forward pass's H for each member;
   - `load_toy_run` reads it back;
-  - an L = 2 run and a linear_teacher run are refused.
+  - an L = 2 run, a linear_teacher run and a spatial-prior run are refused;
+  - the run's shift equals prior_shift(cfg).
 
 ## Results
 
-- tests/test_toy_analysis.py: 33 passed. `ruff check` and `ruff format --check`: clean.
-- Full suite, serial, at 421bb5e (tmp/full.log): 4085 passed, 16 warnings in 1656.51s.
+- Review round 1: tests/test_toy_analysis.py, test_toy_task.py and test_net_bias.py give
+  100 passed. `ruff check` and `ruff format --check` on fct and tests: clean. The full suite
+  is left to the merge.
+- Round 0 full suite, serial, at 421bb5e (tmp/full.log): 4085 passed, 16 warnings in 1656.51s.
 
 Exploratory runs, not committed and not a results note:
 - Setup: dims (2, 2), radii (1, 0.5), N = 32, B = 3, P = 1000, phi id, bias, neg_lambda 1,
@@ -135,6 +191,14 @@ Exploratory runs, not committed and not a results note:
     block-diagonal;
   - similarities between seeds (kappa 10): 0.58-0.77 in sector 0 and 0.57-0.84 in sector 1,
     well below 1, so the arrangements differ (there is no null value yet; see Open).
+  - with the effective support (round 1): a_eff = (0.987, 0.493) against the radii
+    (0.9997, 0.4999). The ratios move by under 0.001, to (1.040, 0.990), because d = 2 at
+    P = 1000 is where the effect is smallest (about 1%; about 11% at d = 6). The shift is
+    4e-6 (fraction 1.3e-5), negligible. No neuron is silent, so the non-negative fraction
+    stays 0.979. The negativity is small: the lowest rate is about -0.01, and the mean
+    negative part is 0.1% of the mean |rate|. The trained biases are about 0.84 b* and
+    0.89 b^emp (medians): the soft penalty settles below the bias that full positivity
+    needs.
 - rate_lambda 1e-2, weight_lambda 2e-4, 4000 epochs: the net drops the smaller sector
   (q^_1 ~ 1e-3, mse 0.09). toy.tex assumes exact decoding, so T5 must pick a regime where
   the fit binds.
@@ -144,7 +208,10 @@ Exploratory runs, not committed and not a results note:
 - Mixing stays at about 0.16 in the exploratory run, while the off-block mass is about 0.03.
   Mixed neurons whose cross terms cancel in Q (case (b)) are allowed by the soft constraints,
   and may need longer training or a stronger neg_lambda. T5 should report both measures.
-- The seed similarity has no null value. 1 means identical arrangements, but how far below 1
-  "different" seeds sit depends on N and kappa. A within-seed baseline, such as two halves
-  of the neurons or a bootstrap, could be added in T5 if the PI wants a test rather than a
-  description.
+- **For T5: the seed similarity needs a null before any claim is made.** 1 means identical
+  arrangements, but how far below 1 "different" seeds sit depends on N and kappa. Use a
+  split-half null (the similarity between two random halves of one member's neurons) or a
+  bootstrap over neurons, and compare the between-seed similarity with it. Until then the
+  numbers describe; they do not test symmetry breaking.
+- The shift and the effective support are exact for phi = id. For tanh and relu the rate
+  term is not ||h||^2, so the prediction is approximate there.
