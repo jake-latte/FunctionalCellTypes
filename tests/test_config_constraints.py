@@ -19,6 +19,7 @@ from fct.config import (
     TrainConfig,
     default_config,
 )
+from tests.hash_helpers import drop_toy_fields
 
 # Section hashes key cached artefacts, so the dumped JSON of the defaults must not change
 # unintentionally (adding a config field changes every hash that includes its section, so old
@@ -145,6 +146,7 @@ def test_train_section_hashes_hold_the_loss_version(sections):
     del payload["net"]["B"]  # a single network (B = 1): the ensemble size is not hashed
     del payload["net"]["init"]  # the standard draw: the initial law is not hashed
     del payload["net"]["readout"]  # the 1/N readout: the readout scale is not hashed
+    del payload["net"]["bias"]  # no biases: the bias switch is not hashed
     del payload["data"]["teacher"]  # Gaussian teacher maps: the map type is not hashed
     del payload["data"]["orthonormal_scale"], payload["data"]["center"]  # defaults: not hashed
     del payload["train"]["monitor_kind"]  # the MIR monitor: the monitor kind is not hashed
@@ -152,6 +154,7 @@ def test_train_section_hashes_hold_the_loss_version(sections):
     del payload["train"]["max_sample_bytes"]  # a guard: never hashed
     del payload["train"]["member_noise"]  # the global noise stream
     del payload["train"]["neg_lambda"]  # no negativity penalty: not hashed
+    drop_toy_fields(payload)  # not hashed at their defaults
     if "meanfield" in sections:  # hashed in its flat pre-split layout, see hash_payload
         payload["meanfield"] = cfg.meanfield.hash_payload(cfg.net.phi)
         payload["meanfield_action_version"] = MEANFIELD_ACTION_VERSION

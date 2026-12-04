@@ -25,6 +25,7 @@ from fct.activations import Activation, get_phi
 from fct.analyse import GridPredictions, get_grid_predictions, get_layer_pca, neuron_maps
 from fct.cache import StaleCacheError, cache_paths
 from fct.config import (
+    BiasUnsupportedError,
     Config,
     default_config,
     load_config,
@@ -217,6 +218,7 @@ def cmd_train(args: argparse.Namespace) -> int:
 
 # Errors the user fixes by changing a config or the experiment: reported as one line, no traceback.
 USER_FIXABLE_ERRORS = (
+    BiasUnsupportedError,
     ExpError,
     InadequateSamplerError,
     MalformedHistoryError,

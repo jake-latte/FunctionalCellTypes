@@ -30,7 +30,9 @@ class GridPredictions:
     z_grid: Tensor  # (p^2, d) network outputs on the grid
     test_error: Tensor  # (p, p) per-point MSE over output dimensions
     train_error: Tensor  # (P,) per-training-point MSE over output dimensions
-    net_weight_l2: float  # identifies the network the predictions came from
+    # Identifies the network the predictions came from: `net_fingerprint`, the sum of squares of
+    # every parameter, which is the weight norm of a net without biases (hence the name).
+    net_weight_l2: float
 
 
 @dataclass
@@ -38,6 +40,14 @@ class LayerPCA:
     explained_variance: Tensor  # (L, k) explained-variance ratios
     components: Tensor  # (L, k, p^2) unit-norm spatial modes
     similarity: Tensor  # (L, k, L, k) component overlaps divided by p^2
+
+
+def net_fingerprint(net: MLP) -> float:
+    """The sum of squares of every parameter, biases included (summed like `MLP.weight_l2`,
+    which it equals bit for bit for a net without biases, so files written before biases
+    existed still match): a cheap check that cached predictions came from this net."""
+    with torch.no_grad():
+        return float(torch.stack([p.square().sum() for p in net.parameters()]).sum())
 
 
 def grid_predictions(
@@ -68,7 +78,7 @@ def grid_predictions(
         z_grid=z_grid,
         test_error=(y_grid - z_grid).square().mean(dim=1).reshape(n_grid, n_grid),
         train_error=(dataset.y - z_train).square().mean(dim=1),
-        net_weight_l2=float(net.weight_l2().detach()),
+        net_weight_l2=net_fingerprint(net),
     )
 
 
@@ -131,10 +141,10 @@ def get_grid_predictions(
 
     path = cache_paths(cache_dir).analysis / "grid.pt"
     payload = load_or_compute(path, _analysis_hash(cfg), compute, resolve_device(cfg))
-    if not math.isclose(payload["net_weight_l2"], float(net.weight_l2().detach()), rel_tol=1e-9):
+    if not math.isclose(payload["net_weight_l2"], net_fingerprint(net), rel_tol=1e-9):
         raise StaleCacheError(
-            f"{path} was computed from a different network (weight norm "
-            f"{payload['net_weight_l2']!r} vs {float(net.weight_l2().detach())!r}). Delete the file "
+            f"{path} was computed from a different network (parameter norm "
+            f"{payload['net_weight_l2']!r} vs {net_fingerprint(net)!r}). Delete the file "
             "to recompute it from this net."
         )
     return GridPredictions(**_fields(payload))

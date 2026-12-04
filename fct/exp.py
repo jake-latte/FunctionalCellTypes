@@ -343,6 +343,8 @@ class ExpConfig(StrictModel):
     init: InitLaw = NetConfig().init
     # The readout scale (`NetConfig.readout`), a shared field like `init`.
     readout: Readout = NetConfig().readout
+    # The network's biases (`NetConfig.bias`), a shared field like `init`; any axis may vary it.
+    bias: bool = NetConfig().bias
     phi: Phi = NetConfig().phi
     weight_lambda: NonNegFloat = TrainConfig().weight_lambda
     rate_lambda: NonNegFloat = TrainConfig().rate_lambda
@@ -714,6 +716,7 @@ EXP_JSON_OMITTED_AT_DEFAULT: dict[str, Any] = {
     "base_B": None,
     "init": NetConfig().init,
     "readout": NetConfig().readout,
+    "bias": NetConfig().bias,
     "linear_teacher.teacher": LinearTeacherParams.model_fields["teacher"].default,
     "linear_teacher.orthonormal_scale": LinearTeacherParams.model_fields[
         "orthonormal_scale"
@@ -922,6 +925,7 @@ def _base_config(exp: ExpConfig, task: str) -> Config:
             B=exp.B,
             init=exp.init,
             readout=exp.readout,
+            bias=exp.bias,
             seed=exp.seeds.net,
         ),
         train=TrainConfig(
