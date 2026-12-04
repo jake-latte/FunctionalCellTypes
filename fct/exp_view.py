@@ -611,6 +611,8 @@ def ratio_items(
     cells = {(r.lambda_r, r.lambda_w) for r in sel.records}
     n_zero = sum(lr == 0 for lr, _ in cells)
     text = _global_text(kind, sel)
+    if sel.n_members > 1:
+        text += " Dots are single members; each diamond is the mean over a network's members."
     if n_zero:
         text += (
             f" {n_zero} of {len(cells)} networks have lambda_r = 0, so no finite ratio and no "

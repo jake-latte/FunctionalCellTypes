@@ -1135,7 +1135,7 @@ def _annotate_cells(
 def _spread_text(spread: np.ndarray | None, row: int, col: int) -> str:
     if spread is None or not np.isfinite(spread[row, col]):
         return ""
-    return f"\n\u00b1{spread[row, col]:.2f}"
+    return f"\n\u00b1{spread[row, col]:.3f}"
 
 
 PROVISIONAL = "provisional"  # row status of a running setting whose cells hold checkpoint values

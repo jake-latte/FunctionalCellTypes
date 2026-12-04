@@ -438,7 +438,7 @@ def test_fig_mir_matrix_allows_a_zero_lambda_and_writes_the_spread_in_the_cells(
     spread[0, 0, 0] = np.nan  # a cell with no spread is written without one
     fig = draw.fig_mir_matrix([0, 1e-3], [1e-3, 1], mir, allow_zero=True, spread_by_layer=spread)
     heat = next(ax for ax in fig.axes if ax.images)
-    assert [t.get_text() for t in heat.get_yticklabels()][0] == "0"
+    assert next(t.get_text() for t in heat.get_yticklabels()) == "0"
     assert sum("\u00b10.25" in t.get_text() for t in heat.texts) == 3
     with pytest.raises(ValueError, match="spread"):
         draw.fig_mir_matrix(
