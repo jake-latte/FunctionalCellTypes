@@ -2,7 +2,8 @@
 Symmetry") measured on a trained one-hidden-layer net of task 'toy'.
 
 Pure functions on torch tensors (no file I/O), except the two readers at the end
-(`toy_encoders`, `load_toy_run`); `prior_shift` reads numbers from a `Config`. Conventions, with the toy task's data (`fct.tasks.toy`):
+(`toy_encoders`, `load_toy_run`); `prior_shift` reads numbers from a `Config`.
+Conventions, with the toy task's data (`fct.tasks.toy`):
 
   encoder        W (N, K) with h = W z + b: the effective first layer U / sqrt(D_in) of the
                  net (`toy_encoders`), so that h is exactly the pre-activation the net computes.
@@ -272,6 +273,28 @@ def effective_support(
     return torch.stack([support(b) for b in _sector_latents(x, sectors)])
 
 
+def network_support(W: Tensor, x: Tensor, sectors: Sectors) -> Tensor:
+    """(M,): the support a network's own loading directions see,
+    sqrt(sum_i n_{a,i}^2 s_a(-e_{a,i})^2 / sum_i n_{a,i}^2), with e_{a,i} = u~_{a,i} / n_{a,i}
+    and s_a the data's directional support, over the neurons that load sector a (above
+    ACTIVE_TOL of the sector's largest); NaN for a sector no neuron loads.
+
+    On one finite sample s_a varies with the direction, so a network can lower its energy by
+    pointing its neurons where s_a(-e) is small. This is the support the network sees; the
+    data-only `effective_support` averages over all directions and stays the prediction's."""
+    latents = _sector_latents(x, sectors)
+
+    def support(block: Tensor, z: Tensor) -> Tensor:
+        if not _loads(block, W):
+            return torch.full((), math.nan, dtype=block.dtype, device=block.device)
+        e, weights = _active_directions(block, ACTIVE_TOL)
+        s = (-(z @ e.T)).max(dim=0).values
+        return ((weights * s.square()).sum() / weights.sum()).sqrt()
+
+    blocks = sector_loadings(W, sectors)
+    return torch.stack([support(b, z) for b, z in zip(blocks, latents, strict=True)])
+
+
 def predicted_sector_weights(lambdas: Tensor, radii: Tensor, shift: float = 0.0) -> Tensor:
     """toy.tex's q_a = 1 / sqrt(lambda_a + a_a^2) (M,), up to Q*'s overall constant; with
     `shift` (`prior_shift`), 1 / sqrt(lambda_a + a_a^2 + shift), the optimum for
@@ -398,9 +421,11 @@ class ToyMeasures:
     """Every measure of one network (module docstring); (N,) per neuron, (M,) per sector.
 
     The prediction is q_a from the effective support (`effective_support`), shifted by
-    `shift`; the `_max` fields are the same with the support radius. `shift_fraction` is
-    shift / min_a (lambda_a + a_a^eff^2), the size of the prior's correction. The bias ratios
-    are b_i / b_i* and b_i / b_i^emp (None without a bias; NaN for silent neurons)."""
+    `shift`; the `_max` fields are the same with the support radius. `radii_eff_net` is
+    the support the network's own directions see (`network_support`), reported only.
+    `shift_fraction` is shift / min_a (lambda_a + a_a^eff^2), the size of the prior's
+    correction. The bias ratios are b_i / b_i* and b_i / b_i^emp (None without a bias; NaN
+    for silent neurons)."""
 
     off_block_mass: float
     mixing: Tensor
@@ -410,6 +435,7 @@ class ToyMeasures:
     lambdas: Tensor
     radii: Tensor
     radii_eff: Tensor
+    radii_eff_net: Tensor
     shift: float
     shift_fraction: float
     predicted_weights: Tensor
@@ -435,12 +461,17 @@ def toy_measures(
     x: Tensor,
     sectors: Sectors,
     phi: Callable[[Tensor], Tensor],
-    shift: float = 0.0,
+    shift: float | None = 0.0,
     active_tol: float = ACTIVE_TOL,
 ) -> ToyMeasures:
     """The measures of one network (encoder W (N, K), hidden bias b (N,) or None) on the data
     x (P, K), with lambda_a and the supports read from x and the prediction shifted by `shift`
     (`prior_shift` of the run's config, 0 for toy.tex's own C)."""
+    if shift is None:
+        raise ValueError(
+            "shift is None: the run has no rate penalty (train.rate_lambda = 0), so the "
+            "prior shift is undefined; pass shift=0.0 for toy.tex's own C"
+        )
     norms = loading_norms(W, sectors)
     active = active_neurons(W, active_tol)
     lambdas, radii = sector_data_stats(x, sectors)
@@ -462,6 +493,7 @@ def toy_measures(
         lambdas=lambdas,
         radii=radii,
         radii_eff=radii_eff,
+        radii_eff_net=network_support(W, x, sectors),
         shift=shift,
         shift_fraction=shift / (lambdas + radii_eff.square()).min().item(),
         predicted_weights=q_pred,

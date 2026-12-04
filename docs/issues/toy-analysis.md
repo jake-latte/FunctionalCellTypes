@@ -59,6 +59,14 @@ Item T4 of docs/issues/toy-program.md. Module `fct/toy_analysis.py`, tests
        full radius: 0.92 instead of 0.89 at d = 6. A test covers this.
    - The max-radius prediction is kept as a reported alternative (`predicted_weights_max`,
      `weight_ratios_max`).
+   - Also reported, but not used by the prediction: the support the network's own directions
+     see, `radii_eff_net` (`network_support`):
+     a_net = sqrt(sum_i n_{a,i}^2 s_a(-e_{a,i})^2 / sum_i n_{a,i}^2). On one sample s_a varies
+     with the direction, so a network can lower its energy by pointing neurons where
+     s_a(-e) is small. If a_net sits clearly below a_eff, the sample is pinning the
+     arrangement.
+   - `toy_measures(shift=None)`, which is what a run with rate_lambda = 0 has as its
+     `ToyRun.shift`, raises a ValueError that names rate_lambda.
    - Optional isotropic shift (`prior_shift`, `toy_measures(shift=...)`):
      C -> C + shift I, with shift = weight_lambda D_in / (rate_lambda P).
      - Derivation: compute_loss has the prior (weight_lambda/2beta) ||U||^2 and the rate
@@ -126,7 +134,7 @@ Refusals:
 - prior_shift with rate_lambda = 0;
 - a seed comparison of fewer than 2 members.
 
-## Synthetic ground truth (tests/test_toy_analysis.py, 48 tests)
+## Synthetic ground truth (tests/test_toy_analysis.py, 54 tests)
 
 Every encoder is built in the sector basis and rotated by a random S, so the measures must
 undo S.
@@ -160,7 +168,14 @@ undo S.
   proportional to (1 - t^2)^((d-1)/2)) within 0.01, where the seed spread is 0.002. It is
   below the radius, deterministic, and right for a 1-d sector. It is unaffected by a data
   seed equal to its own.
-- `required_bias` is checked by hand and gives non-negative rates.
+- `required_bias` is checked by hand and gives non-negative rates. On the asymmetric grid
+  [-0.5, 1] it gives (0.5, 1, 1) for z, -z and 2z, which pins its sign.
+- shift_fraction with shift 0.5 on two sectors of different lambda + a^2 is 0.5 over the
+  smaller of the two.
+- The effective support on a star of points (10, 0), (-1, 0), (0, +-1) is the root mean
+  square of s(theta), 5.04, within 5%. The mean, 3.65, would fail.
+- network_support by hand: neurons (1, 0) and (-2, 0) on the star give
+  sqrt((1 + 4 * 100) / 5). It is NaN for an unloaded sector.
 - The prior shift: q = 1/sqrt(lambda + a^2 + shift) by hand; prior_shift's formula; and
   prior + rate from `compute_loss` = rate/2 P w^2 (lambda + shift) for one neuron.
 - Silent neurons at b = +-1e-9: left out of the overall fraction (1.75/2) and counted (2).
@@ -175,8 +190,8 @@ undo S.
 
 ## Results
 
-- Review round 1: tests/test_toy_analysis.py, test_toy_task.py and test_net_bias.py give
-  100 passed. `ruff check` and `ruff format --check` on fct and tests: clean. The full suite
+- Confirmation review: tests/test_toy_analysis.py, test_toy_task.py and test_net_bias.py
+  give 106 passed. `ruff check` and `ruff format --check` on fct and tests: clean. The full suite
   is left to the merge.
 - Round 0 full suite, serial, at 421bb5e (tmp/full.log): 4085 passed, 16 warnings in 1656.51s.
 
@@ -199,6 +214,9 @@ Exploratory runs, not committed and not a results note:
     negative part is 0.1% of the mean |rate|. The trained biases are about 0.84 b* and
     0.89 b^emp (medians): the soft penalty settles below the bias that full positivity
     needs.
+  - network support: a_net = (0.985, 0.495), (0.985, 0.493) and (0.988, 0.491) for the three
+    members, against a_eff = (0.987, 0.493). They agree within 0.5%, so at d = 2 and
+    P = 1000 there is no sign that the sample pins the arrangement.
 - rate_lambda 1e-2, weight_lambda 2e-4, 4000 epochs: the net drops the smaller sector
   (q^_1 ~ 1e-3, mse 0.09). toy.tex assumes exact decoding, so T5 must pick a regime where
   the fit binds.
@@ -213,5 +231,10 @@ Exploratory runs, not committed and not a results note:
   split-half null (the similarity between two random halves of one member's neurons) or a
   bootstrap over neurons, and compare the between-seed similarity with it. Until then the
   numbers describe; they do not test symmetry breaking.
+- **For T5: separate sample pinning from spontaneous symmetry breaking.** On one finite
+  sample the directional support s_a(e) varies with e, so the sample itself can favour some
+  arrangements. Train a control on fresh samples with the same S (`fct.tasks.resample` keeps
+  S and M), and compare the seed similarity within one sample with the similarity across
+  samples. Also read radii_eff_net against radii_eff.
 - The shift and the effective support are exact for phi = id. For tanh and relu the rate
   term is not ||h||^2, so the prediction is approximate there.

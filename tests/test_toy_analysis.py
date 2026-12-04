@@ -25,6 +25,7 @@ from fct.toy_analysis import (
     loading_similarity,
     mixing_summary,
     negativity,
+    network_support,
     nonneg_fraction,
     off_block_mass,
     predicted_bias,
@@ -691,3 +692,83 @@ def test_load_toy_run_refuses_a_non_toy_run(tmp_path):
     save_config(cfg, tmp_path / "config.json")
     with pytest.raises(ValueError, match="toy"):
         load_toy_run(tmp_path)
+
+
+# ------------------------------------------------------------- confirmation-review checks
+def _skewed_latents(sec: Sectors) -> torch.Tensor:
+    """x for two 1-d sectors on the asymmetric grid -0.5, -0.49, ..., 1.0 (151 values)."""
+    grid = torch.linspace(-0.5, 1.0, 151, dtype=F64)
+    return torch.stack([grid, grid.flip(0)], dim=1) @ sec.S.T
+
+
+def test_required_bias_has_the_sign_of_the_negative_drive():
+    sec = _sectors((1, 1), seed=25)
+    x = _skewed_latents(sec)
+    W = _to_data(torch.tensor([[1.0, 0.0], [-1.0, 0.0], [0.0, 2.0]], dtype=F64), sec)
+    # z in [-0.5, 1]: neuron z needs 0.5, neuron -z needs 1, neuron 2z needs 1
+    torch.testing.assert_close(required_bias(W, x), torch.tensor([0.5, 1.0, 1.0], dtype=F64))
+
+
+def test_shift_fraction_is_the_shift_over_the_smallest_sector_term():
+    sec = _sectors((1, 1), seed=26)
+    x = _skewed_latents(sec)
+    W = _to_data(torch.tensor([[1.0, 0.0], [0.0, 1.0]], dtype=F64), sec)
+    m = toy_measures(W, None, x, sec, ID, shift=0.5)
+    terms = m.lambdas + m.radii_eff.square()
+    assert terms[0] != terms[1]  # so min and max differ
+    assert m.shift == 0.5
+    assert m.shift_fraction == pytest.approx(0.5 / terms.min().item())
+    torch.testing.assert_close(
+        m.predicted_weights, predicted_sector_weights(m.lambdas, m.radii_eff, shift=0.5)
+    )
+
+
+def _star_latents(sec: Sectors) -> torch.Tensor:
+    """x for one 2-d sector holding (10, 0), (-1, 0), (0, 1) and (0, -1): the directional
+    support s(theta) = max(10 cos, -cos, |sin|) is far from constant."""
+    pts = torch.tensor([[10.0, 0.0], [-1.0, 0.0], [0.0, 1.0], [0.0, -1.0]], dtype=F64)
+    return pts @ sec.S.T
+
+
+def _star_support(power: int) -> float:
+    """(mean over theta of s(theta)^power)^(1/power) for `_star_latents`, on a fine grid."""
+    theta = np.linspace(0.0, 2 * np.pi, 200_001)[:-1]
+    c, s = np.cos(theta), np.sin(theta)
+    support = np.maximum.reduce([10 * c, -c, np.abs(s)])
+    return float(np.mean(support**power) ** (1 / power))
+
+
+def test_effective_support_is_the_root_mean_square_not_the_mean():
+    sec = _sectors((2,), seed=27)
+    rms, mean = _star_support(2), _star_support(1)
+    assert rms > 1.3 * mean  # 5.04 against 3.65: a 5% tolerance tells them apart
+    eff = effective_support(_star_latents(sec), sec).item()
+    assert eff == pytest.approx(rms, rel=0.05)
+
+
+def test_network_support_uses_each_neurons_own_direction():
+    sec = _sectors((2,), seed=28)
+    x = _star_latents(sec)
+    # e = (1, 0), n = 1: s(-e) = max(-z_1) = 1; e = (-1, 0), n = 2: s(-e) = max(z_1) = 10
+    W = _to_data(torch.tensor([[1.0, 0.0], [-2.0, 0.0], [0.0, 0.0]], dtype=F64), sec)
+    expected = math.sqrt((1 * 1**2 + 4 * 10**2) / 5)
+    torch.testing.assert_close(network_support(W, x, sec), torch.tensor([expected], dtype=F64))
+    m = toy_measures(W, None, x, sec, ID)
+    torch.testing.assert_close(m.radii_eff_net, torch.tensor([expected], dtype=F64))
+    # the default prediction stays the data-only support
+    torch.testing.assert_close(m.radii_eff, effective_support(x, sec))
+
+
+def test_network_support_is_nan_for_an_unloaded_sector():
+    sec = _sectors((1, 1), seed=29)
+    W = _to_data(torch.tensor([[1.0, 0.0]], dtype=F64), sec)
+    support = network_support(W, _skewed_latents(sec), sec)
+    assert support[0].item() == pytest.approx(0.5)
+    assert math.isnan(support[1].item())
+
+
+def test_toy_measures_refuses_a_missing_shift_clearly():
+    sec = _sectors((1, 1), seed=30)
+    W = _to_data(torch.tensor([[1.0, 0.0], [0.0, 1.0]], dtype=F64), sec)
+    with pytest.raises(ValueError, match="rate_lambda"):
+        toy_measures(W, None, _skewed_latents(sec), sec, ID, shift=None)
