@@ -32,6 +32,7 @@ fct/
   exp_report.py   # MirRecord and mir_matrix: experiment records -> (layer, lambda_r, lambda_w) MIR array
   exp_view.py     # experiment ROOT -> the figures of a lambda_exp experiment (the phase-transition notebook): setting snapping, MIR records of one depth/activation, tuning of one layer
   monitor.py       # make_monitor picks the training hook by train.monitor_kind: make_mir_monitor (per-layer MIR) or make_spectrum_monitor (per-layer spectra, hexatic moment, theta histogram)
+  toy_analysis.py  # the toy model's predictions (latex/article/appendix/toy.tex) on a trained L = 1 net of task 'toy': gram matrix in the sector basis and its off-block mass, cross-sector mixing, sector weights against q_a = 1/sqrt(lambda_a + a_a^2), non-negative rates, seed frame angles and loading similarity; members' mean and SE (pure, plus the reader load_toy_run)
   spatial.py       # torus embeddings, wrapped Gaussian weight kernels K = K_post (x) K_pre, penalty matrices M = K^{-1}, the factorised weight quadratic form (pure)
   spectrum.py      # tuning maps on the ring, unitary-DFT spectra per latent mode and the null mean, q_1/2 / share / lag-1, cos 4 theta, the hexatic moment, theta histograms, record and member errors (pure)
   spatial_exp.py  # spatial-experiment notebook: pick one setting of a spatial experiment by axis values, load its trained net and the 3^k latent-lattice test set

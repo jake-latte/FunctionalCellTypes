@@ -39,10 +39,15 @@ The measures, each a per-network estimator:
                    the symmetry. Two measures compare members (seeds) of one dataset (one S):
                    the largest principal angle between the top-r eigenvector subspaces of
                    Q~_aa (meaningful when the frame gap (mu_r - mu_{r+1}) / mu_1 is clearly
-                   above 0), and the loading overlap, the n^2-weighted mean over neurons of
-                   the best cosine with a neuron of the other seed (symmetrised), which needs
-                   no anisotropy: 1 when the seeds chose the same loading directions up to
-                   the order of neurons, below 1 when they chose different ones.
+                   above 0), and the loading similarity, which needs no anisotropy. With
+                   unit directions e_i = u~_{a,i} / n_{a,i} and weights w_i = n_{a,i}^2, and
+                   the kernel k(e, e') = exp(kappa (e . e' - 1)) on the sphere,
+                       sim(A, B) = K_AB / sqrt(K_AA K_BB),  K_AB = sum_ij w_i w_j k(e_i, e_j),
+                   the cosine of the two weighted direction distributions in the kernel's
+                   feature space: 1 when the seeds load the same directions with the same
+                   weights (whatever the order of neurons), lower the more they differ at the
+                   angular scale ~ 1 / sqrt(kappa). (A best-match cosine would saturate near 1
+                   as soon as N neurons cover the sphere densely, whatever their arrangement.)
 """
 
 import math
@@ -63,6 +68,10 @@ from fct.train import load_trained
 # A neuron (or a neuron's block) whose squared loading is below ACTIVE_TOL times the largest
 # is treated as silent: its direction, and so its mixing, is undefined.
 ACTIVE_TOL = 1e-6
+
+# The concentration of the loading-similarity kernel: two clusters of directions an angle
+# Delta apart overlap by exp(-kappa Delta^2 / 2), so kappa = 10 resolves about 25 degrees.
+KAPPA = 10.0
 
 # The scalar and per-sector fields of `ToyMeasures` that `summarise_members` averages.
 SUMMARY_FIELDS = (
@@ -127,7 +136,9 @@ def sector_gram(W: Tensor, sectors: Sectors) -> Tensor:
 
 def _block_mask(dims: Sequence[int], device: torch.device) -> Tensor:
     """(K, K) bool, True inside the diagonal blocks."""
-    labels = torch.repeat_interleave(torch.arange(len(dims), device=device), torch.tensor(dims))
+    labels = torch.repeat_interleave(
+        torch.arange(len(dims), device=device), torch.tensor(dims, device=device)
+    )
     return labels[:, None] == labels[None, :]
 
 
@@ -398,43 +409,55 @@ def frame_gaps(W: Tensor, sectors: Sectors, r: int = 1) -> Tensor:
     return torch.stack([gap(a, d) for a, d in enumerate(sectors.dims)])
 
 
-def _directed_overlap(a: Tensor, b: Tensor, active_tol: float) -> Tensor:
-    """sum_i w_i max_j cos(a_i, b_j) / sum_i w_i over the active rows of a (w = |a_i|^2) and
-    of b; NaN if either has none."""
-    wa, wb = a.square().sum(dim=1), b.square().sum(dim=1)
-    if wa.max() == 0 or wb.max() == 0:
-        return torch.full((), math.nan, dtype=a.dtype, device=a.device)
-    a, wa = a[wa > active_tol * wa.max()], wa[wa > active_tol * wa.max()]
-    b = b[wb > active_tol * wb.max()]
-    cosine = torch.nn.functional.normalize(a, dim=1) @ torch.nn.functional.normalize(b, dim=1).T
-    return (wa * cosine.max(dim=1).values).sum() / wa.sum()
+def _active_directions(block: Tensor, active_tol: float) -> tuple[Tensor, Tensor]:
+    """(unit directions (n, d), weights n_i^2 (n,)) of the active rows of a sector block."""
+    weights = block.square().sum(dim=1)
+    active = weights > active_tol * weights.max()
+    return torch.nn.functional.normalize(block[active], dim=1), weights[active]
 
 
-def loading_overlap(
-    W_a: Tensor, W_b: Tensor, sectors: Sectors, active_tol: float = ACTIVE_TOL
+def _kernel_mean(a: tuple[Tensor, Tensor], b: tuple[Tensor, Tensor], kappa: float) -> Tensor:
+    """K_AB = sum_ij w_i w_j exp(kappa (e_i . e_j - 1))."""
+    (ea, wa), (eb, wb) = a, b
+    return wa @ torch.exp(kappa * (ea @ eb.T - 1)) @ wb
+
+
+def loading_similarity(
+    W_a: Tensor,
+    W_b: Tensor,
+    sectors: Sectors,
+    kappa: float = KAPPA,
+    active_tol: float = ACTIVE_TOL,
 ) -> Tensor:
-    """(M,): per sector, the symmetrised loading overlap of two networks (module docstring),
-    1 when both load the same directions in the sector, whatever the order of neurons."""
+    """(M,): per sector, the kernel similarity sim(A, B) in (0, 1] of two networks' weighted
+    loading directions (module docstring); NaN for a sector one of them does not load."""
+    if not kappa > 0:
+        raise ValueError(f"kappa must be positive, got {kappa}")
+
+    def similarity(a: Tensor, b: Tensor) -> Tensor:
+        if a.square().sum() == 0 or b.square().sum() == 0:
+            return torch.full((), math.nan, dtype=a.dtype, device=a.device)
+        da, db = _active_directions(a, active_tol), _active_directions(b, active_tol)
+        cross = _kernel_mean(da, db, kappa)
+        return cross / (_kernel_mean(da, da, kappa) * _kernel_mean(db, db, kappa)).sqrt()
+
     blocks_a, blocks_b = sector_loadings(W_a, sectors), sector_loadings(W_b, sectors)
-    return torch.stack(
-        [
-            0.5 * (_directed_overlap(a, b, active_tol) + _directed_overlap(b, a, active_tol))
-            for a, b in zip(blocks_a, blocks_b, strict=True)
-        ]
-    )
+    return torch.stack([similarity(a, b) for a, b in zip(blocks_a, blocks_b, strict=True)])
 
 
 @dataclass(frozen=True)
 class SeedComparison:
-    """Pairwise over B members: angles and overlaps (B, B, M) (`frame_angles`,
-    `loading_overlap`), and each member's frame gaps (B, M)."""
+    """Pairwise over B members: angles and similarities (B, B, M) (`frame_angles`,
+    `loading_similarity`), and each member's frame gaps (B, M)."""
 
     angles: Tensor
-    overlaps: Tensor
+    similarities: Tensor
     frame_gaps: Tensor
 
 
-def seed_comparison(Ws: Tensor, sectors: Sectors, r: int = 1) -> SeedComparison:
+def seed_comparison(
+    Ws: Tensor, sectors: Sectors, r: int = 1, kappa: float = KAPPA
+) -> SeedComparison:
     """Compare the members' encoders Ws (B, N, K), which must share one dataset (one S): the
     sector basis within a degenerate sector is only defined relative to S."""
     if Ws.ndim != 3 or Ws.shape[0] < 2:
@@ -446,7 +469,7 @@ def seed_comparison(Ws: Tensor, sectors: Sectors, r: int = 1) -> SeedComparison:
 
     return SeedComparison(
         angles=pairwise(lambda a, b: frame_angles(a, b, sectors, r)),
-        overlaps=pairwise(lambda a, b: loading_overlap(a, b, sectors)),
+        similarities=pairwise(lambda a, b: loading_similarity(a, b, sectors, kappa)),
         frame_gaps=torch.stack([frame_gaps(Ws[i], sectors, r) for i in members]),
     )
 

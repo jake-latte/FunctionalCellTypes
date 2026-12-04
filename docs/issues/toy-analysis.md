@@ -1,0 +1,150 @@
+---
+type: data-science
+complexity: complex
+status: in review
+---
+
+<!-- status: todo | in progress | in review | done | blocked |
+     awaiting your confirmation -->
+
+# Toy analysis: the quantities toy.tex predicts, measured on a trained net
+
+Item T4 of docs/issues/toy-program.md. Module `fct/toy_analysis.py`, tests
+`tests/test_toy_analysis.py`. No pipeline, preset, CLI or notebook wiring: that is T5.
+
+## Conventions
+
+- Encoder W = U / sqrt(D_in) (N, K), the effective first layer, so h = W z + b is exactly the
+  net's pre-activation (`toy_encoders`; a test checks it against the forward pass).
+- Sector basis: the toy data are z = S z~, so h = W S z~ + b and the sector-basis loadings are
+  U~ = W S. u~_{a,i} (length d_a) is neuron i's row of U~'s column block a, and
+  Q~ = U~^T U~ = S^T Q S.
+- toy.tex writes U = S^T U~ and U~_a = P_a U ("Introducing Symmetry"). Neither type-checks
+  for an (N, K) U; U~ = U S is what its h = U z requires. The measures use U~ = W S.
+
+## Measures (all per network)
+
+1. **Off-block mass** ||Q~_off||_F / ||Q~||_F, with Q~_off being Q~ with its d_a x d_a
+   diagonal blocks zeroed. Predicted 0.
+2. **Cross-sector mixing**, per neuron, with n_{a,i} = ||u~_{a,i}||:
+   m_i = sum_{a != b} n_a n_b / ((M - 1) sum_a n_a^2) = ((sum n)^2 - sum n^2) / ((M - 1) sum n^2).
+   By Cauchy-Schwarz this is 0 iff the neuron loads a single sector and 1 iff it loads all M
+   equally. A silent neuron (sum n^2 below 1e-6 of the largest) gets NaN. The summary is the
+   energy-weighted mean sum_i num_i / sum_i den_i, which silent neurons do not move. With one
+   sector it is 0. toy.tex's energy weights each pair by a_a a_b; this measure leaves the
+   weights out, so it reads the geometry alone. Predicted 0.
+3. **Sector weights** q^_a = tr(Q~_aa) / d_a = ||U~_a||_F^2 / d_a, against toy.tex's optimum
+   (the equation after "Importing that result gives"):
+
+       Q* = (sum_b d_b sqrt(lambda_b + a_b^2) / v) sum_a q_a P_a,   q_a = 1 / sqrt(lambda_a + a_a^2).
+
+   So Q~*_aa = const * q_a I_{d_a}. The brief's formula agrees with toy.tex.
+   - lambda_a and a_a are empirical, from the training data: lambda_a = mean_p ||z~_a||^2 / d_a
+     (no mean subtracted, since the latents are zero-mean by construction) and
+     a_a = max_p ||z~_a||.
+   - The constant (it holds v = ||V||_F^2) is fitted by least squares,
+     scale = q^ . q / q . q. The reported ratios are q^_a / (scale q_a), each predicted 1.
+   - Also reported is the block anisotropy ||Q~_aa - q^_a I||_F / ||Q~_aa||_F, predicted 0
+     (Q* is isotropic in each sector). It is NaN for an unloaded sector, whose q^_a = 0
+     already flags it.
+4. **Non-negative rates**: the fraction of samples with phi(h_i) >= 0, h = x W^T + b, per
+   neuron and overall. Also reported is toy.tex's bias b_i* = s_S(-u_i) = sum_a a_a ||u~_{a,i}||
+   (`predicted_bias`), with which every rate is non-negative on the data (tested).
+5. **Across seeds** (`seed_comparison`, members of one dataset, so one S). These are pairwise
+   (B, B, M) matrices.
+   - Frame angle: the largest principal angle between the top-r eigenvector subspaces of
+     Q~_aa of two members, computed as atan2(||(I - A A^T) B||_2, sigma_min(A^T B)), in
+     [0, pi/2]. For d_a = 2, r = 1 it is the rotation angle mod pi. Each member's frame gap
+     (mu_r - mu_{r+1}) / mu_1 is reported alongside. **Caveat:** Q~_aa is predicted
+     isotropic, so at the optimum its frame is undefined, and the angle is then noise. Read it
+     only where the gap is clearly above 0.
+   - Loading similarity, which needs no anisotropy. It uses unit directions e_i, weights
+     w_i = n_{a,i}^2 and the kernel k = exp(kappa (e . e' - 1)), with kappa = 10 (about 25
+     degrees):
+
+         sim = K_AB / sqrt(K_AA K_BB),   K_AB = sum_ij w_i w_j k(e_i, e_j).
+
+     It is 1 for the same weighted directions in any neuron order, and lower when the
+     arrangements differ. I first used a best-match cosine. It saturated (0.997) on a trained
+     net with N = 32, whose neurons cover the circle densely in different arrangements, so I
+     replaced it. A test now covers this case (two dense cluster arrangements 45 degrees
+     apart: similarity < 0.2).
+
+Ensembles: `toy_encoders` and `load_toy_run` always return a member axis, W (B, N, K) and
+b (B, N), with B = 1 for a single net. `summarise_members` gives the mean and SE
+(`fct.spectrum.member_mean_sem`, std ddof 1 / sqrt B, B >= 2) of the off-block mass, the
+mixing summary, the weight scale and ratios, the block anisotropy and the overall
+non-negative fraction.
+
+Refusals:
+- a non-toy dataset (`toy_sectors`) and a non-toy run (`load_toy_run`, before reading any
+  weights);
+- L != 1 (`toy_encoders`, `load_toy_run`);
+- inconsistent shapes of W, b and x;
+- a non-orthogonal S, or sector dims that do not sum to K;
+- a zero encoder, for the off-block mass and the mixing summary;
+- a seed comparison of fewer than 2 members.
+
+## Synthetic ground truth (tests/test_toy_analysis.py, 33 tests)
+
+Every encoder is built in the sector basis and rotated by a random S, so the measures must
+undo S.
+- (a) Disentangled, dims (2, 1, 3), with 2 d_a neurons on +-sqrt(q_a/2) e_j plus one silent
+  neuron. Checked: Q~ = blockdiag(q_a I) exactly, off-block mass 0, mixing 0 (and NaN for the
+  silent neuron), q^ = q, anisotropy 0. With q = 3 q_pred: scale 3, ratios 1. A sector off
+  the prediction gives the ratios (1/2, 3/2).
+- (b) Mixed.
+  - One neuron (cos t, sin t) across two 1-d sectors: off-block mass |sin 2t| / sqrt 2 and
+    mixing |sin 2t|, for t in {0, 0.3, pi/4, 1.2}.
+  - The pair (c, s), (c, -s): off-block mass 0 but mixing |sin 2t|, so the two measures
+    differ as they should.
+  - Three sectors: norms (1,1,1) give 1, norms (1,1,0) give 1/2, and the energy-weighted
+    summary is 8/12.
+  - A single sector gives 0.
+  - A known block anisotropy: 1.5 sqrt(2/17).
+- (c) Rotation. Seeds differ by R(theta) within a 2-d sector, with neurons of norm 2 and 1
+  so the frame is defined.
+  - The frame angle recovers theta = 0.3, and folds theta = 2.0 to pi - 2.0.
+  - The similarity is 1 for a neuron-shuffled copy, and equals the closed form at
+    kappa = 1 and 10.
+  - Pairwise matrices: symmetric, zero diagonal, angle(0.3, 0.5) = 0.2, gap 0.75.
+- Biases. Latents on a symmetric grid, b = (0.5, 1, -2): non-negative fractions
+  (0.75, 1, 0), the same for tanh, all 1 for relu, and 0.5 without bias.
+  `predicted_bias` makes every rate non-negative for a random mixed W. The empirical
+  (lambda, a) and b* = sum_a a_a n_a are checked by hand.
+- The predicted solution itself (q = 5 q_pred, b = b*) gives every predicted value.
+  `summarise_members` gives the mean and SE.
+- Readers. A 3-epoch toy run (phi id, bias, B = 2):
+  - `toy_encoders` reproduces the forward pass's H for each member;
+  - `load_toy_run` reads it back;
+  - an L = 2 run and a linear_teacher run are refused.
+
+## Results
+
+- tests/test_toy_analysis.py: 33 passed. `ruff check` and `ruff format --check`: clean.
+- Full suite: see the commit report.
+
+Exploratory runs, not committed and not a results note:
+- Setup: dims (2, 2), radii (1, 0.5), N = 32, B = 3, P = 1000, phi id, bias, neg_lambda 1,
+  Adam lr 1e-2, 8000 epochs.
+- rate_lambda 1e-3, weight_lambda 1e-6 (weak penalties):
+  - ratios (1.039 +- 0.008, 0.990 +- 0.002): the smaller-support sector gets about 1.9 times
+    the weight, against 2.0 predicted;
+  - off-block mass 0.029 +- 0.008, anisotropy 0.06 and 0.05, non-negative fraction 0.979;
+  - mixing summary 0.16 +- 0.02: neurons still mix sectors, though Q is nearly
+    block-diagonal;
+  - similarities between seeds (kappa 10): 0.58-0.77 in sector 0 and 0.57-0.84 in sector 1,
+    well below 1, so the arrangements differ (there is no null value yet; see Open).
+- rate_lambda 1e-2, weight_lambda 2e-4, 4000 epochs: the net drops the smaller sector
+  (q^_1 ~ 1e-3, mse 0.09). toy.tex assumes exact decoding, so T5 must pick a regime where
+  the fit binds.
+
+## Open
+
+- Mixing stays at about 0.16 in the exploratory run, while the off-block mass is about 0.03.
+  Mixed neurons whose cross terms cancel in Q (case (b)) are allowed by the soft constraints,
+  and may need longer training or a stronger neg_lambda. T5 should report both measures.
+- The seed similarity has no null value. 1 means identical arrangements, but how far below 1
+  "different" seeds sit depends on N and kappa. A within-seed baseline, such as two halves
+  of the neurons or a bootstrap, could be added in T5 if the PI wants a test rather than a
+  description.

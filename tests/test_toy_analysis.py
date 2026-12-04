@@ -19,7 +19,7 @@ from fct.toy_analysis import (
     hidden_rates,
     load_toy_run,
     loading_norms,
-    loading_overlap,
+    loading_similarity,
     mixing_summary,
     nonneg_fraction,
     off_block_mass,
@@ -207,17 +207,48 @@ def test_c_frame_angle_recovers_a_rotation_within_a_sector(theta, folded):
     torch.testing.assert_close(angles, torch.tensor([folded, 0.0], dtype=F64), atol=1e-7, rtol=0)
 
 
-def test_c_loading_overlap_is_one_for_the_same_neurons_and_cos_theta_rotated():
+def _rotated_similarity(theta: float, kappa: float) -> float:
+    """The kernel cosine of `_anisotropic_seed` at 0 and at theta in sector 0: weights 4 and 1
+    on e_1 and e_2, against the same rotated by theta (e_1 . R e_2 = -sin, e_2 . R e_1 = sin)."""
+    c, s = math.cos(theta), math.sin(theta)
+
+    def k(dot: float) -> float:
+        return math.exp(kappa * (dot - 1))
+
+    self_term = 16 + 1 + 2 * 4 * k(0.0)
+    cross = (16 + 1) * k(c) + 4 * k(-s) + 4 * k(s)
+    return cross / self_term
+
+
+def test_c_loading_similarity_is_one_for_the_same_neurons_and_known_rotated():
     sec = _sectors((2, 1), seed=9)
     a = _anisotropic_seed(sec, 0.0)
     shuffled = a[torch.tensor([2, 0, 1])]  # neuron order carries no meaning
     torch.testing.assert_close(
-        loading_overlap(a, shuffled, sec), torch.ones(2, dtype=F64), atol=1e-12, rtol=0
+        loading_similarity(a, shuffled, sec), torch.ones(2, dtype=F64), atol=1e-12, rtol=0
     )
-    torch.testing.assert_close(
-        loading_overlap(a, _anisotropic_seed(sec, 0.3), sec),
-        torch.tensor([math.cos(0.3), 1.0], dtype=F64),
-    )
+    for kappa in (1.0, 10.0):
+        torch.testing.assert_close(
+            loading_similarity(a, _anisotropic_seed(sec, 0.3), sec, kappa=kappa),
+            torch.tensor([_rotated_similarity(0.3, kappa), 1.0], dtype=F64),
+        )
+
+
+def test_c_loading_similarity_resolves_dense_arrangements_that_differ():
+    """Two seeds whose neurons both cover the circle, in clusters at different angles: a
+    best-match cosine would be close to 1, the kernel similarity is not."""
+    sec = _sectors((2,), seed=18)
+    spread = torch.linspace(-0.05, 0.05, 5, dtype=F64)
+
+    def clusters(centres) -> torch.Tensor:
+        angles = torch.cat([c + spread for c in centres])
+        return _to_data(torch.stack([angles.cos(), angles.sin()], dim=1), sec)
+
+    quarter = math.pi / 2
+    a = clusters([0.0, quarter, 2 * quarter, 3 * quarter])
+    b = clusters([quarter / 2 + j * quarter for j in range(4)])  # rotated by 45 degrees
+    assert loading_similarity(a, b, sec).item() < 0.2
+    assert loading_similarity(a, a, sec).item() == pytest.approx(1.0)
 
 
 def test_c_seed_comparison_is_pairwise_over_members():
@@ -225,14 +256,16 @@ def test_c_seed_comparison_is_pairwise_over_members():
     thetas = (0.0, 0.3, 0.5)
     Ws = torch.stack([_anisotropic_seed(sec, t) for t in thetas])
     comp = seed_comparison(Ws, sec)
-    assert comp.angles.shape == (3, 3, 2) and comp.overlaps.shape == (3, 3, 2)
+    assert comp.angles.shape == (3, 3, 2) and comp.similarities.shape == (3, 3, 2)
     torch.testing.assert_close(comp.angles[0, 2, 0], torch.tensor(0.5, dtype=F64))
     torch.testing.assert_close(comp.angles[1, 2, 0], torch.tensor(0.2, dtype=F64))
     torch.testing.assert_close(comp.angles[2, 1], comp.angles[1, 2])
     torch.testing.assert_close(
         torch.diagonal(comp.angles, dim1=0, dim2=1), torch.zeros(2, 3, dtype=F64), atol=1e-7, rtol=0
     )
-    torch.testing.assert_close(comp.overlaps[0, 1, 0], torch.tensor(math.cos(0.3), dtype=F64))
+    torch.testing.assert_close(
+        comp.similarities[0, 1, 0], torch.tensor(_rotated_similarity(0.3, 10.0), dtype=F64)
+    )
     # frame gap: (4 - 1) / 4 in sector 0, so the frame is well defined; 1-d sector: undefined
     torch.testing.assert_close(comp.frame_gaps[:, 0], torch.full((3,), 0.75, dtype=F64))
 
