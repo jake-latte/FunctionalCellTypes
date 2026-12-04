@@ -82,11 +82,12 @@ def test_biases_start_at_zero_and_leave_the_weight_draw_and_the_function_unchang
     assert torch.equal(H0, H1) and torch.equal(Z0, Z1)
 
 
-def test_biases_are_registered_after_the_weights():
-    # The optimiser state and the SGLD noise are drawn in parameter order: appending the biases
-    # keeps the weights' positions (and their noise under the global stream) where they were.
+def test_the_parameter_order_is_the_state_dict_order():
+    # The module's own parameters come before its submodule's (J), in the state dict as in the
+    # optimiser's indices, which `fct.train._append_optim` pairs up.
     net = _net(True, 3)
-    assert [name for name, _ in net.named_parameters()] == ["U", "V", "J.0", "J.1", "b", "c"]
+    names = [name for name, _ in net.named_parameters()]
+    assert names == ["U", "V", "b", "c", "J.0", "J.1"] == list(net.state_dict())
 
 
 # --------------------------------------------------------------- the forward pass
@@ -115,7 +116,7 @@ def test_from_weights_takes_both_biases_or_neither():
     _fill_biases(net)
     args = (net.U, list(net.J), net.V, net.g, net.phi)
     copy = MLP.from_weights(*args, b=net.b, c=net.c)
-    assert copy.b is net.b and copy.c is net.c
+    assert copy.b.data_ptr() == net.b.data_ptr() and copy.c.data_ptr() == net.c.data_ptr()
     assert torch.equal(copy(_x())[1], net(_x())[1])
     with pytest.raises(ValueError, match="both"):
         MLP.from_weights(*args, b=net.b)
@@ -185,10 +186,11 @@ def test_weight_l2_excludes_the_biases():
 
 def test_the_rate_penalty_includes_the_hidden_bias_through_h():
     # U = 0 and J = 0: every pre-activation is its bias, so with phi = id the rate term is
-    # P sum_l |b_l|^2, and its gradient reaches b.
+    # P sum_l |b_l|^2, and its gradient reaches b. V = 0 keeps the fit's gradient off b.
     net, P = _net(True, 3, phi="id"), 5
     with torch.no_grad():
         net.U.zero_()
+        net.V.zero_()
         for J in net.J:
             J.zero_()
     _fill_biases(net)
@@ -196,7 +198,7 @@ def test_the_rate_penalty_includes_the_hidden_bias_through_h():
     loss, parts = compute_loss(net, _x(P), torch.zeros(P, 2, dtype=F64), rate_only)
     assert torch.allclose(parts["rate_l2"], P * net.b.square().sum())
     loss.backward()
-    assert torch.allclose(net.b.grad, 2 * P * net.b.detach())  # d/db of P |b|^2 (prior 0, mse 0)
+    assert torch.allclose(net.b.grad, 2 * P * net.b.detach())  # d/db of P |b|^2
 
 
 # --------------------------------------------------------------- 4. ensembles
@@ -277,13 +279,23 @@ def test_a_trained_biased_net_round_trips_through_final_pt(tmp_path):
         assert torch.equal(dict(loaded.named_parameters())[name], p)
 
 
-def test_a_resumed_biased_run_equals_an_uninterrupted_one(tmp_path):
-    cfg = _biased_cfg()
+class Interrupt(Exception):
+    pass
+
+
+@pytest.mark.parametrize("optimizer", ["adam", "sgld"])
+def test_a_resumed_biased_run_equals_an_uninterrupted_one(tmp_path, optimizer):
+    sgld = {"optimizer": "sgld", "beta": 50.0, "lr": 1e-3 / 6, "rate_lambda": 1e-2}
+    cfg = _biased_cfg(**(sgld if optimizer == "sgld" else {}))
     ds = make_dataset(cfg.data, CPU, F64)
     whole, _ = train(cfg, ds, make_net_from_config(cfg, 3, 2, CPU, F64), tmp_path / "a", **QUIET)
-    short = cfg.model_copy(update={"train": cfg.train.model_copy(update={"n_epochs": 4})})
-    train(short, ds, make_net_from_config(short, 3, 2, CPU, F64), tmp_path / "b", **QUIET)
-    (tmp_path / "b" / "train" / "final.pt").unlink()  # keep ckpt_3; resume to 6 epochs
+
+    def stop_at_four(line):
+        if line.startswith("[00004"):
+            raise Interrupt
+
+    with pytest.raises(Interrupt):
+        train(cfg, ds, make_net_from_config(cfg, 3, 2, CPU, F64), tmp_path / "b", log=stop_at_four)
     resumed, _ = train(cfg, ds, make_net_from_config(cfg, 3, 2, CPU, F64), tmp_path / "b", **QUIET)
     for name, p in whole.named_parameters():
         assert torch.equal(dict(resumed.named_parameters())[name], p)

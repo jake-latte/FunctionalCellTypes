@@ -107,7 +107,8 @@ def make_net_from_config(
     S = K^{1/2}; under the penalty, W = S_fl,rows z S_fl,cols / sqrt(weight_lambda) with the
     square roots of the floored kernels M^{-1} (`floored_whitening_factors`), which is the
     whitened start's W bit for bit when nothing is floored; without a spatial prior, W =
-    z / sqrt(weight_lambda)."""
+    z / sqrt(weight_lambda). Biases (`net.bias`, never with a spatial prior) start at 0 under
+    either law: they have no prior to draw from."""
     prior = cfg.net.init == "prior"
     init_std = cfg.train.weight_lambda**-0.5 if prior else 1.0  # > 0: `Config` checks it
     if cfg.spatial is None or not prior:
@@ -214,9 +215,11 @@ def compute_loss(
     rate_lambda / (2 beta), never the raw `train.weight_lambda` or `train.rate_lambda`.
 
     `rate_l2` is the squared rates phi(h) summed over samples, neurons and layers, so it grows
-    with the number of samples P. `weight_l2` is `weight_penalty(net)`: by default the plain
-    sum of squares of every parameter, with a spatial prior the sum over layers of
-    tr(M_post W M_pre W^T) (`make_weight_penalty` picks the one the config asks for).
+    with the number of samples P; with biases (`net.bias`) h holds the hidden bias, so the rate
+    penalty is the only term on it. `weight_l2` is `weight_penalty(net)`: by default the plain
+    sum of squares of every weight (never the biases, which have no prior), with a spatial
+    prior the sum over layers of tr(M_post W M_pre W^T) (`make_weight_penalty` picks the one the
+    config asks for).
 
     The parts are detached 0-d tensors: calling `.item()` here would force a host-device
     sync every epoch, so the caller converts only when it logs.

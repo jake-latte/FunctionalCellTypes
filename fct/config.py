@@ -199,6 +199,29 @@ class NetConfig(StrictModel):
     # in the large-data limit (latex/notes/large_data_saddle_point.tex, Section 6). Hashed only
     # when it is not "N", so every earlier cache keeps its hash.
     readout: Readout = "N"
+    # Biases (`fct.model.MLP`): a hidden bias b_l per layer inside the pre-activation,
+    # h^l = W_l phi(h^{l-1}) + b_l, and an output bias c outside the readout gain,
+    # Z = c_r V^T phi(h^L) / N + c. They start at 0 and carry no prior: they are not in the weight
+    # penalty, b is held only by the rate penalty on phi(h), c only by the fit, so SGLD with
+    # biases needs train.rate_lambda > 0 (`Config`). The mean-field theories and the spatial prior
+    # do not describe them and refuse them (`refuse_bias`). Hashed only when true, so every
+    # earlier cache keeps its hash.
+    bias: bool = False
+
+
+class BiasUnsupportedError(ValueError):
+    """A theory or prior that has no biases in its model was given a net with them."""
+
+
+def refuse_bias(net: NetConfig, reader: str) -> None:
+    """BiasUnsupportedError naming `reader` when the net has biases (`net.bias`): the mean-field
+    theories and the spatial prior are derived for the bias-free network, and a bias would
+    otherwise be silently left out of their predictions."""
+    if net.bias:
+        raise BiasUnsupportedError(
+            f"{reader} describes the network without biases, but net.bias is true; set "
+            "net.bias = false"
+        )
 
 
 class TrainConfig(StrictModel):
@@ -692,6 +715,7 @@ HASH_OMITTED_AT_DEFAULT: dict[str, Any] = {
     "net.B": NetConfig().B,
     "net.init": NetConfig().init,
     "net.readout": NetConfig().readout,
+    "net.bias": NetConfig().bias,
     "data.teacher": DataConfig().teacher,
     "data.orthonormal_scale": DataConfig().orthonormal_scale,
     "data.center": DataConfig().center,
@@ -750,6 +774,28 @@ class Config(StrictModel):
             raise ValueError(
                 f"train.weight_lambda is {self.train.weight_lambda!r} but net.init is "
                 '"prior", whose draw N(0, K / weight_lambda) needs weight_lambda > 0'
+            )
+        return self
+
+    @model_validator(mode="after")
+    def _the_spatial_prior_has_no_biases(self) -> Self:
+        if self.spatial is not None:
+            refuse_bias(self.net, "the spatial prior (its kernels act on weights only)")
+        return self
+
+    @model_validator(mode="after")
+    def _sgld_confines_the_hidden_bias(self) -> Self:
+        # The biases have no prior, so the law exp(-beta L) holds b only through the rate term.
+        # Without it b is unconfined for every phi (under phi = id, b and c trade along a
+        # direction the fit cannot see) and the chain diffuses. The rate term makes the law
+        # proper in b for phi = id (it grows like |b|^2); for a phi that flattens out on a
+        # half-line (relu, sigmoid, tanh) a b deep in that region stays flat even then, which
+        # this check does not catch.
+        if self.net.bias and self.train.optimizer == "sgld" and self.train.rate_lambda <= 0:
+            raise ValueError(
+                "net.bias is true under SGLD with train.rate_lambda = 0: the biases have no "
+                "prior and only the rate penalty confines the hidden bias, so its posterior is "
+                "improper; set rate_lambda > 0, or train with Adam"
             )
         return self
 
