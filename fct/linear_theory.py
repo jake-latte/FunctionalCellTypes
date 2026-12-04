@@ -78,7 +78,7 @@ from typing import NamedTuple
 import numpy as np
 import torch
 
-from fct.config import Config
+from fct.config import Config, refuse_bias
 from fct.data import task_dims
 from fct.spatial import (
     LayerSpace,
@@ -371,7 +371,9 @@ def network_parameters(
     cfg: Config, dataset: Dataset, sig2: float = 0.0, exact_kernel: bool = False
 ) -> NetworkParameters:
     """The network side of the dictionary for a config and its dataset, for any teacher; `sig2`
-    is explicit because no config field holds the input noise (sigma -> 0 is the default)."""
+    is explicit because no config field holds the input noise (sigma -> 0 is the default).
+    BiasUnsupportedError for a net with biases, which the theory does not describe."""
+    refuse_bias(cfg.net, "the linear theory")
     if cfg.net.phi != "id":
         raise ValueError(f"the linear theory needs net.phi = 'id', got {cfg.net.phi!r}")
     if cfg.data.task != "linear_teacher":

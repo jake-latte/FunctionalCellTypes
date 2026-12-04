@@ -26,7 +26,7 @@ from dataclasses import dataclass
 import torch
 
 import fct.linear_meanfield as lin
-from fct.config import Config
+from fct.config import Config, refuse_bias
 from fct.data import check_dataset_sizes, task_dims
 from fct.linear_meanfield import OutputKernel, SpatialKernels, Spectrum
 from fct.spatial import LayerSpace, Population, build_spaces, sampled_spectrum
@@ -72,7 +72,9 @@ def spatial_meanfield_inputs(
 ) -> SpatialMeanfieldInputs:
     """The spatial kernels and Phi0 of the exact linear mean field for `cfg` and its dataset,
     Phi0 on the first `n_points` points (None: all P). ValueError for a config without a spatial
-    section, with net.phi != 'id', a dataset that is not the config's, or n_points outside 1..P."""
+    section, with net.phi != 'id', a dataset that is not the config's, or n_points outside 1..P;
+    BiasUnsupportedError for a net with biases (net.bias)."""
+    refuse_bias(cfg.net, "the spatial mean field")
     if cfg.spatial is None:
         raise ValueError("the spatial mean-field inputs need a spatial prior; cfg.spatial is None")
     if cfg.net.phi != "id":

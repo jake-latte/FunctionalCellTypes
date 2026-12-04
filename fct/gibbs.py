@@ -70,7 +70,7 @@ from typing import NamedTuple
 import torch
 from torch import Tensor
 
-from fct.config import Config
+from fct.config import Config, refuse_bias
 from fct.model import readout_gain
 from fct.spatial import build_spaces, floored_whitening_factors, whitening_factors
 from fct.spectrum import bootstrap_members, latent_basis, record_sem
@@ -160,8 +160,9 @@ def problem_from_config(cfg: Config, dataset: Dataset) -> GibbsProblem:
     """The posterior a config's SGLD run samples: its data, its spatial prior's square roots
     (`S` whitened, `S_floored` under the penalty), beta, weight_lambda and readout gain. Raises
     for anything the sampler's derivation does not cover: L != 1, phi != id, a rate penalty, an
-    optimiser other than SGLD (no temperature), no spatial prior."""
+    optimiser other than SGLD (no temperature), no spatial prior, biases (net.bias)."""
     net, train = cfg.net, cfg.train
+    refuse_bias(net, "the Gibbs sampler")
     if net.L != 1:
         raise ValueError(f"the Gibbs sampler is for one hidden layer, got net.L = {net.L}")
     if net.phi != "id":

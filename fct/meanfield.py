@@ -74,10 +74,12 @@ from fct.config import (
     EXACT_LINEAR_FIELDS,
     MEANFIELD_ACTION_VERSION,
     SPATIAL_MEANFIELD_VERSION,
+    BiasUnsupportedError,
     Config,
     MeanFieldConfig,
     SolverConfig,
     law_beta,
+    refuse_bias,
     resolve_dtype,
 )
 from fct.data import Dataset, check_dataset_sizes, task_dims
@@ -1898,8 +1900,9 @@ def solve(
     checkpoint_dir nothing touches disk. `on_outer` is called with an `OuterSnapshot` after
     every sweep run in this call, including the sweeps of a spatial attempt that fails and is
     retried at a smaller damping (the history it is given restarts with each attempt). `net` is a
-    single network (TypeError for an ensemble), used only to compare: its kernels and train MSE
-    enter the history.
+    single network (TypeError for an ensemble, BiasUnsupportedError for a net with biases, which
+    the action does not describe), used only to compare: its kernels and train MSE enter the
+    history.
 
     `readout_gain` is the c_r of the network's output c_r Vᵀφ/N (`network_constants`); it changes
     the constants the cfg leaves to follow the network, and so the result. `gamma` = D_out / N
@@ -2023,6 +2026,11 @@ def _check_single_net(net: MLP | None) -> None:
         raise TypeError(
             f"the solver compares with one network, got an ensemble of B={net.B}; "
             "pass one member (net.member(b))"
+        )
+    if net is not None and net.has_bias:
+        raise BiasUnsupportedError(
+            "the mean-field action describes the network without biases, but the net to "
+            "compare with has them (net.bias)"
         )
 
 
@@ -2816,7 +2824,9 @@ def _run_settings(cfg: Config, dataset: Dataset) -> SolveSettings:
     does not describe or n_points above P (`solve_settings`), and a spatial prior on a solve
     that is not the exact linear one. That last refusal is not reached while
     `require_exact_linear` refuses every other solve; it keeps the sampled solver, which knows
-    only the iid prior, from a spatial config once nonlinear solves are enabled."""
+    only the iid prior, from a spatial config once nonlinear solves are enabled. A net with
+    biases (net.bias) is refused first, BiasUnsupportedError: the action has none."""
+    refuse_bias(cfg.net, "the mean-field theory")
     require_exact_linear(cfg.net.phi, cfg.meanfield)
     D_out = check_dataset_sizes(cfg, dataset)
     settings = solve_settings(cfg, dataset.x.shape[0], D_out)
