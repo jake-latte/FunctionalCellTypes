@@ -108,7 +108,7 @@ class DataConfig(StrictModel):
     """
 
     # `task` selects the generator; the fields below it are grouped by the task that reads them.
-    task: Literal["position", "linear_teacher", "object_action", "what_where"] = "position"
+    task: Literal["position", "linear_teacher", "object_action", "what_where", "toy"] = "position"
     P: PosInt = 4096
     # position: input dimension of the embedding. linear_teacher: the number of features m of
     # both x and y. object_action / what_where: fixed by the task (2*grid_size**2 / 81) and
@@ -136,6 +136,13 @@ class DataConfig(StrictModel):
     max_objects: NonNegInt = 3
     # what_where
     n_motifs: PosInt = 8
+    # toy: z is uniform in a ball of radius toy_sector_radii[a] and dimension toy_sector_dims[a]
+    # in each symmetry sector a (independently), rotated by a seeded orthogonal S. D_in is fixed
+    # at K = sum(toy_sector_dims); the output dimension is toy_D_out (None -> K, else >= K).
+    # All three enter the hash only off their defaults (`HASH_OMITTED_AT_DEFAULT`).
+    toy_sector_dims: list[PosInt] = Field(default_factory=lambda: [2, 2])
+    toy_sector_radii: list[PosFloat] = Field(default_factory=lambda: [1.0, 1.0])
+    toy_D_out: PosInt | None = None
     seed: int = 0
 
     @model_validator(mode="before")
@@ -695,6 +702,9 @@ HASH_OMITTED_AT_DEFAULT: dict[str, Any] = {
     "data.teacher": DataConfig().teacher,
     "data.orthonormal_scale": DataConfig().orthonormal_scale,
     "data.center": DataConfig().center,
+    "data.toy_sector_dims": DataConfig().toy_sector_dims,
+    "data.toy_sector_radii": DataConfig().toy_sector_radii,
+    "data.toy_D_out": DataConfig().toy_D_out,
     "spatial.lambda_max": SpatialConfig().lambda_max,
     "spatial.parametrisation": SpatialConfig().parametrisation,
     "train.monitor_kind": TrainConfig().monitor_kind,

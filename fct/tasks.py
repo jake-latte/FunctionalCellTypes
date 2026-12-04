@@ -311,6 +311,113 @@ def what_where(cfg: DataConfig, device: torch.device, dtype: torch.dtype) -> Dat
     )
 
 
+def _toy_dims(cfg: DataConfig) -> tuple[int, int]:
+    """(K, D_out) of the toy task: K = sum of the sector dimensions."""
+    k = sum(cfg.toy_sector_dims)
+    return k, k if cfg.toy_D_out is None else cfg.toy_D_out
+
+
+def _validate_toy(cfg: DataConfig) -> None:
+    if len(cfg.toy_sector_dims) != len(cfg.toy_sector_radii):
+        raise ValueError(
+            "toy_sector_dims and toy_sector_radii must have the same length (one entry per "
+            f"sector); got {len(cfg.toy_sector_dims)} and {len(cfg.toy_sector_radii)}"
+        )
+    k, d_out = _toy_dims(cfg)
+    if d_out < k:
+        raise ValueError(
+            f"toy_D_out must be at least K = sum(toy_sector_dims) = {k} so that M has "
+            f"orthonormal columns; got toy_D_out={d_out}"
+        )
+    _check_input_dim(cfg, k)
+
+
+def _uniform_ball(
+    d: int, radius: float, n: int, gen: torch.Generator, dtype: torch.dtype
+) -> Tensor:
+    """(n, d) points uniform in the d-ball of the given radius: a Gaussian direction times
+    radius * u^(1/d) with u uniform, because P(|z| <= r) = (r / radius)^d.
+
+    Stream: n * d normals, then n uniforms, from `gen`.
+    """
+    direction = torch.randn((n, d), dtype=dtype, generator=gen)
+    direction = direction / direction.norm(dim=1, keepdim=True)
+    u = torch.rand((n, 1), dtype=dtype, generator=gen)
+    return direction * radius * u ** (1.0 / d)
+
+
+def _sector_names(dims: list[int]) -> list[list[str]]:
+    return [[f"z{a}_{j}" for j in range(d)] for a, d in enumerate(dims)]
+
+
+def _toy_dataset(z_blocks: Tensor, s: Tensor, m: Tensor, cfg: DataConfig, extras: dict) -> Dataset:
+    """x = z = S z_blocks and y = M z for sector-basis latents `z_blocks` (P, K)."""
+    names = _sector_names(cfg.toy_sector_dims)
+    flat = [n for group in names for n in group]
+    z = z_blocks @ s.T
+    return Dataset(
+        x=z,
+        y=z @ m.T,
+        Q=None,
+        period=None,
+        factors={n: z_blocks[:, i].contiguous() for i, n in enumerate(flat)},
+        groups={f"sector{a}": group for a, group in enumerate(names)},
+        extras=extras,
+    )
+
+
+def toy(cfg: DataConfig, device: torch.device, dtype: torch.dtype) -> Dataset:
+    """The toy task: symmetry-sector latents, x = z and y = M z.
+
+    Sector a (dimension d_a = toy_sector_dims[a], radius a_a = toy_sector_radii[a]) holds a
+    latent block uniform in the d_a-ball of radius a_a, independent across sectors, so each of
+    its coordinates has variance lambda_a = a_a^2 / (d_a + 2) and Sigma = S Lambda S^T has
+    degenerate eigenvalues within a sector. The data latents are z = S z_blocks with S a seeded
+    random orthogonal K x K matrix, so the sectors are not coordinate blocks; x = z exactly
+    (W_X = I) and y = z M^T with M a seeded (D_out, K) matrix of orthonormal columns.
+
+    Stream (CPU generator seeded with cfg.seed): K^2 normals for S, D_out * K normals for M,
+    then each sector's ball draws in order (`_uniform_ball`). S and M come before the samples,
+    so `resample` can re-express fresh samples with the reference's S and M.
+
+    factors: the K sector-basis latents z{a}_{j} (S^T z); groups: one per sector.
+    extras: S, M, sector_dims, sector_radii, lambdas (per sector) and sector_projectors
+    (n_sectors, K, K) with P_a = S_a S_a^T.
+    """
+    _validate_toy(cfg)
+    k, d_out = _toy_dims(cfg)
+    gen = torch.Generator().manual_seed(cfg.seed)
+    s = _orthonormal_columns(torch.randn((k, k), dtype=dtype, generator=gen))
+    m = _orthonormal_columns(torch.randn((d_out, k), dtype=dtype, generator=gen))
+    blocks = [
+        _uniform_ball(d, a, cfg.P, gen, dtype)
+        for d, a in zip(cfg.toy_sector_dims, cfg.toy_sector_radii, strict=True)
+    ]
+    s_sectors = s.split(cfg.toy_sector_dims, dim=1)
+    extras = {
+        "S": s,
+        "M": m,
+        "sector_dims": torch.tensor(cfg.toy_sector_dims),
+        "sector_radii": torch.tensor(cfg.toy_sector_radii, dtype=dtype),
+        "lambdas": torch.tensor(
+            [
+                a**2 / (d + 2)
+                for d, a in zip(cfg.toy_sector_dims, cfg.toy_sector_radii, strict=True)
+            ],
+            dtype=dtype,
+        ),
+        "sector_projectors": torch.stack([sa @ sa.T for sa in s_sectors]),
+    }
+    z_blocks = torch.cat(blocks, dim=1).to(device)
+    return _toy_dataset(
+        z_blocks,
+        extras["S"].to(device),
+        extras["M"].to(device),
+        cfg,
+        {key: value.to(device) for key, value in extras.items()},
+    )
+
+
 TASK_SPECS: dict[str, TaskSpec] = {
     "linear_teacher": TaskSpec(
         input_dim=lambda cfg: cfg.D_in,
@@ -329,6 +436,12 @@ TASK_SPECS: dict[str, TaskSpec] = {
         output_dim=lambda cfg: N_MACRO**2 + cfg.n_motifs,
         validate=_validate_what_where,
         generate=what_where,
+    ),
+    "toy": TaskSpec(
+        input_dim=lambda cfg: _toy_dims(cfg)[0],
+        output_dim=lambda cfg: _toy_dims(cfg)[1],
+        validate=_validate_toy,
+        generate=toy,
     ),
 }
 
@@ -370,11 +483,19 @@ def _redefine_what_where(cfg: DataConfig, new: Dataset, reference: Dataset) -> D
     )
 
 
+def _redefine_toy(cfg: DataConfig, new: Dataset, reference: Dataset) -> Dataset:
+    z_blocks = torch.stack(list(new.factors.values()), dim=1)
+    return _toy_dataset(
+        z_blocks, reference.extras["S"], reference.extras["M"], cfg, reference.extras
+    )
+
+
 # object_action has no task definition beyond the config: a new seed alone gives new samples.
 _REDEFINE: dict[str, Callable[[DataConfig, Dataset, Dataset], Dataset]] = {
     "linear_teacher": _redefine_linear_teacher,
     "object_action": lambda cfg, new, reference: new,
     "what_where": _redefine_what_where,
+    "toy": _redefine_toy,
 }
 
 
