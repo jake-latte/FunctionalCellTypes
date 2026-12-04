@@ -100,7 +100,9 @@ def test_a_disentangled_encoder_has_zero_mixing_and_marks_the_silent_neuron():
     W = _to_data(_disentangled(DIMS, Q_TRUE), sec)
     mixing = cross_sector_mixing(loading_norms(W, sec))
     assert torch.isnan(mixing[-1])  # the silent neuron has no direction to mix
-    torch.testing.assert_close(mixing[:-1], torch.zeros(len(mixing) - 1, dtype=F64), atol=1e-7, rtol=0)
+    torch.testing.assert_close(
+        mixing[:-1], torch.zeros(len(mixing) - 1, dtype=F64), atol=1e-7, rtol=0
+    )
     assert mixing_summary(loading_norms(W, sec)) == pytest.approx(0.0, abs=1e-12)
 
 
@@ -161,9 +163,7 @@ def test_b_mixing_is_normalised_over_three_sectors_and_summarised_by_energy():
     )
     norms = loading_norms(_to_data(u, sec), sec)
     torch.testing.assert_close(norms[1], torch.ones(3, dtype=F64))
-    torch.testing.assert_close(
-        cross_sector_mixing(norms), torch.tensor([0.0, 1.0, 0.5], dtype=F64)
-    )
+    torch.testing.assert_close(cross_sector_mixing(norms), torch.tensor([0.0, 1.0, 0.5], dtype=F64))
     # energy-weighted: (0 + (9 - 3) + (4 - 2)) / (2 * (1 + 3 + 2)) = 8 / 12
     assert mixing_summary(norms) == pytest.approx(8 / 12)
 
@@ -172,7 +172,9 @@ def test_a_single_sector_has_no_cross_sector_terms():
     sec = _sectors((3,), seed=6)
     W = torch.randn(5, 3, dtype=F64, generator=torch.Generator().manual_seed(0))
     assert off_block_mass(W, sec) == 0.0
-    torch.testing.assert_close(cross_sector_mixing(loading_norms(W, sec)), torch.zeros(5, dtype=F64))
+    torch.testing.assert_close(
+        cross_sector_mixing(loading_norms(W, sec)), torch.zeros(5, dtype=F64)
+    )
     assert mixing_summary(loading_norms(W, sec)) == 0.0
 
 
@@ -272,7 +274,8 @@ def test_the_toy_bias_makes_every_rate_nonnegative():
     blocks = torch.cat(
         [
             torch.nn.functional.normalize(torch.randn(500, 2, dtype=F64, generator=gen), dim=1)
-            * 2.0 * torch.rand(500, 1, dtype=F64, generator=gen).sqrt(),
+            * 2.0
+            * torch.rand(500, 1, dtype=F64, generator=gen).sqrt(),
             0.5 * (2 * torch.rand(500, 1, dtype=F64, generator=gen) - 1),
         ],
         dim=1,
@@ -393,7 +396,7 @@ def test_toy_sectors_reads_a_toy_dataset_and_refuses_others():
     sec = toy_sectors(ds)
     assert sec.dims == (2, 1)
     torch.testing.assert_close(sec.S, ds.extras["S"])
-    other = make_dataset(DataConfig(task="linear_teacher", P=16, D_in=4, K=2), CPU, F64)
+    other = make_dataset(DataConfig(task="linear_teacher", P=16), CPU, F64)
     with pytest.raises(ValueError, match="toy"):
         toy_sectors(other)
 
@@ -451,7 +454,7 @@ def test_toy_encoders_refuse_a_deep_net(tmp_path):
 
 def test_load_toy_run_refuses_a_non_toy_run(tmp_path):
     cfg = Config(
-        data={"task": "linear_teacher", "P": 16, "D_in": 4, "K": 2},
+        data={"task": "linear_teacher", "P": 16},
         net={"N": 4, "L": 1},
         dtype="float64",
         device="cpu",
