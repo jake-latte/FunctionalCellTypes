@@ -49,11 +49,13 @@ Data: z = z_blocks S^T (z = S z_blocks), x = z, y = z M^T.
 3. S orthogonal, M orthonormal columns, x = z and y = z M^T exact, D_in = K enforced, D_out < K
    refused, length mismatch and non-positive radii refused.
 4. Deterministic per seed, differs across seeds (S, M, samples).
-5. Existing hashes: default-valued toy fields leave section_hash unchanged; tests/test_exp_hashes.py
-   and the data tests pass (see the full-suite line below).
+5. Existing hashes unchanged: the guard is tests/test_exp_hashes.py::test_a_preset_keeps_its_hashes
+   (the preset pins). Tests that rebuild an expected hash from the config dump now drop the
+   production table's omitted-at-default fields through tests/hash_helpers.py, and
+   test_schema.py's expected table lists the three toy fields. (An earlier version of this note
+   claimed these passed before the dump-based helpers were fixed; they did not.)
 6. task toy, phi id, L = 1, 5 epochs through train_from_config: finite loss.
-7. ruff check and format clean; full suite serial.
-
-## Ran
-
-See the commit's report: new file 13 passed; full suite recorded in tmp/full.log.
+7. data.center = true and an empty sector list are refused; resample refuses a reference whose
+   sectors / M do not match the config.
+8. ruff check and format clean. Results: see the commit report (toy tests, the five hash-related
+   test files); the full suite is run at merge.

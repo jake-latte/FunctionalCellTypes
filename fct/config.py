@@ -140,7 +140,7 @@ class DataConfig(StrictModel):
     # in each symmetry sector a (independently), rotated by a seeded orthogonal S. D_in is fixed
     # at K = sum(toy_sector_dims); the output dimension is toy_D_out (None -> K, else >= K).
     # All three enter the hash only off their defaults (`HASH_OMITTED_AT_DEFAULT`).
-    toy_sector_dims: list[PosInt] = Field(default_factory=lambda: [2, 2])
+    toy_sector_dims: list[PosInt] = Field(default_factory=lambda: [2, 2], min_length=1)
     toy_sector_radii: list[PosFloat] = Field(default_factory=lambda: [1.0, 1.0])
     toy_D_out: PosInt | None = None
     seed: int = 0

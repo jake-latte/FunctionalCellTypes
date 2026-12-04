@@ -52,7 +52,14 @@ def test_the_config_hash_table_leaves_out_exactly_the_default_valued_fields():
     omitted = exclude_at_default(cfg, HASH_OMITTED_AT_DEFAULT)
     assert omitted == {
         "net": {"init": True, "readout": True},
-        "data": {"teacher": True, "orthonormal_scale": True, "center": True},
+        "data": {
+            "teacher": True,
+            "orthonormal_scale": True,
+            "center": True,
+            "toy_sector_dims": True,
+            "toy_sector_radii": True,
+            "toy_D_out": True,
+        },
         "spatial": {"lambda_max": True, "parametrisation": True},
         "train": {
             "monitor_kind": True,

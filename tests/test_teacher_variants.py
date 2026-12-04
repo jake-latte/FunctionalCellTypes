@@ -17,6 +17,7 @@ from fct.data import make_dataset
 from fct.exp import ExpConfig, exp_text, expand, preset, setting_config
 from fct.spectrum import latent_basis
 from fct.tasks import latent_lattice_dataset, resample
+from tests.hash_helpers import drop_omitted_at_default
 from tests.pinned_runs import LEGACY_CONFIG_FILE
 from tests.test_linear_theory import SIG2, SMOKE, ring_config, with_field
 
@@ -189,6 +190,7 @@ def _data_hash_without_new_fields(cfg: Config) -> str:
         del hashed["data"][name]
     if cfg.data.teacher == "gaussian":  # hashed only when orthonormal
         del hashed["data"]["teacher"]
+    drop_omitted_at_default(cfg, hashed, keep=("teacher", "orthonormal_scale", "center"))
     return hashlib.sha256(json.dumps(hashed, sort_keys=True).encode()).hexdigest()[:12]
 
 

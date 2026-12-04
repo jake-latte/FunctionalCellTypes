@@ -323,6 +323,10 @@ def _validate_toy(cfg: DataConfig) -> None:
             "toy_sector_dims and toy_sector_radii must have the same length (one entry per "
             f"sector); got {len(cfg.toy_sector_dims)} and {len(cfg.toy_sector_radii)}"
         )
+    if cfg.center:
+        raise ValueError(
+            "task 'toy' has zero-mean latents by construction; data.center must be false"
+        )
     k, d_out = _toy_dims(cfg)
     if d_out < k:
         raise ValueError(
@@ -484,6 +488,19 @@ def _redefine_what_where(cfg: DataConfig, new: Dataset, reference: Dataset) -> D
 
 
 def _redefine_toy(cfg: DataConfig, new: Dataset, reference: Dataset) -> Dataset:
+    extras = reference.extras
+    k, d_out = _toy_dims(cfg)
+    held = (
+        extras["sector_dims"].tolist(),
+        extras["sector_radii"].tolist(),
+        tuple(extras["M"].shape),
+    )
+    if held != (list(cfg.toy_sector_dims), list(cfg.toy_sector_radii), (d_out, k)):
+        raise ValueError(
+            f"reference.extras (sector dims, radii, M shape) = {held} does not match the "
+            f"config's toy sectors {cfg.toy_sector_dims}, {cfg.toy_sector_radii} and "
+            f"(D_out, K) = {(d_out, k)}"
+        )
     z_blocks = torch.stack(list(new.factors.values()), dim=1)
     return _toy_dataset(
         z_blocks, reference.extras["S"], reference.extras["M"], cfg, reference.extras

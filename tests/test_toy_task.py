@@ -79,8 +79,11 @@ def test_directions_are_isotropic_within_a_sector():
     zb = _blocks(make_dataset(_cfg(), CPU, F64))
     sl = _sector_slices(DIMS)[2]
     unit = zb[:, sl] / zb[:, sl].norm(dim=1, keepdim=True)
-    # each unit-vector coordinate has variance 1/3 in 3 dimensions
-    assert (unit.mean(0).abs() < 5 / math.sqrt(3 * 200_000)).all()
+    d = DIMS[2]
+    second = unit.T @ unit / unit.shape[0]  # E[u u^T] = I / d for isotropic directions
+    # SE of an entry <= sqrt(E u_i^2 u_j^2 / P) <= sqrt(1 / (d P)); five SE
+    tol = 5 * math.sqrt(1 / (d * unit.shape[0]))
+    assert (second - torch.eye(d, dtype=F64) / d).abs().max() < tol
 
 
 def test_S_orthogonal_M_orthonormal_and_x_y_exact():
@@ -157,14 +160,26 @@ def test_latent_lattice_is_refused():
         latent_lattice_dataset(cfg, make_dataset(cfg, CPU, F64))
 
 
-def test_toy_fields_do_not_move_other_tasks_hashes_but_do_move_toy_hashes():
-    base = Config()
-    same = Config(data=DataConfig(toy_sector_dims=[2, 2]))
-    assert same.section_hash("data") == base.section_hash("data")
+def test_toy_fields_enter_the_hash_off_default_only():
+    # That default-valued toy fields leave every existing hash unchanged is guarded by the
+    # preset pins (test_exp_hashes.py::test_a_preset_keeps_its_hashes).
     toy = Config(data=_cfg(P=10))
     other = Config(data=_cfg(P=10, toy_sector_radii=[0.5, 1.0, 3.0]))
     assert toy.section_hash("data") != other.section_hash("data")
-    assert toy.section_hash("data") != base.section_hash("data")
+
+
+def test_toy_refuses_center_and_empty_sectors():
+    with pytest.raises(ValidationError, match="center"):
+        _cfg(center=True)
+    with pytest.raises(ValidationError):
+        _cfg(toy_sector_dims=[], toy_sector_radii=[], D_in=1)
+
+
+def test_resample_refuses_a_reference_of_another_toy_task():
+    ref = make_dataset(_cfg(P=20), CPU, F64)
+    other = _cfg(P=20, toy_sector_radii=[0.5, 1.0, 3.0])
+    with pytest.raises(ValueError, match="does not match"):
+        resample(other, ref, 9, CPU, F64)
 
 
 def test_toy_trains_end_to_end_with_phi_id(tmp_path):
