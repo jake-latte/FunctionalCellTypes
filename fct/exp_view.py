@@ -1,23 +1,27 @@
-"""From an experiment ROOT to the figures of a `lambda_exp` experiment (the phase-transition
+"""From an experiment ROOT to the figures of a phase-transition experiment (the phase-transition
 notebook): one chosen setting and the whole experiment.
 
 Three layers, as in `fct.report`:
 
-- I/O: `load_setting_data` reads the net and dataset of one setting (its final.pt, or the latest
-  checkpoint of one still running). The results themselves come from `report.load_results`.
+- I/O: `load_exp_results` reads every setting of an experiment (one member of each ensemble
+  in full, the whole ensemble's history beside it); `load_setting_data` reads the net and dataset
+  of one member of one setting (its final.pt, or the latest checkpoint of one still running).
 - Analysis (pure): `snap_to_axis` and `choose_setting` turn requested values into the nearest
-  setting; `exp_selection` assembles the (lambda_r, lambda_w, layer, MIR) records of one
-  depth and activation; `layer_rates`, `neuron_mir_values` and `tuning_view` give the data of
-  the tuning plot.
-- Plotting: `fct.draw` draws; `tuning_items`, `matrix_items` and `ratio_items` assemble the
-  items a notebook cell shows.
+  setting; `exp_selection` assembles the (lambda_r, lambda_w, layer, MIR) records of one facet,
+  the mean over each ensemble's members with their spread; `layer_rates`, `neuron_mir_values`
+  and `tuning_view` give the data of the tuning plot.
+- Plotting: `fct.draw` draws; `tuning_items`, `member_items`, `matrix_items` and `ratio_items`
+  assemble the items a notebook cell shows.
 
-The experiment must have the four axes of `lambda_exp` (depth, activation, lambda_r, lambda_w).
-A setting still running is shown from its latest checkpoint and labelled "provisional"; a
+The heat-maps are over (train.weight_lambda, train.rate_lambda), which every experiment must have.
+Every other axis is a facet (`lambda_exp`: depth and activation; `modularity_phase_transition`:
+activation and the hidden length scale); there is one heat-map and scatter per combination of
+their values, and the notebook reads the axes from the experiment. A setting still running is shown from its latest checkpoint and labelled "provisional"; a
 setting with no usable data is a blank cell, never a made-up value.
 """
 
 import math
+import numbers
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
@@ -34,7 +38,7 @@ from fct.exp import load_exp, same_value, setting_config, setting_dir
 from fct.exp_report import MirRecord, mir_matrix
 from fct.model import MLP
 from fct.modularity import FactorInformation, neuron_factor_information, neuron_mir, preference
-from fct.report import MIR_KINDS, Item, SettingResult, setting_label
+from fct.report import MIR_KINDS, Item, SettingResult, load_results, setting_label
 from fct.tasks import Dataset
 from fct.train import load_weights, select_member
 from fct.tuning import ORDERS, TuningCurves, select_neurons, tuning_curves
@@ -43,7 +47,14 @@ DEPTH_AXIS = "net.L"
 PHI_AXIS = "net.phi"
 LAMBDA_R_AXIS = "train.rate_lambda"
 LAMBDA_W_AXIS = "train.weight_lambda"
-LAMBDA_EXP_AXES = (DEPTH_AXIS, PHI_AXIS, LAMBDA_R_AXIS, LAMBDA_W_AXIS)
+SCALE_AXIS = "spatial.hidden.kernel.length_scale"
+LAMBDA_AXES = (LAMBDA_W_AXIS, LAMBDA_R_AXIS)  # the heat-map axes
+_SHORT_NAMES = {
+    DEPTH_AXIS: "L",
+    PHI_AXIS: "phi",
+    LAMBDA_R_AXIS: "lambda_r",
+    LAMBDA_W_AXIS: "lambda_w",
+}
 KINDS = ("raw", "corrected")  # which of the history's MIR the figures use
 
 
@@ -54,16 +65,22 @@ def _check_kind(kind: str) -> None:
 
 # ---------------------------------------------------------------------------- snapping
 class Snapped(NamedTuple):
-    requested: float
-    value: float  # the axis value nearest to `requested`
+    requested: Any
+    value: Any  # the axis value nearest to `requested`
     exact: bool
+
+
+def _is_number(value: Any) -> bool:
+    return isinstance(value, numbers.Real) and not isinstance(value, bool)
 
 
 def snap_to_axis(value: float, candidates: Sequence[float], log: bool = False) -> Snapped:
     """The candidate nearest to `value` (the first of two equally near ones).
 
     `log=True` measures distance in log10, the spacing of the lambda axes (0.1 is nearer 1.0
-    than 0.001); it needs `value` and every candidate positive. Otherwise distance is linear.
+    than 0.001); it needs a positive `value` and non-negative candidates. A candidate of 0 is
+    on no log scale: only a `value` of exactly 0 is matched to it, and a positive `value` is
+    snapped among the positive candidates. Otherwise distance is linear.
     """
     if len(candidates) == 0:
         raise ValueError("candidates are empty")
@@ -71,14 +88,19 @@ def snap_to_axis(value: float, candidates: Sequence[float], log: bool = False) -
         raise ValueError(f"value must be finite, got {value}")
     values = np.asarray(candidates, dtype=float)
     target = float(value)
+    pool = np.arange(len(values))
     if log:
-        if target <= 0 or np.any(values <= 0):
+        pool = np.flatnonzero(values == 0) if target == 0 else np.flatnonzero(values > 0)
+        if target < 0 or np.any(values < 0) or pool.size == 0:
             raise ValueError(
-                f"a log-scale snap needs positive values; got {value} among {list(candidates)} "
+                "a log-scale snap needs a positive value (or 0 with 0 among the candidates) "
+                f"and non-negative candidates; got {value} among {list(candidates)} "
                 "(non-positive)"
             )
-        values, target = np.log10(values), math.log10(target)
-    nearest = int(np.argmin(np.abs(values - target)))
+    pooled = values[pool]
+    if log and target > 0:
+        pooled, target = np.log10(pooled), math.log10(target)
+    nearest = int(pool[np.argmin(np.abs(pooled - target))])
     return Snapped(value, candidates[nearest], same_value(candidates[nearest], value))
 
 
@@ -92,43 +114,86 @@ def _unique(values: Sequence[Any]) -> list:
 
 def axis_values(results: Sequence[SettingResult]) -> dict[str, list]:
     """The values of each axis over all settings: numbers ascending, names in index order.
-    ValueError if the experiment lacks one of `LAMBDA_EXP_AXES`."""
+    ValueError if the experiment lacks one of `LAMBDA_AXES` or its settings do not all vary the
+    same axes."""
+    axes = list(results[0].setting.axes)
+    if any(list(r.setting.axes) != axes for r in results):
+        raise ValueError("the settings do not all have the same axes")
+    missing = [a for a in LAMBDA_AXES if a not in axes]
+    if missing:
+        raise ValueError(
+            f"the experiment has no axis {missing}; this view needs {list(LAMBDA_AXES)} (the "
+            f"heat-map axes) and treats every other axis as a facet; its axes are {axes}"
+        )
     out = {}
-    for axis in LAMBDA_EXP_AXES:
-        if any(axis not in r.setting.axes for r in results):
-            raise ValueError(
-                f"the experiment has no axis {axis!r}; this view needs {LAMBDA_EXP_AXES} (the "
-                "lambda_exp preset has them)"
-            )
+    for axis in axes:
         values = _unique([r.setting.axes[axis] for r in results])
-        numeric = all(isinstance(v, int | float) and not isinstance(v, bool) for v in values)
-        out[axis] = sorted(values) if numeric else values
+        out[axis] = sorted(values) if all(map(_is_number, values)) else values
     return out
+
+
+def facet_axes(results: Sequence[SettingResult]) -> list[str]:
+    """The axes that are not the heat-map axes: one heat-map per combination of their values."""
+    return [a for a in axis_values(results) if a not in LAMBDA_AXES]
+
+
+def axis_name(axis: str) -> str:
+    """The short name of an axis in prose and titles."""
+    return _SHORT_NAMES.get(axis, axis.rsplit(".", 1)[-1])
+
+
+def _format(value: Any) -> str:
+    return f"{value:g}" if isinstance(value, float) else str(value)
+
+
+def facet_label(facet: Mapping[str, Any]) -> str:
+    """ "L=1, phi=tanh": the facet's axes and values."""
+    return ", ".join(f"{axis_name(a)}={_format(v)}" for a, v in facet.items())
 
 
 @dataclass(frozen=True)
 class Choice:
-    """The setting nearest a request, and how each requested value was snapped."""
+    """The setting nearest a request, how each requested value was snapped, and the facet axes
+    that were not requested (taken at their first value)."""
 
     result: SettingResult
     snapped: dict[str, Snapped]
+    defaulted: tuple[str, ...] = ()
+
+
+def _snap_facet(axis: str, requested: Any, values: Sequence[Any]) -> Snapped:
+    """A numeric facet value is snapped to the nearest axis value, a name must be one of them."""
+    if _is_number(requested) and all(map(_is_number, values)):
+        return snap_to_axis(requested, values)
+    if not any(same_value(requested, v) for v in values):
+        raise ValueError(f"{axis_name(axis)} {requested!r} is not one of {values}")
+    return Snapped(requested, requested, True)
 
 
 def choose_setting(
-    results: Sequence[SettingResult], L: float, phi: str, lambda_r: float, lambda_w: float
+    results: Sequence[SettingResult],
+    facets: Mapping[str, Any],
+    lambda_r: float,
+    lambda_w: float,
 ) -> Choice:
-    """The one setting at the axis values nearest `L`, `lambda_r` and `lambda_w` (lambdas on a
-    log scale) with activation `phi` (exact). ValueError for an unknown `phi`; LookupError if
-    the experiment has axes beyond these four, so that the choice is not a single setting."""
+    """The one setting at the axis values nearest `lambda_r` and `lambda_w` (log scale; 0 only
+    if it is an axis value) and `facets`, a dict of facet axis -> value (numbers snapped to the
+    nearest axis value, names exact). A facet axis left out is taken at its first value, and
+    listed in `Choice.defaulted`. ValueError for a name that is not a facet axis or a value
+    that is not on it; LookupError if the choice is not a single setting."""
     values = axis_values(results)
-    if phi not in values[PHI_AXIS]:
-        raise ValueError(f"phi {phi!r} is not one of {values[PHI_AXIS]}")
+    axes = facet_axes(results)
+    unknown = [a for a in facets if a not in axes]
+    if unknown:
+        raise ValueError(f"{unknown} not an axis to choose from; the facet axes are {axes}")
     snapped = {
-        DEPTH_AXIS: snap_to_axis(L, values[DEPTH_AXIS]),
-        PHI_AXIS: Snapped(phi, phi, True),
-        LAMBDA_R_AXIS: snap_to_axis(lambda_r, values[LAMBDA_R_AXIS], log=True),
-        LAMBDA_W_AXIS: snap_to_axis(lambda_w, values[LAMBDA_W_AXIS], log=True),
+        a: _snap_facet(a, facets[a], values[a])
+        if a in facets
+        else Snapped(values[a][0], values[a][0], True)
+        for a in axes
     }
+    snapped[LAMBDA_R_AXIS] = snap_to_axis(lambda_r, values[LAMBDA_R_AXIS], log=True)
+    snapped[LAMBDA_W_AXIS] = snap_to_axis(lambda_w, values[LAMBDA_W_AXIS], log=True)
     matches = [
         r
         for r in results
@@ -136,44 +201,66 @@ def choose_setting(
     ]
     if len(matches) != 1:
         raise LookupError(f"{len(matches)} settings match {[s.value for s in snapped.values()]}")
-    return Choice(matches[0], snapped)
+    return Choice(matches[0], snapped, tuple(a for a in axes if a not in facets))
+
+
+def facet_of(choice: Choice) -> dict[str, Any]:
+    """The facet axes of the chosen setting and their values: the facet of its global figures."""
+    return {a: s.value for a, s in choice.snapped.items() if a not in LAMBDA_AXES}
 
 
 def snap_text(choice: Choice) -> str:
-    """Which setting was selected, and every requested value that was snapped to an axis value."""
-    names = {DEPTH_AXIS: "L", PHI_AXIS: "phi", LAMBDA_R_AXIS: "lambda_r", LAMBDA_W_AXIS: "lambda_w"}
+    """Which setting was selected, every requested value that was snapped to an axis value, and
+    every facet axis that was not requested."""
     moved = [
-        f"{names[a]} {s.requested:g} snapped to {s.value:g}"
+        f"{axis_name(a)} {s.requested:g} snapped to {s.value:g}"
         for a, s in choice.snapped.items()
         if not s.exact
     ]
     head = f"Selected {setting_label(choice.result.setting)} ({choice.result.status})."
-    return head + (" Nearest axis values: " + "; ".join(moved) + "." if moved else "")
+    text = head + (" Nearest axis values: " + "; ".join(moved) + "." if moved else "")
+    if choice.defaulted:
+        taken = ", ".join(
+            f"{axis_name(a)}={_format(choice.snapped[a].value)}" for a in choice.defaulted
+        )
+        text += f" Not chosen, so the first value of the axis is used: {taken}."
+    return text
 
 
 # ---------------------------------------------------------------------------- global records
+Cell = tuple[float, float, int]  # (lambda_r, lambda_w, 0-based layer)
+
+
 @dataclass(frozen=True)
 class ExpSelection:
-    """MIR of every network of one depth and activation. `lambda_*_values` are all the axis values,
-    so a setting without a record is a blank cell; `provisional` lists the (lambda_r, lambda_w)
-    of the records read from a checkpoint of a run still going."""
+    """MIR of every network of one facet (one value of each facet axis). `records` hold the mean
+    over the members of each network (an ensemble; a single network is one member), `members`
+    the (B,) values behind each mean and `sem` its standard error, std / sqrt(B), NaN for
+    B = 1. `lambda_*_values` are all the axis values, so a setting without a record is a blank
+    cell; `provisional` lists the (lambda_r, lambda_w) of the records read from a checkpoint of
+    a run still going."""
 
+    facet: dict[str, Any]
     records: list[MirRecord]
+    members: dict[Cell, np.ndarray]
+    sem: dict[Cell, float]
+    n_members: int
     lambda_r_values: list[float]
     lambda_w_values: list[float]
     n_layers: int
     provisional: list[tuple[float, float]]
-    n_settings: int  # settings of this depth and activation, with or without a record
+    n_settings: int  # settings of this facet, with or without a record
     # (lambda_r, lambda_w, why) of settings that cannot be shown as results of this experiment: a
     # final.pt from another config (stale) or an unreadable checkpoint or dataset (noted)
     unusable: list[tuple[float, float, str]]
 
 
-def _last_mir(result: SettingResult, kind: str, depth: int) -> list[float] | None:
-    """MIR per layer from the last monitor call, None for a setting that has none yet (not
-    started, or a checkpoint before its first call). A finished setting without any raises."""
-    history = result.history
+def _last_member_mir(result: SettingResult, kind: str) -> np.ndarray | None:
+    """(B, layers) MIR of every member from the last monitor call (B = 1 for a single network),
+    None for a setting that has none yet (not started, or a checkpoint before its first call).
+    A finished setting without any raises."""
     key = MIR_KINDS[kind]
+    history = result.members if result.members is not None else result.history
     if history is None or not history.get(key):
         if result.status == "done":
             raise ValueError(
@@ -181,54 +268,89 @@ def _last_mir(result: SettingResult, kind: str, depth: int) -> list[float] | Non
                 "was the exp run with monitor_int > 0?"
             )
         return None
-    last = list(history[key][-1])
-    if len(last) != depth:
+    last = np.asarray(history[key][-1], dtype=float)
+    want = 2 if result.members is not None else 1
+    if last.ndim != want:
         raise ValueError(
-            f"{setting_label(result.setting)}: history has {len(last)} layers, expected {depth}"
+            f"{setting_label(result.setting)}: the last {key!r} has shape {last.shape}, expected "
+            f"{'(members, layers)' if want == 2 else '(layers,)'}"
         )
-    return last
+    return last if want == 2 else last[None, :]
+
+
+def _settings_of_facet(
+    results: Sequence[SettingResult], facet: Mapping[str, Any]
+) -> list[SettingResult]:
+    """The settings of `facet`, which must name every facet axis. ValueError otherwise, or if
+    no setting has these values."""
+    axes = facet_axes(results)
+    unknown = [a for a in facet if a not in axes]
+    if unknown:
+        raise ValueError(f"{unknown} not an axis of the facets {axes}")
+    if len(facet) != len(axes):
+        raise ValueError(f"the facet must give a value for every one of {axes}, got {dict(facet)}")
+    chosen = [r for r in results if all(same_value(r.setting.axes[a], v) for a, v in facet.items())]
+    if not chosen:
+        raise ValueError(f"no setting has {facet_label(facet)}; axes {axis_values(results)}")
+    return chosen
+
+
+def _standard_error(values: np.ndarray) -> float:
+    """std (ddof 1) / sqrt(B) of the member values; NaN for one member, whose spread is unknown
+    (0 would draw as certain)."""
+    return float("nan") if len(values) < 2 else float(values.std(ddof=1) / math.sqrt(len(values)))
 
 
 def exp_selection(
-    results: Sequence[SettingResult], depth: int, phi: str, kind: str
+    results: Sequence[SettingResult], facet: Mapping[str, Any], kind: str
 ) -> ExpSelection:
-    """The MIR records of the settings with `depth` hidden layers and activation `phi`.
+    """The MIR records of the settings of `facet`, a dict giving every facet axis a value.
 
     `kind` is "raw" or "corrected" (shuffle-bias-corrected). A finished setting gives its final
     MIR, a partial one the last monitor call of its checkpoint (listed in `provisional`); a
-    setting with no MIR yet gives no record. ValueError if no setting has this depth and
-    activation; ValueError if `depth` is not a whole number."""
+    setting with no MIR yet gives no record. The record of an ensemble is the mean over its
+    members. ValueError if no setting has these values, or if the histories of the facet's
+    settings disagree in their number of layers (or differ from `net.L` when that is a facet
+    axis) or of members."""
     _check_kind(kind)
-    if int(depth) != depth:
-        raise ValueError(f"depth must be a whole number, got {depth}")
-    depth = int(depth)
     values = axis_values(results)
-    chosen = [
-        r
-        for r in results
-        if same_value(r.setting.axes[DEPTH_AXIS], depth) and r.setting.axes[PHI_AXIS] == phi
-    ]
-    if not chosen:
-        raise ValueError(
-            f"no setting has L={depth} and phi={phi!r}; "
-            f"depths {values[DEPTH_AXIS]}, activations {values[PHI_AXIS]}"
-        )
-    records, provisional, unusable = [], [], []
+    chosen = _settings_of_facet(results, facet)
+    records, members, sem, provisional, unusable = [], {}, {}, [], []
+    depths, sizes = set(), set()
     for r in chosen:
         lr, lw = r.setting.axes[LAMBDA_R_AXIS], r.setting.axes[LAMBDA_W_AXIS]
         if r.status == "stale" or r.note:
             unusable.append((lr, lw, r.note or r.status))
-        last = _last_mir(r, kind, depth)
+        last = _last_member_mir(r, kind)
         if last is None:
             continue
-        records += [MirRecord(lr, lw, layer, mir) for layer, mir in enumerate(last)]
+        sizes.add(last.shape[0])
+        depths.add(last.shape[1])
+        for layer in range(last.shape[1]):
+            records.append(MirRecord(lr, lw, layer, float(last[:, layer].mean())))
+            members[(lr, lw, layer)] = last[:, layer]
+            sem[(lr, lw, layer)] = _standard_error(last[:, layer])
         if r.provisional:
             provisional.append((lr, lw))
+    expected = {int(facet[DEPTH_AXIS])} if DEPTH_AXIS in facet else depths
+    if depths and (depths != expected or len(depths) > 1):
+        raise ValueError(
+            f"{facet_label(facet)}: histories have {sorted(depths)} layers, expected "
+            f"{sorted(expected)}; the settings of a facet must agree"
+        )
+    if len(sizes) > 1:
+        raise ValueError(
+            f"{facet_label(facet)}: the settings have {sorted(sizes)} members; they must agree"
+        )
     return ExpSelection(
+        dict(facet),
         records,
+        members,
+        sem,
+        sizes.pop() if sizes else 1,
         values[LAMBDA_R_AXIS],
         values[LAMBDA_W_AXIS],
-        depth,
+        depths.pop() if depths else 1,
         provisional,
         len(chosen),
         unusable,
@@ -328,10 +450,18 @@ class SettingData(NamedTuple):
     epoch: int  # epochs completed by the weights read (n_epochs for a done setting)
 
 
-def load_setting_data(root: Path, result: SettingResult) -> SettingData:
+def load_exp_results(root: Path | str, member: int) -> list[SettingResult]:
+    """Every setting of the experiment at `root`, each ensemble shown as its member `member`
+    (`SettingResult.members` holds the whole ensemble's history). Read-only; the experiment must
+    have the axes of `LAMBDA_AXES`."""
+    return load_results(root, member=member, required_axes=LAMBDA_AXES)
+
+
+def load_setting_data(root: Path, result: SettingResult, member: int = 0) -> SettingData:
     """The net and dataset of a setting that has data: a done one from final.pt, a partial one
-    from its latest checkpoint. ValueError for one without (see `result.status`). The dataset
-    file exists whenever `result` has data, so nothing is generated."""
+    from its latest checkpoint; of an ensemble, its member `member` (IndexError out of range).
+    ValueError for one without data (see `result.status`). The dataset file exists whenever
+    `result` has data, so nothing is generated."""
     if result.history is None:
         raise ValueError(f"{setting_label(result.setting)} has no data ({result.status})")
     root = Path(root)
@@ -339,7 +469,7 @@ def load_setting_data(root: Path, result: SettingResult) -> SettingData:
     directory = setting_dir(root, result.setting)
     cpu, dtype = torch.device("cpu"), resolve_dtype(cfg.dtype)
     net, history, epoch = load_weights(directory, cfg, cpu, dtype, result.status == "done")
-    net, _ = select_member(net, history)  # ValueError for an ensemble: one network is shown
+    net, _ = select_member(net, history, member)
     return SettingData(net, get_dataset(directory, cfg), cfg, epoch)
 
 
@@ -355,10 +485,12 @@ def tuning_items(
     order: str,
     seed: int,
     kind: str,
+    member: int = 0,
 ) -> list[Item]:
     """Prose and the tuning figure of `n_neurons` neurons of hidden layer `layer` (0-based) of
-    the chosen setting, picked by `order` ("random", "mir_ascending", "mir_descending"; `seed`
-    is for random). A setting with no data gives just a message."""
+    the chosen setting (member `member` of an ensemble), picked by `order` ("random",
+    "mir_ascending", "mir_descending"; `seed` is for random). A setting with no data gives
+    just a message."""
     if order not in ORDERS:
         raise ValueError(f"order must be one of {ORDERS}, got {order!r}")
     _check_kind(kind)
@@ -366,7 +498,9 @@ def tuning_items(
     label = f"{result.setting.task} {setting_label(result.setting)}"
     if result.history is None:
         return [f"**{label}: {result.status}**: no data, so no tuning curves."]
-    data = load_setting_data(root, result)
+    data = load_setting_data(root, result, member)
+    if result.members is not None:
+        label += f", member {member}"
     tc = data.cfg.train
     view = tuning_view(
         data.net, data.dataset, layer, tc.monitor_bins, kind, tc.monitor_shuffles, tc.seed
@@ -393,8 +527,10 @@ def _cells(pairs: Sequence[tuple[float, float]]) -> str:
     return ", ".join(f"(lambda_r={lr:g}, lambda_w={lw:g})" for lr, lw in pairs)
 
 
-def _global_title(kind: str, depth: int, phi: str, sel: ExpSelection) -> str:
-    title = f"{kind} MIR of every network, L={depth}, {phi}"
+def _global_title(kind: str, sel: ExpSelection) -> str:
+    title = f"{kind} MIR of every network, {facet_label(sel.facet)}"
+    if sel.n_members > 1:
+        title += f" (mean of {sel.n_members} members)"
     if not sel.provisional:
         return title
     n = len(sel.provisional)
@@ -402,13 +538,18 @@ def _global_title(kind: str, depth: int, phi: str, sel: ExpSelection) -> str:
     return f"{title} - provisional: {shown}"
 
 
-def _global_text(kind: str, depth: int, phi: str, sel: ExpSelection) -> str:
+def _global_text(kind: str, sel: ExpSelection) -> str:
     n_cells = len({(r.lambda_r, r.lambda_w) for r in sel.records})
     n_not_run = sel.n_settings - n_cells - len(sel.unusable)
     text = (
-        f"L={depth}, {phi}: {kind} layer-average MIR of {n_cells} of {sel.n_settings} networks; "
-        f"{n_not_run} have none yet (blank in the matrix)."
+        f"{facet_label(sel.facet)}: {kind} layer-average MIR of {n_cells} of {sel.n_settings} "
+        f"networks; {n_not_run} have none yet (blank in the matrix)."
     )
+    if sel.n_members > 1:
+        text += (
+            f" Each network is an ensemble of {sel.n_members} members: a cell is the mean over "
+            "its members, with the standard error of that mean (std / sqrt(B)) beneath it."
+        )
     if sel.provisional:
         text += f" {len(sel.provisional)} shown are {_PROVISIONAL}: {_cells(sel.provisional)}."
     if sel.unusable:
@@ -422,22 +563,82 @@ def _global_text(kind: str, depth: int, phi: str, sel: ExpSelection) -> str:
     return text
 
 
-def matrix_items(results: Sequence[SettingResult], depth: int, phi: str, kind: str) -> list[Item]:
-    """Prose and one heat-map per hidden layer, lambda_r against lambda_w, shared colour scale."""
-    sel = exp_selection(results, depth, phi, kind)
+def _cell_matrix(sel: ExpSelection, values: Mapping[Cell, float]) -> np.ndarray:
+    """(layers, n_r, n_w) of a per-(cell, layer) value, NaN where there is no record."""
+    records = [MirRecord(lr, lw, layer, v) for (lr, lw, layer), v in values.items()]
+    return mir_matrix(records, sel.lambda_r_values, sel.lambda_w_values, sel.n_layers)
+
+
+def matrix_items(
+    results: Sequence[SettingResult], facet: Mapping[str, Any], kind: str
+) -> list[Item]:
+    """Prose and one heat-map per hidden layer of the settings of `facet`, lambda_r against
+    lambda_w, shared colour scale. An ensemble's cell is the mean over its members with the
+    standard error written beneath."""
+    sel = exp_selection(results, facet, kind)
     if not sel.records:
-        return [f"L={depth}, {phi}: no MIR in any network yet, so no matrix."]
+        return [f"{facet_label(facet)}: no MIR in any network yet, so no matrix."]
     matrix = mir_matrix(sel.records, sel.lambda_r_values, sel.lambda_w_values, sel.n_layers)
-    fig = fig_mir_matrix(sel.lambda_r_values, sel.lambda_w_values, matrix)
-    fig.suptitle(_global_title(kind, depth, phi, sel))
-    return [_global_text(kind, depth, phi, sel), fig]
+    spread = _cell_matrix(sel, sel.sem) if sel.n_members > 1 else None
+    fig = fig_mir_matrix(
+        sel.lambda_r_values, sel.lambda_w_values, matrix, allow_zero=True, spread_by_layer=spread
+    )
+    fig.suptitle(_global_title(kind, sel))
+    return [_global_text(kind, sel), fig]
 
 
-def ratio_items(results: Sequence[SettingResult], depth: int, phi: str, kind: str) -> list[Item]:
-    """Prose and the scatter of layer-average MIR against lambda_r / lambda_w."""
-    sel = exp_selection(results, depth, phi, kind)
+def ratio_items(
+    results: Sequence[SettingResult], facet: Mapping[str, Any], kind: str
+) -> list[Item]:
+    """Prose and the scatter of MIR against lambda_r / lambda_w for the settings of `facet`: one
+    dot per member of every network, and the mean of its members for an ensemble. A network
+    with lambda_r = 0 has no finite ratio, so it is left out (the prose counts them)."""
+    sel = exp_selection(results, facet, kind)
     if not sel.records:
-        return [f"L={depth}, {phi}: no MIR in any network yet, so no scatter."]
-    fig = fig_mir_vs_ratio(sel.records)
-    fig.suptitle(_global_title(kind, depth, phi, sel))
-    return [_global_text(kind, depth, phi, sel), fig]
+        return [f"{facet_label(facet)}: no MIR in any network yet, so no scatter."]
+    cells = {(r.lambda_r, r.lambda_w) for r in sel.records}
+    n_zero = sum(lr == 0 for lr, _ in cells)
+    text = _global_text(kind, sel)
+    if n_zero:
+        text += (
+            f" {n_zero} of {len(cells)} networks have lambda_r = 0, so no finite ratio and no "
+            "dot in the scatter."
+        )
+    shown = [r for r in sel.records if r.lambda_r > 0]
+    if not shown:
+        return [text + " Every network shown has lambda_r = 0, so there is no scatter."]
+    dots = [
+        MirRecord(r.lambda_r, r.lambda_w, r.layer, float(v))
+        for r in shown
+        for v in sel.members[(r.lambda_r, r.lambda_w, r.layer)]
+    ]
+    fig = fig_mir_vs_ratio(dots, means=shown if sel.n_members > 1 else ())
+    fig.suptitle(_global_title(kind, sel))
+    return [text, fig]
+
+
+def member_items(result: SettingResult, member: int, kind: str) -> list[Item]:
+    """The sentence that heads the single-setting section of an ensemble: which member the loss,
+    examples and MIR history are of, and the spread over all members of its final MIR per layer.
+    Nothing for a single network, or a setting with no data."""
+    if result.members is None or result.history is None:
+        return []
+    last = _last_member_mir(result, kind)
+    label = f"{result.setting.task} {setting_label(result.setting)}"
+    if last is None:
+        text = (
+            f"**{label}** is an ensemble; the loss, example outputs and MIR history below are "
+            f"of **member {member}**. No MIR has been measured yet."
+        )
+        return [text]
+    n = last.shape[0]
+    text = (
+        f"**{label}** is an ensemble of {n} networks; the loss, example outputs and MIR history "
+        f"below are of **member {member} of {n}**."
+    )
+    layers = "; ".join(
+        f"layer {i + 1}: mean {col.mean():.3f}, sem {_standard_error(col):.3f}, "
+        f"min {col.min():.3f}, max {col.max():.3f}"
+        for i, col in enumerate(last.T)
+    )
+    return [text + f" Over all {n} members the last {kind} MIR is, {layers}."]

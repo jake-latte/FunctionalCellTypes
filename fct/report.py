@@ -66,7 +66,7 @@ from fct.exp import (
     setting_dir,
     setting_status,
 )
-from fct.model import MLP
+from fct.model import MLP, Net
 from fct.monitor import require_mir_monitor
 from fct.train import (
     History,
@@ -98,7 +98,9 @@ class SettingResult:
     setting, or a partial one whose latest checkpoint was read (then `provisional`). `epoch` is
     the epochs completed (n_epochs for a done setting), `n_epochs` the experiment's total. `note`
     explains a setting that is not shown beyond what its status says (a dataset file that is
-    missing, a checkpoint that cannot be used)."""
+    missing, a checkpoint that cannot be used). `members` is the history of every member of an
+    ensemble run, entries with a member axis ((logged epochs, B) or (monitor calls, B, layers));
+    `history` is then the selected member's own. It is None for a single network."""
 
     setting: Setting
     status: Status
@@ -110,6 +112,7 @@ class SettingResult:
     data_cfg: DataConfig | None = None
     epoch: int | None = None
     n_epochs: int | None = None
+    members: dict | None = None
 
     @property
     def provisional(self) -> bool:
@@ -250,8 +253,10 @@ def _with_data(
     history: History,
     dataset,
     epoch: int,
+    members: History | None = None,
 ) -> SettingResult:
-    """The result of a net (final or checkpointed): its history, example outputs and metrics."""
+    """The result of a net (final or checkpointed): its history, example outputs and metrics.
+    `members` is the history of the whole ensemble that `net` is a member of, if it is one."""
     # Predictions are scored on the whole training set: the experiment has no held-out data.
     everything = example_outputs(net, dataset, torch.arange(len(dataset.x)))
     shown = pick_examples(len(dataset.x), min(N_EXAMPLES, len(dataset.x)), EXAMPLE_SEED)
@@ -266,7 +271,14 @@ def _with_data(
         data_cfg=cfg.data,
         epoch=epoch,
         n_epochs=cfg.train.n_epochs,
+        members=members,
     )
+
+
+def _select(net: Net, history: History, member: int | None) -> tuple[MLP, History, History | None]:
+    """`select_member`, and the whole ensemble's history beside it (None for a single network)."""
+    one_net, one_history = select_member(net, history, member)
+    return one_net, one_history, None if isinstance(net, MLP) else history
 
 
 # What torch.load and the artefact loader raise for a truncated, foreign or stale file. Anything
@@ -295,7 +307,7 @@ def _dataset_missing(directory: Path, relative: Path, setting: Setting, what: st
 
 
 def _load_pending_extension(
-    directory: Path, relative: Path, setting: Setting, cfg: Config
+    directory: Path, relative: Path, setting: Setting, cfg: Config, member: int | None
 ) -> SettingResult:
     """A partial setting whose train/final.pt holds fewer members than net.B (the experiment
     was extended and the new members are not trained yet), from the members final.pt holds,
@@ -314,15 +326,17 @@ def _load_pending_extension(
         net, history = load_trained_members(directory, cfg, cpu, dtype)
     except _UNREADABLE as err:  # StaleCacheError is a RuntimeError
         return _not_shown(setting, relative, f"train/final.pt not shown: {err}")
-    net, history = select_member(net, history)  # an ensemble raises: the report takes one net
+    net, one, everyone = _select(net, history, member)
     result = _with_data(
-        setting, "partial", relative, cfg, net, history, dataset, cfg.train.n_epochs
+        setting, "partial", relative, cfg, net, one, dataset, cfg.train.n_epochs, everyone
     )
     note = f"the extension to net.B={cfg.net.B} members is pending; showing train/final.pt's net"
     return dataclasses.replace(result, note=note)
 
 
-def _load_partial(directory: Path, relative: Path, setting: Setting, cfg: Config) -> SettingResult:
+def _load_partial(
+    directory: Path, relative: Path, setting: Setting, cfg: Config, member: int | None
+) -> SettingResult:
     """A setting with a checkpoint but no final.pt, from its latest checkpoint. A dataset file
     or checkpoint that is unreadable, or from another config, is reported in `note` instead of
     raised: the notebook is built while jobs run, and one bad file must not hide the other 35
@@ -339,11 +353,13 @@ def _load_partial(directory: Path, relative: Path, setting: Setting, cfg: Config
         net, history, epoch = load_latest_checkpoint(directory, cfg, cpu, dtype)
     except (OSError, ValueError) as err:
         return _not_shown(setting, relative, f"checkpoint not shown: {err}")
-    net, history = select_member(net, history)  # an ensemble raises: the report takes one net
-    return _with_data(setting, "partial", relative, cfg, net, history, dataset, epoch)
+    net, one, everyone = _select(net, history, member)
+    return _with_data(setting, "partial", relative, cfg, net, one, dataset, epoch, everyone)
 
 
-def load_setting_result(root: Path, exp: ExpConfig, setting: Setting) -> SettingResult:
+def load_setting_result(
+    root: Path, exp: ExpConfig, setting: Setting, member: int | None = None
+) -> SettingResult:
     """Load one setting: a done one from train/final.pt, a partial one from its latest
     checkpoint (then `provisional`, with the epoch reached) or, when its extension is pending
     (train/final.pt holds fewer members than net.B), from final.pt (provisional, all epochs,
@@ -355,9 +371,10 @@ def load_setting_result(root: Path, exp: ExpConfig, setting: Setting) -> Setting
     setting whose dataset or other artefacts do not match the experiment config raises; for a
     partial one an unreadable or stale dataset or checkpoint file is reported in `note` instead,
     since its checkpoint may be replaced by a running job at any moment. Other exceptions (from the
-    model code) propagate: they are bugs, not bad files. An ensemble run (net.B > 1) raises
-    ValueError (`fct.train.select_member`): the report shows one network per setting. So does an
-    experiment whose monitor is not the MIR (`fct.monitor.require_mir_monitor`)."""
+    model code) propagate: they are bugs, not bad files. An ensemble run (net.B > 1) needs
+    `member`, the one network whose history and outputs the result shows (`fct.train.select_member`:
+    ValueError without it, IndexError out of range); `SettingResult.members` then holds the whole
+    ensemble's history. Raises ValueError likewise for an experiment whose monitor is not the MIR (`fct.monitor.require_mir_monitor`)."""
     require_mir_monitor(exp.monitor_kind, "the report")
     directory = setting_dir(root, setting)
     relative = directory.relative_to(root)
@@ -368,35 +385,38 @@ def load_setting_result(root: Path, exp: ExpConfig, setting: Setting) -> Setting
         return SettingResult(setting, status, relative, note=STALE_NOTE)
     cfg = _cpu_config(exp, setting)
     if status == "partial" and (cache_paths(directory).train / "final.pt").exists():
-        return _load_pending_extension(directory, relative, setting, cfg)
+        return _load_pending_extension(directory, relative, setting, cfg, member)
     if status == "partial":
-        return _load_partial(directory, relative, setting, cfg)
+        return _load_partial(directory, relative, setting, cfg, member)
     missing = _dataset_missing(directory, relative, setting, "train/final.pt")
     if missing:
         return missing
     dataset = get_dataset(directory, cfg)
-    net, history = select_member(
-        *load_trained(directory, cfg, torch.device("cpu"), resolve_dtype(cfg.dtype))
+    net, history = load_trained(directory, cfg, torch.device("cpu"), resolve_dtype(cfg.dtype))
+    net, one, everyone = _select(net, history, member)
+    return _with_data(
+        setting, status, relative, cfg, net, one, dataset, cfg.train.n_epochs, everyone
     )
-    return _with_data(setting, status, relative, cfg, net, history, dataset, cfg.train.n_epochs)
 
 
-def load_results(root: Path | str) -> list[SettingResult]:
+def load_results(
+    root: Path | str, member: int | None = None, required_axes: Sequence[str] = MODULARITY_AXES
+) -> list[SettingResult]:
     """All settings of the experiment at `root`, in index order. FileNotFoundError if `root` has no
     exp.json: with no experiment there is nothing to report. UnmigratedExpError (an ExpError)
     if it holds only a legacy sweep.json: run `fct exp migrate ROOT`. ValueError if the
-    experiment's axes lack net.L, net.phi or train.rate_lambda (the report supports the
-    modularity experiment), or if it runs another monitor than the MIR (its history has no MIR)."""
+    experiment's axes lack any of `required_axes` (by default those of the modularity experiment:
+    net.L, net.phi and train.rate_lambda), or if it runs another monitor than the MIR (its history has no MIR)."""
     root = Path(root)
     exp = load_exp(root)
     require_mir_monitor(exp.monitor_kind, "the report")
-    missing = [a for a in MODULARITY_AXES if a not in axes_of(exp)]
+    missing = [a for a in required_axes if a not in axes_of(exp)]
     if missing:
         raise ValueError(
-            f"{root}: the report supports the modularity experiment, whose axes include {missing}; "
-            f"this experiment's axes are {list(axes_of(exp))}"
+            f"{root}: this report needs the axes {list(required_axes)}; the experiment lacks "
+            f"{missing} (its axes are {list(axes_of(exp))})"
         )
-    return list(map(partial(load_setting_result, root, exp), expand(exp)))
+    return list(map(partial(load_setting_result, root, exp, member=member), expand(exp)))
 
 
 def _varying_axes(setting: Setting) -> dict:
