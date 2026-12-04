@@ -1,7 +1,7 @@
 ---
 type: infrastructure
 complexity: simple
-status: in review
+status: done
 ---
 
 <!-- status: todo | in progress | in review | done | blocked |
@@ -64,3 +64,7 @@ whole suite was not rerun after the edit.
   < 2 is unchecked, and there is no NaN guard, so a too-large neg_lambda diverges silently.
 - LOW-4: `neg_lambda` is not a shared field of `ExpConfig`, so an experiment cannot sweep or
   preset it through exp.json yet.
+
+## Merge (2026-12-04)
+Review: fix first (the Gibbs refusal, a circular test, a mid-run resume test, LOWs), all fixed. main (toy-task, toy-net-bias)
+was merged in. PM full suite at a1afe03: 4052 passed. Fast-forwarded to main. The SGLD stability notes above go to T5.
