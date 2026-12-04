@@ -1,7 +1,7 @@
 ---
 type: infrastructure
 complexity: complex
-status: in review
+status: done
 ---
 
 <!-- status: todo | in progress | in review | done | blocked |
@@ -221,3 +221,8 @@ OPEN FOR THE PI (not implemented):
   tanh rate penalty is bounded in b. The SGLD validator refuses only rate_lambda = 0. The
   options are to require phi = id for SGLD with biases, to add a weak prior on b (against
   the PI's "no prior" decision), or to accept it for finite runs.
+
+## Merge (2026-12-04)
+Review: merge, after one round of LOW fixes. main (toy-task) was merged in; the test_schema table keeps both net.bias and the toy fields.
+PM full suite at 96debc8: 4019 passed. Fast-forwarded to main. MED-1 (c/sqrt(N)) and MED-2 (SGLD with relu/tanh
+and biases) stay open for the PI, before T5 chooses an optimiser.
