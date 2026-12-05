@@ -221,8 +221,35 @@ first draft read +0.02 to +0.1 low.
 - 50 Haar rotations per sector (seed 0), B = 8, kappa = 10, final states.
 - between, null and their difference are means over the 56 ordered pairs a != b. Their SEs
   treat the pairs as independent, which they are not, so the SEs are optimistic.
-- self-rotation is a member against itself rotated, the mean over the 8 members. It falls below
-  1 by as much as the member's arrangement is anisotropic.
+- self-rotation is a member against itself rotated, the mean over the 8 members.
+  - It is below 1 even for a member with no arrangement, since N directions are never
+    rotation-invariant.
+  - When each seed orients its arrangement independently, it equals between and the null
+    whatever the arrangement. So this table cannot show whether members have arrangements;
+    the next one can.
+
+### Each member's self-rotation against its gauge reference
+
+`fct.toy_analysis.gauge_reference`: the self-rotation of Q W, with Q Haar in O(N), averaged
+over 20 draws per member. It keeps the member's Gram and replaces its arrangement by a
+gauge-random one: the self-rotation a member with no arrangement has at this N and kappa.
+
+| run, setting | sector | d | self-rotation | gauge reference | self - reference | members below ref - 2 sd |
+|---|---|---|---|---|---|---|
+| iso_preset, id + neg 1 | 0 | 4 | 0.559 ± 0.008 | 0.562 ± 0.002 | -0.003 ± 0.007 | 0/8 |
+| iso_preset, relu | 0 | 4 | 0.598 ± 0.009 | 0.552 ± 0.001 | +0.046 ± 0.01 | 0/8 |
+| iso_neg1e5, id + neg 1e5 | 0 | 4 | 0.582 ± 0.005 | 0.562 ± 0.002 | +0.020 ± 0.004 | 0/8 |
+| two-lambda_preset, relu | 0 | 2 | 0.859 ± 0.02 | 0.861 ± 0.004 | -0.001 ± 0.02 | 0/8 |
+| | 1 | 2 | 0.903 ± 0.01 | 0.864 ± 0.003 | +0.038 ± 0.01 | 0/8 |
+| two-lambda_neg1e5, id + neg 1e5 | 0 | 2 | 0.860 ± 0.01 | 0.863 ± 0.006 | -0.004 ± 0.02 | 1/8 |
+| | 1 | 2 | 0.861 ± 0.01 | 0.870 ± 0.004 | -0.009 ± 0.01 | 0/8 |
+| two-d_neg1e5, id + neg 1e5 | 0 | 2 | 0.826 ± 0.03 | 0.863 ± 0.004 | -0.037 ± 0.03 | 3/8 |
+| | 1 | 4 | 0.542 ± 0.008 | 0.561 ± 0.002 | -0.019 ± 0.008 | 0/8 |
+
+- Same rotations as above (50 per sector, seed 0). The gauge draws use seed 0 + member.
+- SEs are over the 8 members.
+- "Below ref - 2 sd" uses each member's own reference spread over its 20 gauge draws.
+- Final states only: the 11 chain samples per member were not used.
 
 ## GPU time
 

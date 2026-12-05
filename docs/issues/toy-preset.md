@@ -174,19 +174,17 @@ b = 0 and symmetric rates are the energy minimum.
   - The agreement improves steadily as the estimate grows: the measured ratio is 79%, 91% and
     97% of the prediction. There is no sharp threshold, and the data do not fix the estimate's
     constant.
-- **weight_lambda 1e-4** (probe_beta1e4, at beta 1e4, h 0.5, rate_lambda 10, the rate stage's
-  rate10 run but for weight_lambda):
-
-  | measure | weight_lambda 1e-4 | weight_lambda 1 |
-  |---|---|---|
-  | off-block mass | 0.14-0.23 | 0.08-0.10 |
-  | q^1/q^0 (id) | 2.21 ± 0.30 | 1.20 ± 0.03 |
-
-  - q^1/q^0 is predicted 2.0 at weight_lambda 1e-4 and 1.52 at weight_lambda 1.
-  - The weights' prior relaxation time beta / (h weight_lambda) is 2e8 steps at weight_lambda
-    1e-4. So this run is not at equilibrium, and only the worse off-block mass and the much
-    larger spread across members are read from it.
-  - The beta 1e3 probe is not used for any conclusion: it confounds beta.
+- **weight_lambda 1e-4** (probe_beta1e4: beta 1e4, h 0.5, rate_lambda 10; the rate stage's
+  rate10 run but for weight_lambda). Its tables are reported, but no reading is taken from them.
+  - The weights start from N(0, 1), which is their prior only at weight_lambda 1.
+  - At weight_lambda 1e-4 the prior relaxation time beta / (h weight_lambda) is 2e8 steps, so
+    the run's q^1/q^0, off-block mass and spread across members are all transients of that
+    start.
+  - The beta 1e3 probe is not used either: it confounds beta.
+  - The case against weight_lambda 1e-4 rests on the estimate above (0.008 in the small sector)
+    and on that relaxation time.
+  - At the preset's weight_lambda 1 the initial law equals the prior, so nothing needs to relax
+    from the start in the prior-only directions.
 - **beta.**
   - At rate_lambda 1e3, beta 1e3 leaves the fit at 9-29% of the signal: the fit does not bind.
   - beta 1e4 gives 0.1-0.7%, and beta 1e5 (with neg_lambda 1e5) 0.01-0.14%.
@@ -198,9 +196,10 @@ b = 0 and symmetric rates are the energy minimum.
     - h = 0.8 at beta 1e3: 1.0-5.0;
     - h = 2: 6.9-27.6 at beta 1e4, and 24-85 at beta 1e5 with neg_lambda 1e4.
   - The h = 2 runs also lose the fit (1-27% of the signal) and the sector ratio.
-  - At h = 0.2 the steps move the parameters as the injected noise alone would, to 1%. The
-    sampled law is approximately the population law; this diagnostic does not measure the
-    minibatch bias along every direction.
+  - At h = 0.2 the steps move the parameters as the injected noise alone would, to 1% on
+    average over parameters. The sampled law is approximately the population law on that
+    average. The estimator averages over parameters, so a few stiff directions could still
+    run hot without moving it.
   - At h = 0.5 and 20000 steps the eval mse is still falling (drift -0.99 for id, i.e. it
     halves between the third and last quarters), and id runs 57% hot. h = 0.5 is not
     recommended.
@@ -222,13 +221,36 @@ b = 0 and symmetric rates are the energy minimum.
   - relu: non-negative by construction, b/b* -0.04 to -0.06, q^1/q^0 1.6-1.7 against 1.99.
 - **Two-d:** q^1/q^0 is 1.14-1.21 against a predicted 1.03 in every variant. The
   per-sector ratios are (0.92-0.95, 1.04-1.07).
-- **Seed similarity:**
-  - between - null is -0.010 to +0.004 in all ten settings checked, within about 2 of the
-    optimistic SEs;
-  - every member's self-rotation similarity equals the between-seed one.
-  - So these runs show no seed-specific orientation of the arrangements, and no anisotropy of
-    a single member's arrangement at kappa = 10 that a rotation would change.
-  - For id and tanh at neg_lambda 1 this is expected from the gauge symmetry.
+- **Seed similarity.** Two questions, two references.
+  - Do seeds share an orientation? between - null is -0.010 to +0.004 in all ten settings
+    checked, within about 2 of the optimistic SEs. No shared orientation is seen.
+  - Does a member have an arrangement at all?
+    - The rotation null cannot answer this. If each seed orients its arrangement
+      independently, between = null = self-rotation whatever the arrangement (the reviewer's
+      check: four randomly oriented clusters per member give between - null ~ 0 with
+      self-rotation 0.65 at d = 2 and 0.30 at d = 4).
+    - A member's self-rotation is below 1 even with no arrangement, because N directions are
+      never rotation-invariant.
+    - So each member is compared with its gauge reference (`gauge_reference`): the
+      self-rotation of Q W, Q Haar in O(N). That keeps the member's Gram and gives the value
+      of a gauge-only arrangement at this N and kappa: about 0.55-0.56 at d = 4 and
+      0.86-0.87 at d = 2.
+  - Measured (6 settings, final states, 20 gauge draws per member). Trained members sit at or
+    above their reference:
+    - self - reference is -0.009 to +0.046 in the iso and two-lambda settings;
+    - 0 or 1 of 8 members are more than 2 sd below it.
+  - The exception is two-d neg1e5 (id):
+    - sector 0: 3 of 8 members are below their reference by more than 2 sd (mean
+      -0.037 ± 0.03);
+    - sector 1: the mean is -0.019 ± 0.008.
+    - This is a weak hint of arrangement in one strongly positive setting. It is not
+      resolved.
+  - **So there is no anisotropy beyond finite-N sampling at the kappa = 10 scale (about 25
+    degrees), except possibly two-d neg1e5.**
+  - Resolution limit, from the reviewer's estimate: weak modulations below about 18 degrees
+    are not resolvable at B = 8 from final states. The 11 chain samples per member were not
+    used. They would add power only as far as they are decorrelated, which was not measured.
+  - For id and tanh at neg_lambda 1, no arrangement is the gauge symmetry's prediction.
   - The earlier "between above the null by 0.02-0.09" came from the split-half null's bias and
     is withdrawn.
 
@@ -239,7 +261,7 @@ b = 0 and symmetric rates are the energy minimum.
   - The bias prior's pull is 1e-3 of the rate term's.
   - The prior shift is 1.3% of min(lambda + a^2) at two-lambda (0.3% iso, 0.5% two-d).
   - The fit is at 0.1-0.7% of the signal.
-  - The step's effective temperature is within 1% of 1/beta.
+  - The step's effective temperature, averaged over parameters, is within 1% of 1/beta.
 - **Trade-off along rate_lambda** (at weight_lambda 1):
   - Higher rate_lambda raises the estimate above and brings q^ and the off-block mass to
     toy.tex.
@@ -253,8 +275,10 @@ b = 0 and symmetric rates are the energy minimum.
   - toy.tex's positivity needs neg_lambda >> rate_lambda.
   - Proposal: neg_lambda = 100 rate_lambda (1e5) with beta 1e5 and h 0.2, the "neg1e5" runs.
   - That changes a PI decision, so the preset keeps neg_lambda 1 until the PI chooses.
-- weight_lambda 1e-4 is not recommended: by the estimate above the Gram is noise-dominated
-  there, and its prior relaxes in 1e8 steps or more at any usable step.
+- weight_lambda 1e-4 is not recommended:
+  - by the estimate above the Gram is noise-dominated there;
+  - its weights start off their prior, and the prior relaxes in 1e8 steps or more at any
+    usable step.
 
 ## Open
 
@@ -262,9 +286,11 @@ b = 0 and symmetric rates are the energy minimum.
   meaningful there, because the gauge is broken, but it is not resolved: the positivity is
   still soft (6-7% of rates negative).
 - At two-d, q^1/q^0 is 1.14-1.21 against a predicted 1.03, in every variant.
-- The rotation null tests seed-specific orientation, but no setting shows anisotropic
-  arrangements (self-rotation = between). Symmetry breaking within a degenerate sector is
-  therefore not visible at kappa = 10 in these runs.
+- No setting shows an arrangement beyond finite-N sampling at kappa = 10, except a weak hint
+  at two-d neg1e5. Without an arrangement there is no symmetry breaking within a degenerate
+  sector to compare across seeds.
+  - Weak modulations below about 18 degrees are not resolvable at B = 8 from final states.
+  - Possible next steps: the chain samples, a larger B, or a finer kappa.
 - For T5b:
   - the SLURM commands;
   - the final n_epochs (the preset has 100000 steps; the spectra runs used 60000);
