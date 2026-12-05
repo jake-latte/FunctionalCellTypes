@@ -5,6 +5,7 @@ Three layers, as in `fct.report`:
 
 - I/O: `load_exp_results` reads every setting of an experiment (one member of each ensemble
   in full, the whole ensemble's history beside it); `load_setting_data` reads the net and dataset
+  (the training set, or the evaluation set of an online run)
   of one member of one setting (its final.pt, or the latest checkpoint of one still running).
 - Analysis (pure): `snap_to_axis` and `choose_setting` turn requested values into the nearest
   setting; `exp_selection` assembles the (lambda_r, lambda_w, layer, MIR) records of one facet,

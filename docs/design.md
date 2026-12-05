@@ -425,8 +425,10 @@ def resample(cfg, reference: Dataset, seed, device, dtype) -> Dataset
     # linear teacher's new points (and factors) subtract reference.extras["z_mean"], the TRAINING mean (a fixed affine map).
 class Batch(NamedTuple): x; y                  # one step's samples, (n, D) or (B, n, D); read through .x / .y like a Dataset
 ONLINE_TASKS: dict[str, sampler]                # the tasks online learning supports: toy, linear_teacher
-def draw_batches(cfg, reference: Dataset, n, gens) -> Batch   # (B, n, D): member b's from gens[b] alone (its own RNG calls and matmuls; only the
-    # elementwise work is batched, so member b's samples are bit for bit those of draw_batch(gens[b])); draw_batch is it for one generator
+def draw_batches(cfg, reference: Dataset, n, gens) -> Batch   # (B, n, D): member b's from gens[b] alone. Its RNG calls, reductions (norm),
+    # transcendentals (u^(1/d)) and matmuls run per member on shapes independent of B; only products and sums are batched, so member b's
+    # samples are bit for bit those of draw_batch(gens[b]) on the CPU and CUDA (tested with sectors of dim 1, 3, 5 and odd n; a batched CPU
+    # pow rounds by buffer position); draw_batch is it for one generator
 def draw_batch(cfg, reference: Dataset, n, gen: torch.Generator) -> Batch
     # n fresh samples of the task's law, drawn on gen's device in reference.x's dtype (no loop over samples, no CPU round trip), with the
     # fixed structure of reference.extras: toy -> the sector balls (_uniform_ball) mapped by S and M; linear_teacher -> latents uniform on

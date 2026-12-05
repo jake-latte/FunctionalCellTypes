@@ -120,12 +120,19 @@ So against full batch:
 - `fct.tasks.draw_batches(cfg, reference, n, gens)` returns a `Batch(x, y)` of shape
   (B, n, D): n fresh samples per generator, drawn on the generators' device, with no CPU round
   trip and no loop over samples. `draw_batch` does the same for one generator.
-  - Each member's random numbers come from its own generator, in its own calls. Only the
-    elementwise arithmetic is batched across members, and every element is computed on its
-    own. The maps by S, M or the teacher are one matmul per member, of the same shape whatever
-    B, because a batched matmul may round differently with the batch size.
-  - So member b's samples are those its generator gives alone, bit for bit. A test checks this
-    on the CPU and on CUDA.
+  - Each member's random numbers come from its own generator, in its own calls. Every
+    operation that could round by the shape it runs on runs per member, on a tensor whose shape
+    does not depend on B: the reductions (the direction's norm), the transcendentals (the
+    radius power u^(1/d)) and the maps by S, M or the teacher (one matmul per member). Only
+    single IEEE products and sums are batched across members.
+  - So member b's samples are those its generator gives alone, bit for bit, and the toy's
+    are `_uniform_ball`'s draws mapped by S.
+  - Tests: `test_a_batched_draw_gives_each_member_exactly_its_own_draw`, on the CPU and on CUDA,
+    float32 and float64, with sectors of dimension 1, 3 and 5, n = 7 and 33, and 7 members.
+    `test_an_extension_equals_a_from_scratch_run_with_real_power_radii` checks an extension
+    2 -> 3 and 2 -> 5 with a 3-dim sector, batch 7, float64, on the CPU. Both fail on the
+    earlier batched-power sampler and pass now.
+  - The CUDA claim is tested on this host's cuda:0. The extension tests run on the CPU only.
   - toy: the sector balls (`_uniform_ball`, now on the generator's device; CPU draws are bit
     for bit those of before), mapped by the reference's S and M. No QR and no S or M redraw,
     unlike `resample`.
@@ -252,9 +259,16 @@ The CLI reports the error in one line.
   seeds against train.seed and the member noise seeds), two tests that could not fail (the
   extension's collision check, the start check's per-sample loss), the append_members
   docstring, the profile, and this note on global-noise extension. All are done above.
-  tests/test_online.py now has 58 tests (2 of them on CUDA, skipped without it). The targeted run
+  tests/test_online.py then had 58 tests (2 on CUDA, skipped without it). The targeted run
   (test_online, test_toy_analysis, test_lrtune, the large-data, report and hash files, tasks,
   extension, linear-variants view and exp): 1093 passed, ruff clean. No full suite.
+- Confirmation review: FIX FIRST, one MED. The batched draw was not exact per member on the
+  CPU, because the radius power ran on the stacked members.
+  - Fixed: the norm and the power now run per member. The tests above that could not see it
+    now can: sectors of dimension 3 and 5, an odd n, and an extension with a 3-dim sector.
+  - The reader docstrings (phase_view, exp_view, spatial_exp) now name an online run's dataset
+    as its evaluation set.
+  - main (T2b toy-bias-prior) was merged in after the fix (see below).
 - Full suite at 6be0fbb (tmp/full.log): 3 failed, 4182 passed, 16 warnings in 3170.82s. All three
   failures were tests that rebuild a hash by hand and needed the new field left out at its
   default (test_schema, test_sgld_step_scale, test_spatial_prior). No hash moved. Fixed in
@@ -280,28 +294,34 @@ Before batching the draw (one sampler call per member):
 | 1000 | adam | f64 | 108.8 ms | 13.9 ms | 121.3 ms | 90% |
 | 1000 | sgld, member noise | f64 | 118.3 ms | 37.2 ms | 155.5 ms | 76% |
 
-After (`draw_batches`: per-member RNG calls and matmuls, batched elementwise work):
+After (`draw_batches`). Per member, on shapes that do not depend on B: the RNG calls, the
+direction's norm and division, the radius power u^(1/d), and the S, M or teacher matmuls.
+Batched across members: only the products and sums (single IEEE operations). Re-measured
+after the confirmation-review fix, which moved the norm and the power back to per member:
 
 | B | optimiser | dtype | draw | fwd/bwd + step | whole step | draw share |
 |---|---|---|---|---|---|---|
-| 8 | adam | f32 | 0.62 ms | 1.30 ms | 1.94 ms | 32% |
-| 8 | sgld, member noise | f32 | 0.52 ms | 1.72 ms | 2.46 ms | 21% |
-| 1000 | adam | f32 | 52.6 ms | 4.1 ms | 53.0 ms | 99% |
-| 1000 | sgld, member noise | f32 | 49.3 ms | 32.1 ms | 87.4 ms | 56% |
-| 8 | adam | f64 | 0.75 ms | 1.27 ms | 1.93 ms | 39% |
-| 8 | sgld, member noise | f64 | 0.75 ms | 2.07 ms | 2.91 ms | 26% |
-| 1000 | adam | f64 | 63.5 ms | 14.1 ms | 63.8 ms | 100% |
-| 1000 | sgld, member noise | f64 | 63.5 ms | 42.1 ms | 96.2 ms | 66% |
+| 8 | adam | f32 | 0.69 ms | 1.31 ms | 2.32 ms | 30% |
+| 8 | sgld, member noise | f32 | 0.76 ms | 1.65 ms | 2.41 ms | 32% |
+| 1000 | adam | f32 | 84.9 ms | 4.1 ms | 88.8 ms | 96% |
+| 1000 | sgld, member noise | f32 | 87.7 ms | 35.1 ms | 117.8 ms | 74% |
+| 8 | adam | f64 | 0.75 ms | 1.26 ms | 2.18 ms | 34% |
+| 8 | sgld, member noise | f64 | 0.74 ms | 1.59 ms | 2.59 ms | 29% |
+| 1000 | adam | f64 | 79.2 ms | 14.4 ms | 105.0 ms | 75% |
+| 1000 | sgld, member noise | f64 | 78.3 ms | 35.2 ms | 118.7 ms | 66% |
 
 Reading the tables:
-- The draw is now about 2x faster. At B = 1000 it still dominates the step (about 50 to 65
-  ms, about 50 us per member).
-- What is left is launch-bound: 4 random-number calls and 2 matmuls per member, issued from
-  Python.
-- Going further while keeping per-member streams exact would need one batched matmul, which may
-  round differently with B and so break "member b alone draws what it draws in the ensemble".
-  Another route is a counter-based generator over members, which torch does not offer per
-  member.
+- The draw is about 1.4x faster than one sampler call per member, and 2x at B = 8.
+- At B = 1000 it still dominates the step: about 80 ms, about 80 us per member, bound by kernel
+  launches issued from Python.
+- Why not batch more: a first version also batched the norm and the power across members and
+  was about 2x faster at B = 1000 (50 to 65 ms). The confirmation review found it was not exact
+  on the CPU. torch's CPU pow (and possibly a reduction) rounds an element differently, by 1
+  ulp, depending on whether it falls in the vectorised body or the scalar tail of the buffer.
+  So a member's samples depended on B, and with a 3-dim sector an extension did not equal a
+  from-scratch run.
+- Going further while staying exact would need a counter-based generator over members, which
+  torch does not offer per member.
 - At B = 8 the draw costs under 1 ms.
 - The whole-step column is timed separately and has run-to-run noise of a few percent, so the
   parts need not add up exactly.

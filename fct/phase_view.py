@@ -53,8 +53,8 @@ class PhaseRun(NamedTuple):
     """One setting of the experiment. `net` and `history` are None for a setting with no weights
     (status "missing" or "stale"); a "partial" one holds the latest checkpoint, `epoch` epochs
     in, or, when its extension is pending (train/final.pt holds fewer members than net.B), the
-    members final.pt holds, all n_epochs in. `dataset` is the training set (generated in
-    memory, never written, when no usable file is cached). `note` says why a pending
+    members final.pt holds, all n_epochs in. `dataset` is the setting's dataset (the training
+    set, or the evaluation set of an online run, `train.batch_size`; generated in memory, never written, when no usable file is cached). `note` says why a pending
     extension's final.pt is not shown (unreadable or stale, as while an extension appends)."""
 
     setting: ExpSetting
@@ -107,7 +107,8 @@ def _load_pending_extension(chosen: ExpSetting, device, dtype) -> Weights:
 
 
 def _training_set(chosen: ExpSetting, has_weights: bool) -> Dataset:
-    """The cached training set when the setting has weights and its file exists, else the same
+    """The cached dataset (the training set; an online run's evaluation set) when the setting
+    has weights and its file exists, else the same
     data generated in memory: they are a pure function of the config, and reading must not
     write into a setting's cache directory."""
     cfg = chosen.cfg

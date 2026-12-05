@@ -1,5 +1,6 @@
 """One setting of a spatial experiment, for the spatial-experiment notebook: pick it by its axis
-values, load its trained net, its training set and the held-out latent-lattice test set.
+values, load its trained net, its dataset (the training set; an online run's evaluation set)
+and the held-out latent-lattice test set.
 
 The experiment's own functions find and train the settings; this module only joins them for a
 notebook. A setting that was never trained is a status, not an error, so the notebook can
