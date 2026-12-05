@@ -160,11 +160,17 @@ def make_monitor(dataset: Dataset, cfg: Config) -> Monitor:
 _RECORDS = {"mir": "MIR", "spectrum": "spectra"}  # what each monitor kind's history holds
 
 
-def require_mir_monitor(monitor_kind: str, reader: str) -> None:
-    """ValueError unless `monitor_kind` is "mir": `reader` (a sentence subject, such as "the
-    report") reads the MIR monitor's history keys, which no other monitor writes."""
+def require_mir_monitor(monitor_kind: str, reader: str, monitor_int: int | None = None) -> None:
+    """ValueError unless `monitor_kind` is "mir" and the monitor runs (`monitor_int` > 0, when
+    given): `reader` (a sentence subject, such as "the report") reads the MIR monitor's history
+    keys, which no other monitor writes and an unmonitored run does not have."""
     if monitor_kind != "mir":
         raise ValueError(
             f"{reader} reads the MIR monitor's history, but this experiment records "
             f"{_RECORDS[monitor_kind]}, not MIR (monitor_kind={monitor_kind!r})"
+        )
+    if monitor_int == 0:
+        raise ValueError(
+            f"{reader} reads the MIR monitor's history, but this experiment runs no monitor "
+            "(monitor_int = 0)"
         )

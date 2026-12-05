@@ -403,7 +403,7 @@ def evaluate_setting(root: Path, exp: ExpConfig, setting: Setting, held_out_seed
     of all if the experiment's monitor is not the MIR (`fct.monitor.require_mir_monitor`), and
     OnlineUnsupportedError, before any file access, for an online setting (train.batch_size).
     """
-    require_mir_monitor(exp.monitor_kind, "lrtune")
+    require_mir_monitor(exp.monitor_kind, "lrtune", exp.monitor_int)
     # An online run's dataset is its evaluation set: its mse is not a train_mse.
     refuse_online(setting_config(exp, setting).train, "lrtune (its train_mse is the dataset's)")
     directory = setting_dir(root, setting)

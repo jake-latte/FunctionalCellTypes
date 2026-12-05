@@ -457,6 +457,18 @@ class ExpConfig(StrictModel):
         return self
 
     @model_validator(mode="after")
+    def _the_modularity_experiment_is_monitored(self) -> Self:
+        # Its results (fct.report, the modularity notebook) are the MIR history. Other
+        # experiments' MIR readers refuse an unmonitored one when they run
+        # (`fct.monitor.require_mir_monitor`), since only they know they read the MIR.
+        if self.axes is None and self.monitor_int == 0:
+            raise ValueError(
+                "monitor_int = 0 runs no monitor, but the modularity experiment (axes = null) "
+                "is read from its MIR history; set monitor_int >= 1"
+            )
+        return self
+
+    @model_validator(mode="after")
     def _base_B_is_at_most_B(self) -> Self:
         if self.base_B is not None:
             if axis_values(self.axes or {}, B_AXIS) is not None:

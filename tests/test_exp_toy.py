@@ -158,6 +158,20 @@ def test_an_experiment_may_switch_the_monitor_off_and_trains_without_one(tmp_pat
     assert run.sectors.dims == (4,)
 
 
+def test_the_modularity_experiment_refuses_to_run_without_a_monitor():
+    """Its report and notebook read the MIR history, which an unmonitored run never writes."""
+    with pytest.raises(ValidationError, match="monitor_int"):
+        ExpConfig.model_validate({**preset("tiny").model_dump(), "monitor_int": 0})
+
+
+def test_the_mir_readers_refuse_an_unmonitored_experiment_by_name():
+    from fct.monitor import require_mir_monitor
+
+    require_mir_monitor("mir", "the report", monitor_int=5)
+    with pytest.raises(ValueError, match="the report reads the MIR monitor's history.*monitor_int"):
+        require_mir_monitor("mir", "the report", monitor_int=0)
+
+
 # ---------------------------------------------------------------------------- end to end
 def test_a_toy_setting_trains_online_through_run_setting_and_reads_back(tmp_path):
     exp = _toy_exp(
