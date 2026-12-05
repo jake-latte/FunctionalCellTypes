@@ -955,16 +955,37 @@ def _train_in(
 def _check_sample_setup(cfg: Config, n_params: int, log: Callable[[str], None]) -> None:
     """Before a run of the cfg.net.B members: if it draws samples, log the size of their store
     and refuse one over `train.max_sample_bytes`; if it uses member noise, or learns online,
-    refuse noise or data stream seeds that coincide. The budget covers the final store of this
-    one setting: not the peak while an extension holds the old store, its staging copy and a
-    temporary file, nor the other settings of an experiment."""
+    refuse noise or data stream seeds that coincide (`_check_stream_seeds`). The budget covers
+    the final store of this one setting: not the peak while an extension holds the old store,
+    its staging copy and a temporary file, nor the other settings of an experiment."""
     tc, B = cfg.train, cfg.net.B
     if tc.samples_on:
         check_budget(len(sample_epochs(tc)), B, n_params, tc.max_sample_bytes, log)
     if uses_member_noise(tc):
         member_noise_seeds(tc.seed, range(B))
     if tc.online:
-        data_stream_seeds(cfg.data.seed, tc.seed, range(B))
+        _check_stream_seeds(cfg)
+
+
+def _check_stream_seeds(cfg: Config) -> None:
+    """ValueError unless the data streams of the cfg.net.B members have seeds of their own: no
+    two members' alike, none equal to data.seed (`fct.online.data_stream_seeds`), to train.seed,
+    which seeds the global RNG (SGLD's noise on the global stream), or, under member noise
+    streams, to any member's noise seed. A generator of the same seed draws the same numbers,
+    so a stream would be correlated with that noise. Seeds compare modulo 2^32, all a CPU
+    generator keeps."""
+    tc, members = cfg.train, range(cfg.net.B)
+    streams = data_stream_seeds(cfg.data.seed, tc.seed, members)
+    taken = {tc.seed % 2**32: f"train.seed = {tc.seed}, the seed of the global RNG"}
+    if uses_member_noise(tc):
+        noise = member_noise_seeds(tc.seed, members)
+        taken |= {seed: f"member {b}'s noise seed" for b, seed in zip(members, noise, strict=True)}
+    for b, seed in zip(members, streams, strict=True):
+        if seed in taken:
+            raise ValueError(
+                f"member {b}'s data stream seed ({seed}) equals {taken[seed]}, so its batches "
+                "would be correlated with that noise; change train.seed"
+            )
 
 
 def _write_sample_if_due(
@@ -1410,8 +1431,8 @@ def append_members(old: dict, new: dict) -> dict:
     from the config), Adam's moments, and every history entry but `SHARED_HISTORY_KEYS`
     (`epoch`, `monitor_epoch`), which must agree. A single network (no member axis) counts as
     one member. The RNG state is `old`'s (a finished run is never resumed), with `new`'s member
-    noise generators appended to `old`'s under member streams. ValueError if the payloads do
-    not fit."""
+    noise generators appended to `old`'s under member streams and `new`'s data stream states
+    appended to `old`'s for an online run. ValueError if the payloads do not fit."""
     for name, payload in (("old", old), ("new", new)):
         if set(payload) != set(_REQUIRED_KEYS):
             raise ValueError(f"the {name} payload has keys {sorted(payload)}, not {_REQUIRED_KEYS}")
