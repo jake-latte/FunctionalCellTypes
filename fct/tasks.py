@@ -13,7 +13,7 @@ validate itself.
 
 from __future__ import annotations
 
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, NamedTuple
 
@@ -94,7 +94,8 @@ def _orthonormal_columns(w: Tensor) -> Tensor:
 
 
 def _scale_latents(u: Tensor, lo: LatentBound, hi: LatentBound) -> Tensor:
-    """Latents on [lo, hi] from `u` (P, k) uniform on [0, 1): column i is lo_i + (hi_i - lo_i) u_i.
+    """Latents on [lo, hi] from `u` (..., k) uniform on [0, 1): latent i is
+    lo_i + (hi_i - lo_i) u_i.
 
     Scalar bounds keep the one-line formula, so the values (hence every existing dataset) are
     bit for bit what they were; per-latent bounds are the same formula with (k,) tensors, the
@@ -102,7 +103,7 @@ def _scale_latents(u: Tensor, lo: LatentBound, hi: LatentBound) -> Tensor:
     """
     if not isinstance(lo, list) and not isinstance(hi, list):
         return lo + (hi - lo) * u
-    los, his = per_latent_bounds(lo, hi, u.shape[1])
+    los, his = per_latent_bounds(lo, hi, u.shape[-1])
     lo_t = torch.tensor(los, dtype=u.dtype, device=u.device)
     width = torch.tensor([b - a for a, b in zip(los, his)], dtype=u.dtype, device=u.device)
     return lo_t + width * u
@@ -551,52 +552,85 @@ class Batch(NamedTuple):
     y: Tensor
 
 
-def _draw_toy(cfg: DataConfig, reference: Dataset, n: int, gen: torch.Generator) -> Batch:
-    """n fresh toy samples: each sector's ball draws in order (`_uniform_ball`), mapped by the
-    reference's S and M as `toy` maps its own. No QR and no S or M draws, unlike `resample`."""
+# The online samplers below draw for several members at once, each member's numbers from its
+# own generator, and batch only the elementwise arithmetic across members (each element is
+# computed alone, so a member's samples do not depend on the others). The maps by S, M or the
+# teacher are one matmul per member, of the same shape whatever the number of members: a
+# batched matmul may round differently with the batch size. One member per call cost about 25
+# kernel launches; this is 4 random draws and 2 matmuls per member, plus a few batched ops.
+Generators = Sequence[torch.Generator]
+
+
+def _per_member_map(z: Tensor, *maps: Tensor) -> list[Tensor]:
+    """[stack over members b of z[b] @ m^T] for each map m: z (B, n, k) -> (B, n, rows of m)."""
+    return [torch.stack([zb @ m.T for zb in z]) for m in maps]
+
+
+def _draw(gens: Generators, draw: Callable[[torch.Generator], Tensor]) -> Tensor:
+    """(B, ...) the stacked draws of every generator, in order."""
+    return torch.stack([draw(g) for g in gens])
+
+
+def _draw_toy(cfg: DataConfig, reference: Dataset, n: int, gens: Generators) -> Batch:
+    """n fresh toy samples per generator: each sector's ball draws in order (n * d normals, then
+    n uniforms per sector, as `_uniform_ball` draws them), mapped by the reference's S and M as
+    `toy` maps its own. No QR and no S or M draws, unlike `resample`."""
     dtype = reference.x.dtype
-    blocks = [
-        _uniform_ball(d, a, n, gen, dtype)
-        for d, a in zip(cfg.toy_sector_dims, cfg.toy_sector_radii, strict=True)
-    ]
-    z = torch.cat(blocks, dim=1) @ reference.extras["S"].T
-    return Batch(z, z @ reference.extras["M"].T)
+    blocks = []
+    for d, a in zip(cfg.toy_sector_dims, cfg.toy_sector_radii, strict=True):
+        direction = _draw(
+            gens, lambda g, d=d: torch.randn((n, d), dtype=dtype, generator=g, device=g.device)
+        )
+        u = _draw(gens, lambda g: torch.rand((n, 1), dtype=dtype, generator=g, device=g.device))
+        direction = direction / direction.norm(dim=-1, keepdim=True)
+        blocks.append(direction * a * u ** (1.0 / d))
+    x = _per_member_map(torch.cat(blocks, dim=-1), reference.extras["S"])[0]
+    return Batch(x, _per_member_map(x, reference.extras["M"])[0])
 
 
-def _draw_linear_teacher(
-    cfg: DataConfig, reference: Dataset, n: int, gen: torch.Generator
-) -> Batch:
-    """n fresh latents uniform on [latent_min, latent_max], mapped by the reference's W_X and
-    W_Y. A centred reference is refused: its offset is the mean of one fixed sample."""
+def _draw_linear_teacher(cfg: DataConfig, reference: Dataset, n: int, gens: Generators) -> Batch:
+    """n fresh latents per generator, uniform on [latent_min, latent_max], mapped by the
+    reference's W_X and W_Y. A centred reference is refused: its offset is the mean of one
+    fixed sample."""
     if "z_mean" in (reference.extras or {}):
         raise ValueError("a centred linear teacher (data.center) has no per-step sampler")
     w_x, w_y = _teacher_maps(cfg, reference)
-    u = torch.rand((n, cfg.n_latents), dtype=w_x.dtype, generator=gen, device=gen.device)
+    k = cfg.n_latents
+    u = _draw(gens, lambda g: torch.rand((n, k), dtype=w_x.dtype, generator=g, device=g.device))
     z = _scale_latents(u, cfg.latent_min, cfg.latent_max)
-    return Batch(z @ w_x.T, z @ w_y.T)
+    return Batch(*_per_member_map(z, w_x, w_y))
 
 
 # The tasks online learning (`train.batch_size`) supports, each with its per-step sampler. The
 # others are left out: the position task's Fourier period and the grid tasks' discrete laws
 # would need samplers of their own, which nothing uses yet.
-ONLINE_TASKS: dict[str, Callable[[DataConfig, Dataset, int, torch.Generator], Batch]] = {
+ONLINE_TASKS: dict[str, Callable[[DataConfig, Dataset, int, Generators], Batch]] = {
     "toy": _draw_toy,
     "linear_teacher": _draw_linear_teacher,
 }
 
 
-def draw_batch(cfg: DataConfig, reference: Dataset, n: int, gen: torch.Generator) -> Batch:
-    """(x (n, D_in), y (n, D_out)): n fresh samples of the task `reference` was generated from,
-    drawn from `gen` on its device (no copy to or from the CPU, no loop over samples), in the
-    reference's dtype, with the task's fixed structure taken from `reference.extras`. The
-    per-step sampler of online learning; `resample` draws a whole dataset from a data seed
-    instead. ValueError for a task without one (`ONLINE_TASKS`)."""
+def draw_batches(cfg: DataConfig, reference: Dataset, n: int, gens: Generators) -> Batch:
+    """(x (B, n, D_in), y (B, n, D_out)): n fresh samples per generator (B of them) of the task
+    `reference` was generated from, member b's drawn from gens[b] alone, on the generators'
+    device (no copy to or from the CPU, no loop over samples), in the reference's dtype, with
+    the task's fixed structure taken from `reference.extras`. The per-step sampler of online
+    learning; `resample` draws a whole dataset from a data seed instead. ValueError for a task
+    without one (`ONLINE_TASKS`)."""
     if cfg.task not in ONLINE_TASKS:
         raise ValueError(
             f"task {cfg.task!r} has no per-step sampler; online learning supports "
             f"{sorted(ONLINE_TASKS)}"
         )
-    return ONLINE_TASKS[cfg.task](cfg, reference, n, gen)
+    if not gens:
+        raise ValueError("draw_batches needs at least one generator")
+    return ONLINE_TASKS[cfg.task](cfg, reference, n, gens)
+
+
+def draw_batch(cfg: DataConfig, reference: Dataset, n: int, gen: torch.Generator) -> Batch:
+    """(x (n, D_in), y (n, D_out)): `draw_batches` of the one generator `gen`."""
+    x, y = draw_batches(cfg, reference, n, [gen])
+    return Batch(x[0], y[0])
 
 
 def _teacher_maps(cfg: DataConfig, reference: Dataset) -> tuple[Tensor, Tensor]:

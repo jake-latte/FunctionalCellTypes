@@ -20,7 +20,7 @@ import torch
 from torch import Tensor
 
 from fct.config import Config, DataConfig
-from fct.tasks import Batch, Dataset, draw_batch
+from fct.tasks import Batch, Dataset, draw_batches
 
 # A CPU torch.Generator keeps 32 bits of a seed (as `fct.train.member_noise_seed` notes), so the
 # evaluation set's data.seed is compared modulo this.
@@ -81,13 +81,10 @@ class DataStreams:
         self.generators, self.member_axis = generators, member_axis
 
     def draw(self) -> Batch:
-        """The next batch of every member (one sampler call per member, none per sample)."""
-        batches = [
-            draw_batch(self.data, self.reference, self.batch_size, g) for g in self.generators
-        ]
-        if not self.member_axis:
-            return batches[0]
-        return Batch(torch.stack([b.x for b in batches]), torch.stack([b.y for b in batches]))
+        """The next batch of every member (`fct.tasks.draw_batches`: each member's from its own
+        generator)."""
+        batch = draw_batches(self.data, self.reference, self.batch_size, self.generators)
+        return batch if self.member_axis else Batch(batch.x[0], batch.y[0])
 
     def state(self) -> list[Tensor]:
         return [g.get_state() for g in self.generators]
