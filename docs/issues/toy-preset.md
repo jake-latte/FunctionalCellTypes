@@ -166,4 +166,8 @@ What the numbers show:
 
 ## What I ran
 
-See the report: the targeted tests, ruff, and the full suite.
+- Targeted tests (presets, hashes, phase-transition preset, toy presets, exp toy, the null,
+  toy analysis): 276 passed.
+- ruff check and ruff format --check on fct, tests and scripts: clean.
+- Full suite at f2505e6 (tmp/full.log): 4297 passed, 16 warnings in 2383.10s. The only commit
+  after it, 89e5719, touches scripts/toy_tune.py alone, which no test imports.
