@@ -144,6 +144,9 @@ LOOKUP_REL_TOL = 1e-9
 # The modularity axes, used when exp.json has no `axes`. Axis order is the order of `expand`
 # (task slowest, rate_lambda fastest): changing it or a value list would move existing indices.
 EXP_TASKS = ("linear_teacher", "object_action", "what_where")
+# Every task an experiment can train: the modularity tasks and the toy task, which is in no
+# built-in axis (so the modularity experiment and its indices are unchanged).
+DATA_TASKS = (*EXP_TASKS, "toy")
 LAYERS = (1, 3, 5)
 PHIS = ("tanh", "relu")
 RATE_LAMBDAS = (0.0, 1e-3)
@@ -245,6 +248,20 @@ class WhatWhereParams(StrictModel):
     n_motifs: PosInt
 
 
+class ToyParams(StrictModel):
+    """The toy task's sectors (`fct.tasks.toy`): data.toy_sector_dims, data.toy_sector_radii and
+    data.toy_D_out under shorter names. The defaults are DataConfig's, so an experiment that
+    never trains the toy task needs no `toy` block (exp.json leaves it out at the defaults)."""
+
+    sector_dims: list[PosInt] = Field(
+        default_factory=lambda: list(DataConfig().toy_sector_dims), min_length=1
+    )
+    sector_radii: list[PosFloat] = Field(
+        default_factory=lambda: list(DataConfig().toy_sector_radii)
+    )
+    D_out: PosInt | None = DataConfig().toy_D_out
+
+
 class LargeData(StrictModel):
     """The large-data limit: P, N, D -> infinity at fixed `nu` = P / N and `alpha` = P / D.
     Each setting derives its sizes from its own N (`large_data_sizes`)."""
@@ -313,7 +330,10 @@ class ExpConfig(StrictModel):
     lr: PosFloat
     log_int: PosInt
     save_int: PosInt
-    monitor_int: PosInt  # the experiment always monitors: its results are what the monitor records
+    # Steps between monitor calls; 0 runs no monitor, for an experiment whose results are read
+    # from the weights alone (the toy measures: the MIR needs two factor groups, which a
+    # one-sector toy spectrum does not have).
+    monitor_int: NonNegInt
     monitor_bins: Annotated[int, Field(ge=2)]  # MIR monitor only
     monitor_shuffles: PosInt  # MIR monitor only
     # The monitor every setting runs (`TrainConfig.monitor_kind`): "mir", or "spectrum", which
@@ -323,11 +343,12 @@ class ExpConfig(StrictModel):
     linear_teacher: LinearTeacherParams
     object_action: ObjectActionParams
     what_where: WhatWhereParams
+    toy: ToyParams = ToyParams()
     seeds: Seeds = Seeds()
     dtype: Literal["float32", "float64"] = "float32"
     device: Literal["auto", "cpu", "cuda"] = "auto"
     # The base task, used unless `data.task` is an axis.
-    task: Literal["linear_teacher", "object_action", "what_where"] = "linear_teacher"
+    task: Literal["linear_teacher", "object_action", "what_where", "toy"] = "linear_teacher"
     # Shared network and loss fields, the library defaults unless set; any of them may be an axis.
     L: PosInt = NetConfig().L
     g: PosFloat = NetConfig().g
@@ -350,6 +371,12 @@ class ExpConfig(StrictModel):
     phi: Phi = NetConfig().phi
     weight_lambda: NonNegFloat = TrainConfig().weight_lambda
     rate_lambda: NonNegFloat = TrainConfig().rate_lambda
+    # The bias prior's variance (`TrainConfig.bias_var`); a net without biases refuses it off
+    # its default.
+    bias_var: PosFloat = TrainConfig().bias_var
+    # Online learning (`TrainConfig.batch_size`): None trains full-batch on the P samples; an
+    # int draws a fresh batch of that size every step, and P is then the evaluation set's size.
+    batch_size: PosInt | None = TrainConfig().batch_size
     optimizer: Optimizer = TrainConfig().optimizer
     beta: PosFloat = TrainConfig().beta
     # The SGLD step rule the experiment's lr is written for (`fct.config.SGLD_STEP_VERSION`: 2,
@@ -414,7 +441,7 @@ class ExpConfig(StrictModel):
 
     @model_validator(mode="after")
     def _task_parameters_are_consistent(self) -> Self:
-        for task in EXP_TASKS:
+        for task in DATA_TASKS:
             data_config(self, task)  # raises ValidationError naming the offending field
         return self
 
@@ -422,11 +449,24 @@ class ExpConfig(StrictModel):
     def _axes_are_valid(self) -> Self:
         if self.axes is not None:
             _validate_axes(self, self.axes)
-        elif self.spatial is not None:
+        elif self.spatial is not None or self.batch_size is not None:
             # The built-in axes: every setting must still build a valid Config (the spatial
-            # section ties weight_lambda to lambda_max). Experiments without one have no such
-            # cross-field rule, so they are not checked here.
+            # section ties weight_lambda to lambda_max; online learning needs a task with a
+            # per-step sampler). Experiments without either have no such cross-field rule, so
+            # they are not checked here.
             _validate_combinations(self)
+        return self
+
+    @model_validator(mode="after")
+    def _the_modularity_experiment_is_monitored(self) -> Self:
+        # Its results (fct.report, the modularity notebook) are the MIR history. Other
+        # experiments' MIR readers refuse an unmonitored one when they run
+        # (`fct.monitor.require_mir_monitor`), since only they know they read the MIR.
+        if self.axes is None and self.monitor_int == 0:
+            raise ValueError(
+                "monitor_int = 0 runs no monitor, but the modularity experiment (axes = null) "
+                "is read from its MIR history; set monitor_int >= 1"
+            )
         return self
 
     @model_validator(mode="after")
@@ -542,6 +582,12 @@ def _task_fields(exp: ExpConfig, task: str) -> dict:
             "teacher": params.teacher,
             "orthonormal_scale": params.orthonormal_scale,
             "center": params.center,
+        }
+    if task == "toy":
+        return {
+            "toy_sector_dims": params.sector_dims,
+            "toy_sector_radii": params.sector_radii,
+            "toy_D_out": params.D_out,
         }
     return params.model_dump()
 
@@ -726,6 +772,9 @@ EXP_JSON_OMITTED_AT_DEFAULT: dict[str, Any] = {
     "init": NetConfig().init,
     "readout": NetConfig().readout,
     "bias": NetConfig().bias,
+    "bias_var": TrainConfig().bias_var,
+    "batch_size": TrainConfig().batch_size,
+    "toy": ToyParams(),
     "linear_teacher.teacher": LinearTeacherParams.model_fields["teacher"].default,
     "linear_teacher.orthonormal_scale": LinearTeacherParams.model_fields[
         "orthonormal_scale"
@@ -951,6 +1000,8 @@ def _base_config(exp: ExpConfig, task: str) -> Config:
             lr=exp.lr,
             weight_lambda=exp.weight_lambda,
             rate_lambda=exp.rate_lambda,
+            bias_var=exp.bias_var,
+            batch_size=exp.batch_size,
             optimizer=exp.optimizer,
             beta=exp.beta,
             log_int=exp.log_int,
@@ -975,8 +1026,8 @@ def _base_config(exp: ExpConfig, task: str) -> Config:
 def _config_from(exp: ExpConfig, axes: Mapping[str, Any]) -> Config:
     """The experiment's base `Config` for the task, with each axis value written over it."""
     task = axes.get(TASK_AXIS, exp.task)
-    if task not in EXP_TASKS:
-        raise ValueError(f"axis {TASK_AXIS!r}: unknown task {task!r}; valid: {EXP_TASKS}")
+    if task not in DATA_TASKS:
+        raise ValueError(f"axis {TASK_AXIS!r}: unknown task {task!r}; valid: {DATA_TASKS}")
     tree = _base_config(exp, task).model_dump()
     for axis, value in axes.items():
         if axis != TASK_AXIS:  # already chosen above, together with the task's own D_in
@@ -984,6 +1035,9 @@ def _config_from(exp: ExpConfig, axes: Mapping[str, Any]) -> Config:
     if exp.large_data is not None:
         # The sizes follow the setting's own N, whether it is the base N or an axis value.
         tree["data"]["P"], tree["data"]["D_in"] = large_data_sizes(exp.large_data, tree["net"]["N"])
+    if task == "toy":
+        # D_in is the toy's K, the sum of the sector dimensions, which an axis may vary.
+        tree["data"]["D_in"] = task_dims(DataConfig.model_construct(**tree["data"]))[0]
     return Config.model_validate(tree)
 
 
@@ -1728,8 +1782,9 @@ def _train_setting(
 ) -> None:
     """Train the setting's net with the monitor of train.monitor_kind: from scratch (resuming
     a checkpoint), or, when train/final.pt already holds fewer members than net.B (the
-    experiment was extended), by training the members it lacks (`extend_trained`)."""
-    monitor = make_monitor(dataset, cfg)
+    experiment was extended), by training the members it lacks (`extend_trained`). No monitor
+    when train.monitor_int is 0."""
+    monitor = make_monitor(dataset, cfg) if cfg.train.monitor_int > 0 else None
     if (cache_paths(directory).train / "final.pt").exists():
         extend_trained(cfg, dataset, directory, log=log, monitor=monitor)
     else:

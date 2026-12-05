@@ -397,7 +397,7 @@ def load_setting_result(
     `SettingResult.members` then holds the whole ensemble's history and `SettingResult.member`
     the member shown. Raises ValueError likewise for an experiment whose monitor is not the MIR
     (`fct.monitor.require_mir_monitor`)."""
-    require_mir_monitor(exp.monitor_kind, "the report")
+    require_mir_monitor(exp.monitor_kind, "the report", exp.monitor_int)
     directory = setting_dir(root, setting)
     relative = directory.relative_to(root)
     status = setting_status(root, exp, setting)
@@ -432,7 +432,7 @@ def load_results(
     history has no MIR)."""
     root = Path(root)
     exp = load_exp(root)
-    require_mir_monitor(exp.monitor_kind, "the report")
+    require_mir_monitor(exp.monitor_kind, "the report", exp.monitor_int)
     missing = [a for a in required_axes if a not in axes_of(exp)]
     if missing:
         raise ValueError(

@@ -703,6 +703,161 @@ def seed_comparison(
     )
 
 
+def haar_orthogonal(d: int, seed: int | np.random.Generator) -> Tensor:
+    """A Haar-random d x d orthogonal matrix (float64): the Q of a Gaussian matrix with the
+    signs of R's diagonal moved into it, which makes the law exactly Haar. numpy PCG64, so the
+    draws are independent of torch's streams."""
+    rng = seed if isinstance(seed, np.random.Generator) else np.random.default_rng(seed)
+    q, r = np.linalg.qr(rng.standard_normal((d, d)))
+    return torch.from_numpy(q * np.sign(np.diag(r)))
+
+
+def rotate_within_sectors(W: Tensor, sectors: Sectors, rotations: Sequence[Tensor]) -> Tensor:
+    """W (N, K) with each sector's loadings rotated: U~_a -> U~_a R_a in the sector basis
+    (U~ = W S), returned in data coordinates. rotations[a] is d_a x d_a orthogonal."""
+    if len(rotations) != sectors.M:
+        raise ValueError(f"need one rotation per sector ({sectors.M}), got {len(rotations)}")
+    blocks = sector_loadings(W, sectors)
+    rotated = [b @ r.to(b.device, b.dtype) for b, r in zip(blocks, rotations, strict=True)]
+    return torch.cat(rotated, dim=1) @ sectors.S.T
+
+
+@dataclass(frozen=True)
+class RotationNull:
+    """The seed similarity and its rotation null, (B, B, M) each. `between[a, b]` is
+    sim(W_a, W_b) (`loading_similarity`), 1 on the diagonal. `null[a, b]` is the mean over
+    `n_rotations` Haar rotations R (independent per sector) of sim(W_a, R W_b); on the diagonal
+    it is the similarity of a member with itself rotated, below 1 as far as the member's
+    arrangement is anisotropic. `null_sd` is the spread over the rotations."""
+
+    between: Tensor
+    null: Tensor
+    null_sd: Tensor
+    n_rotations: int
+
+
+def rotation_null_similarity(
+    Ws: Tensor, sectors: Sectors, n_rotations: int = 50, seed: int = 0, kappa: float = KAPPA
+) -> RotationNull:
+    """The null for `loading_similarity` across seeds (`RotationNull`), at full N against full N.
+
+    If the members' law is invariant under rotations within each sector, then R W_b has the law
+    of W_b and is independent of W_a. So E sim(W_a, W_b) = E sim(W_a, R W_b): between = null in
+    expectation, for any N, kappa or arrangement law. That is the hypothesis of seeds that
+    orient their arrangements independently (or have none).
+    - between above the null: the seeds share an orientation (pinned, e.g. by S or the sample).
+    - between below the null: the seeds avoid each other's orientation.
+    The rotations come from numpy PCG64 seeded by `seed` (`haar_orthogonal`), one draw per
+    rotation, shared by every pair. Ws (B, N, K) share one dataset (one S). NaN where a member
+    does not load a sector."""
+    if Ws.ndim != 3:
+        raise ValueError(f"need encoders (B, N, K), got shape {tuple(Ws.shape)}")
+    if n_rotations < 1:
+        raise ValueError(f"n_rotations must be at least 1, got {n_rotations}")
+    if not kappa > 0:
+        raise ValueError(f"kappa must be positive, got {kappa}")
+    rng = np.random.default_rng(seed)
+    # One draw per rotation and sector, in this order, shared by every pair.
+    rotations = [[haar_orthogonal(d, rng) for d in sectors.dims] for _ in range(n_rotations)]
+    # blocks[a] (B, N, d_a): every member's loadings on sector a
+    blocks = [torch.stack(b) for b in zip(*(sector_loadings(W, sectors) for W in Ws), strict=True)]
+    between, null, spread = [], [], []
+    for a, block in enumerate(blocks):
+        e, w = _weighted_directions(block)
+        self_k = _batch_kernel(e, w, e, w, kappa).diagonal()
+        norm = (self_k[:, None] * self_k[None, :]).sqrt()
+        loaded = torch.tensor([_loads(b, W) for b, W in zip(block, Ws, strict=True)])
+        pair_loaded = (loaded[:, None] & loaded[None, :]).to(norm.device)
+        nan = torch.full_like(norm, math.nan)
+
+        def similarity(
+            e_b: Tensor, norm=norm, e=e, w=w, pair_loaded=pair_loaded, nan=nan
+        ) -> Tensor:
+            return (_batch_kernel(e, w, e_b, w, kappa) / norm).where(pair_loaded, nan)
+
+        samples = torch.stack(
+            [similarity(e @ r[a].to(e.device, e.dtype)) for r in rotations]
+        )  # rotating the directions rotates the loadings: n_i is unchanged
+        between.append(similarity(e))
+        null.append(samples.mean(dim=0))
+        spread.append(samples.std(dim=0) if n_rotations > 1 else torch.zeros_like(samples[0]))
+    return RotationNull(
+        between=torch.stack(between, dim=-1),
+        null=torch.stack(null, dim=-1),
+        null_sd=torch.stack(spread, dim=-1),
+        n_rotations=n_rotations,
+    )
+
+
+def gauged(W: Tensor, seed: int | np.random.Generator) -> Tensor:
+    """Q W with Q a Haar-random O(N) rotation of the neurons (`haar_orthogonal`): the same Gram
+    Q~ and the same per-sector loading norms in total, with the arrangement of the neurons
+    replaced by a gauge-random one. For phi = id the law is invariant under it."""
+    Q = haar_orthogonal(W.shape[0], seed).to(W.device, W.dtype)
+    return Q @ W
+
+
+@dataclass(frozen=True)
+class GaugeReference:
+    """Per sector (M,): the mean and spread over gauge draws of the self-rotation similarity
+    of Q W (`gauge_reference`)."""
+
+    mean: Tensor
+    sd: Tensor
+    n_gauge: int
+
+
+def gauge_reference(
+    W: Tensor,
+    sectors: Sectors,
+    n_gauge: int = 20,
+    n_rotations: int = 50,
+    seed: int = 0,
+    kappa: float = KAPPA,
+) -> GaugeReference:
+    """The self-rotation similarity (`RotationNull.null` on the diagonal) that one member's own
+    Gram gives at this N and kappa when its neurons carry no arrangement: the mean over n_gauge
+    Haar O(N) draws Q of the self-rotation of Q W.
+
+    Self-rotation below 1 alone does not show anisotropy: a finite set of N directions is never
+    rotation-invariant. A member whose self-rotation sits clearly below this reference has an
+    arrangement beyond finite-N sampling; one at or above it shows none at the kernel's scale.
+    The rotation null cannot see this: seeds that each orient their arrangement independently
+    give between = null whatever the arrangement."""
+    if n_gauge < 2:
+        raise ValueError(f"n_gauge must be at least 2 (for a spread), got {n_gauge}")
+    rng = np.random.default_rng(seed)
+    draws = torch.stack(
+        [
+            torch.diagonal(
+                rotation_null_similarity(
+                    gauged(W, rng)[None], sectors, n_rotations, int(rng.integers(2**32)), kappa
+                ).null,
+                dim1=0,
+                dim2=1,
+            )[:, 0]
+            for _ in range(n_gauge)
+        ]
+    )
+    return GaugeReference(mean=draws.mean(dim=0), sd=draws.std(dim=0), n_gauge=n_gauge)
+
+
+def _weighted_directions(block: Tensor, active_tol: float = ACTIVE_TOL) -> tuple[Tensor, Tensor]:
+    """(unit directions (B, N, d), weights n_i^2 (B, N)) of one sector's loadings of every
+    member, with the weight of each member's inactive rows (`_active_directions`) set to 0, so
+    the kernel sums equal `loading_similarity`'s over the active rows."""
+    weights = block.square().sum(dim=2)
+    active = weights > active_tol * weights.max(dim=1, keepdim=True).values
+    directions = torch.nn.functional.normalize(block, dim=2)
+    return directions, weights * active
+
+
+def _batch_kernel(e_a: Tensor, w_a: Tensor, e_b: Tensor, w_b: Tensor, kappa: float) -> Tensor:
+    """(B, B): K_ab = sum_ij w_ai w_bj exp(kappa (e_ai . e_bj - 1)) for every pair of members."""
+    dots = torch.einsum("aid,bjd->abij", e_a, e_b)
+    return torch.einsum("ai,abij,bj->ab", w_a, torch.exp(kappa * (dots - 1)), w_b)
+
+
 # -------------------------------------------------------------------------------- readers
 def toy_sectors(dataset: Dataset) -> Sectors:
     """The sector basis of a dataset of task 'toy' (its extras S and sector_dims).
