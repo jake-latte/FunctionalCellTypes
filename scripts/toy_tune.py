@@ -45,10 +45,12 @@ from fct.toy_analysis import (
     sector_weights,
     split_half_similarity,
     toy_encoders,
+    toy_sectors,
 )
 from fct.train import (
     compute_loss,
     load_samples,
+    load_trained,
     loss_coefficients,
     make_weight_penalty,
     sample_net,
@@ -240,21 +242,15 @@ def measure_run(root: Path, stage: str, run: Run) -> list[dict]:
 def measure_setting(directory: Path) -> dict:
     """Read one trained setting and measure it (`setting_row`)."""
     run = load_toy_run(directory)
-    net = _final_net(directory, run.cfg)
+    net, history = load_trained(
+        directory, run.cfg, resolve_device(run.cfg), resolve_dtype(run.cfg.dtype)
+    )
     samples = [(s.epoch, sample_net(run.cfg, s)) for s in load_samples(directory, run.cfg)]
     wall_file = directory / WALL_FILE
     wall = json.loads(wall_file.read_text())["seconds"] if wall_file.exists() else math.nan
-    history = torch.load(directory / "train" / "final.pt", weights_only=False)["history"]
     return setting_row(run.cfg, run.dataset, net, run_measures(run), samples, history) | {
         "wall_seconds": wall
     }
-
-
-def _final_net(directory: Path, cfg: Config) -> Net:
-    from fct.train import load_trained
-
-    net, _ = load_trained(directory, cfg, resolve_device(cfg), resolve_dtype(cfg.dtype))
-    return net
 
 
 # ---------------------------------------------------------------------------------- analysis
@@ -292,8 +288,6 @@ def history_is_finite(history: dict) -> bool:
 def chain_trajectory(cfg: Config, dataset: Dataset, samples: list[tuple[int, Net]]) -> dict:
     """Along the chain, per sample epoch: the member means of the eval mse, the off-block mass
     and the sector-weight ratio q^_last / q^_first (1 for a single sector)."""
-    from fct.toy_analysis import toy_sectors
-
     sectors = toy_sectors(dataset)
     rows = []
     for epoch, net in samples:
