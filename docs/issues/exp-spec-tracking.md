@@ -1,7 +1,7 @@
 ---
 type: infrastructure
 complexity: simple
-status: in review
+status: done
 ---
 
 # Track an experiment's spec on GitHub, keep its results local
@@ -31,3 +31,8 @@ exp.json; results, caches, checkpoints and executed notebooks stay local.
 
 `exp extend` rewrites the exp.json of an existing ROOT and does not touch its `.gitignore`; older ROOTs
 get theirs from the script.
+
+## Merge (2026-12-05)
+Review: fix (the summary script on output-free notebooks, an honest fork test, lrtune refusal tests, nits), PM-checked.
+main (toy presets) was merged in. PM full suite at 0bbbcdd: 4356 passed. Fast-forwarded to main. Executed notebooks are
+kept locally in tmp/notebooks_executed/ (git-ignored).
