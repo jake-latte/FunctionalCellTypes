@@ -18,7 +18,8 @@ fct/
   data.py          # task / data generation (Dataset, fourier_embedding, embed, grid_targets, task_dims)
   tasks.py         # pure generators of the linear-teacher, object-action and what-where tasks
   model.py         # MLP architecture, make_net
-  train.py         # training loop with checkpoint / resume (Adam or SGLD)
+  train.py         # training loop with checkpoint / resume (Adam or SGLD), full batch or online
+  online.py        # online learning (train.batch_size): each member's seeded stream of fresh batches (DataStreams, data_stream_seed)
   sgld.py          # SGLD torch optimiser; MemberNoise, one noise generator per ensemble member
   samples.py       # the store of posterior samples along SGLD chains (train/samples/): schedule, write, resume check, extension merge, disk budget, lazy SampleSet (I/O layer)
   hmc.py           # SingleSiteHMC sampler, the pure single-site density pieces, linear-algebra helpers
@@ -32,7 +33,7 @@ fct/
   exp_report.py   # MirRecord and mir_matrix: experiment records -> (layer, lambda_r, lambda_w) MIR array
   exp_view.py     # experiment ROOT -> the figures of a lambda_exp experiment (the phase-transition notebook): setting snapping, MIR records of one depth/activation, tuning of one layer
   monitor.py       # make_monitor picks the training hook by train.monitor_kind: make_mir_monitor (per-layer MIR) or make_spectrum_monitor (per-layer spectra, hexatic moment, theta histogram)
-  toy_analysis.py  # the toy model's predictions (latex/article/appendix/toy.tex) on a trained L = 1 net of task 'toy': gram matrix in the sector basis and its off-block mass, cross-sector mixing, sector weights against q_a = 1/sqrt(lambda_a + a_a^2), non-negative rates, seed frame angles and loading similarity; members' mean and SE (pure, plus the reader load_toy_run)
+  toy_analysis.py  # the toy model's predictions (latex/article/appendix/toy.tex) on a trained L = 1 net of task 'toy': gram matrix in the sector basis and its off-block mass, cross-sector mixing, sector weights against q_a = 1/sqrt(lambda_a + a_a^2), non-negative rates, seed frame angles and loading similarity; members' mean and SE (pure, plus the reader load_toy_run); an online run is predicted from the task's law (population_law: a_a the radius, lambda_a = a_a^2/(d_a+2)), the evaluation sample's prediction reported beside it
   spatial.py       # torus embeddings, wrapped Gaussian weight kernels K = K_post (x) K_pre, penalty matrices M = K^{-1}, the factorised weight quadratic form (pure)
   spectrum.py      # tuning maps on the ring, unitary-DFT spectra per latent mode and the null mean, q_1/2 / share / lag-1, cos 4 theta, the hexatic moment, theta histograms, record and member errors (pure)
   spatial_exp.py  # spatial-experiment notebook: pick one setting of a spatial experiment by axis values, load its trained net and the 3^k latent-lattice test set
@@ -130,7 +131,7 @@ its default, the value every artefact written before the field existed implies, 
 byte-identical and an absent field means its default; at any other value it enters, and the artefact is new. The fields
 are listed once, in two tables of dotted paths: `config.HASH_OMITTED_AT_DEFAULT` for `section_hash` (`net.B`,
 `net.init`, `data.teacher`, `data.orthonormal_scale`, `data.center`, `spatial.lambda_max`, `spatial.parametrisation`, `train.monitor_kind`,
-`train.sample_start`, `train.sample_int`, `train.member_noise`, `train.neg_lambda`) and
+`train.sample_start`, `train.sample_int`, `train.member_noise`, `train.neg_lambda`, `train.batch_size`) and
 `exp.EXP_JSON_OMITTED_AT_DEFAULT` for exp.json (`description`, `B`, `init`, `linear_teacher.teacher`,
 `linear_teacher.orthonormal_scale`, `linear_teacher.center`, `spatial.parametrisation`, `monitor_kind`, `base_B`, `sample_start`, `sample_int`, `member_noise`, `max_sample_bytes`). A field that
 guards a run without changing any of its numbers is never hashed: `config.UNHASHED_TRAIN_FIELDS`
@@ -250,6 +251,10 @@ class TrainConfig(BaseModel):
     member_noise: bool = False          # SGLD only: each member's noise from its own stream; required by sample_int > 0; hashed only when True
     neg_lambda: float = 0.0             # negativity penalty neg_lambda/(2 beta) * sum min(phi(h), 0)^2 (>= 0); logged as neg_l2 and hashed only when > 0; refused by the mean-field solve, the linear theory and the Gibbs sampler
     max_sample_bytes: int = 20 * 10**9  # largest sample store a run may write (checked at run start); never hashed
+    batch_size: int | None = None       # None: full batch on the dataset; an int: online learning, a fresh batch per member per step (see "Online learning" under train.py);
+                                        # hashed only when set; Config refuses it for a task without a per-step sampler (tasks.ONLINE_TASKS) and with data.center
+    # online (property): batch_size is not None. refuse_online(train, reader) raises OnlineUnsupportedError (a ValueError) for an online run:
+    #   the mean-field solve, the linear theory, the Gibbs sampler, the spatial mean-field inputs, the continuation and the solve stages call it
     # samples_on (property): sample_int > 0. sample_start > 0 with sample_int = 0 is refused (it would be ignored)
 class MeanFieldConfig(BaseModel):      # the problem: the equations being solved
     n_points: int | None = None         # solve on the first n_points training points (X=x[:n_points]); None: all of them
@@ -418,6 +423,13 @@ def resample(cfg, reference: Dataset, seed, device, dtype) -> Dataset
     # what-where motif set) from the same stream as the samples, so the new samples are re-expressed with the
     # definition in reference.extras (object_action has none: the new seed is enough). Generators are unchanged. A centred
     # linear teacher's new points (and factors) subtract reference.extras["z_mean"], the TRAINING mean (a fixed affine map).
+class Batch(NamedTuple): x; y                  # one step's samples, (n, D) or (B, n, D); read through .x / .y like a Dataset
+ONLINE_TASKS: dict[str, sampler]                # the tasks online learning supports: toy, linear_teacher
+def draw_batch(cfg, reference: Dataset, n, gen: torch.Generator) -> Batch
+    # n fresh samples of the task's law, drawn on gen's device in reference.x's dtype (no loop over samples, no CPU round trip), with the
+    # fixed structure of reference.extras: toy -> the sector balls (_uniform_ball) mapped by S and M; linear_teacher -> latents uniform on
+    # [latent_min, latent_max] mapped by W_X, W_Y (a centred reference is refused). ValueError for another task. The per-step sampler of
+    # online learning; `resample` draws a whole dataset from a data seed instead (it redraws, then discards, S and M or the maps)
 def latent_lattice_dataset(cfg, reference: Dataset) -> Dataset
     # linear_teacher only (ValueError naming the task otherwise; ValueError if reference.extras lacks W_X / W_Y): one
     # row per point of the product of the triples (lo_i, (lo_i + hi_i)/2, hi_i), lo_i / hi_i = latent i's bounds (a scalar bound is shared), 3^k rows, z0 slowest and the last
@@ -455,7 +467,9 @@ def compute_loss(net, x, y, coefficients: LossCoefficients, weight_penalty=None)
     #   (beta = law_beta(optimizer, beta): train.beta under SGLD, 1 under Adam); anything but a LossCoefficients raises TypeError
     # weight_l2 = weight_penalty(net): the sum of squares of every parameter by default, the spatial prior
     #   sum_l tr(M_post W_l M_pre W_l^T) from make_weight_penalty when cfg.spatial is set (see "Spatial weight prior in training")
-    # rate_l2 = phi(h)^2 summed over samples, neurons and layers (as in the notebook), so it grows with P
+    # rate_l2 = phi(h)^2 summed over samples, neurons and layers (as in the notebook), so it grows with P;
+    #   with LossCoefficients.per_sample (online: loss_coefficients sets it from train.online) rate_l2 and neg_l2 are means over the
+    #   samples (rows of x) instead, so every data term is a batch mean; the full-batch path is unchanged bit for bit
 WeightPenalty = Callable[[Net], Tensor]   # 0-d for an MLP, (B,) for an ensemble
 def per_member(net, t, reduce=torch.sum) -> Tensor   # reduce over every axis but the member axis (all axes for an MLP)
 def make_weight_penalty(cfg: Config, net: MLP) -> WeightPenalty   # MLP.weight_l2 if cfg.spatial is None or its parametrisation is "whitened" (the plain |xi|^2), else the spatial prior for net's sizes, dtype and device
@@ -498,6 +512,35 @@ def load_samples(cache_dir, cfg=None, members=None) -> SampleSet   # lazy reader
 def sample_net(cfg, sample, member=None, device=None, dtype=None) -> Net   # the EnsembleMLP of one sample epoch, or member's MLP, in the config's dtype; feeds large_data.observables
 SHARED_HISTORY_KEYS = ("epoch", "monitor_epoch")         # the history keys without a member axis
 ```
+
+Online learning (`train.batch_size`, `fct/online.py`; docs/issues/online-learning.md). With `batch_size` set, every
+step draws, for each member, a fresh batch of `batch_size` samples from the task's law (`tasks.draw_batch`, with the S, M
+or teacher maps of the dataset) instead of training on the dataset. The contract:
+
+- The loss. Each data term is the batch mean (`LossCoefficients.per_sample`), an unbiased estimate of its expectation
+  under the law; the prior and every coefficient keep their 1/(2 beta) convention. With n = batch_size, w, r, nu the
+  weight, rate and negativity lambdas, R the prior's form and phi_- = min(phi, 0):
+      L_t = (N/2) (1/(n D_out)) sum_{p in B_t} |y_p - f(x_p)|^2 + (w/2beta) R + (r/2beta) (1/n) sum_p sum phi^2 + (nu/2beta) (1/n) sum_p sum phi_-^2,
+  E[L_t] = L_pop, and SGLD targets exp(-beta L_pop) = exp(-(beta N/2) E[mse] - (w/2) R - (r/2) E[sum phi^2] - (nu/2) E[sum phi_-^2]).
+  The mse was a mean in the full-batch loss too; the rate and negativity terms were sums over the P samples, so at equal
+  rate_lambda the online tilt is P times weaker (r_online ~ P r_full at equal strength).
+- SGLD keeps its step N lr, its noise 2 step / beta and its run-start checks: the prior check is unchanged, and the
+  whitened loss check takes the per-sample loss on the evaluation set. With minibatch gradients SGLD is approximate: the
+  gradient noise adds step^2 C / n per step (C the per-sample gradient covariance) to the injected 2 step / beta, so the
+  stationary law is exp(-beta L_pop) only while step beta lambda_max(C) / (2n) << 1.
+- Steps. One epoch is one step (one batch per member); n_epochs, log_int, save_int, monitor_int and the sample schedule
+  count steps. The logged parts are the step's batch estimates (rate_l2 per sample), not evaluation-set values.
+- The evaluation set. The dataset (data.P samples of data.seed, data/dataset.pt as before) is the run's evaluation set and
+  holds the task's fixed structure; training never reads its x or y; the monitor, the analyses and the SGLD start check
+  read it. data.P is its size.
+- Streams. Member b draws from its own generator on the net's device, seeded by `online.data_stream_seed(data.seed,
+  train.seed, b)` (4 bytes of a sha256): its data depend on b alone. `data_stream_seeds` refuses two members on one stream
+  and a stream on data.seed (mod 2^32), which on the CPU could replay the evaluation set. An ensemble's batches are
+  stacked (B, n, D), and `EnsembleMLP.forward` takes x (B, P, D_in), member b's at index b, besides a shared (P, D_in).
+- Resume and extension. `rng_state["data_streams"]` holds the members' generator states (refused by a run of the other
+  kind), written before the step draws, so resume is exact. `append_members` concatenates them; the staging run of an
+  extension keeps train.seed under Adam online (as under member noise), so its new members equal a from-scratch run's.
+- Refusals: the theories of one fixed dataset raise `OnlineUnsupportedError` before any file access (see config.py).
 
 Ensembles (`net.B > 1`). One run trains B copies of the network that share the dataset and differ in their initial
 weights (`member_seed`; member 0 is exactly the single network of the same `net.seed`, and member b does not depend on

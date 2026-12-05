@@ -114,3 +114,6 @@ Order: T1 and T3 in parallel, then T2, then T4, then T5. T2 can start with T1 if
    basis rather than the coordinate axes.
 The plan is confirmed with these decisions. T1, T2 and T3 start in parallel. T5's axes (spectra values,
 optimiser, β) are proposed to the PI when T5 starts.
+
+T6 online learning (PI 2026-12-05): T5 uses online learning, batch 256, independent member streams; the fresh-sample control is dropped.
+(docs/issues/online-learning.md.)
