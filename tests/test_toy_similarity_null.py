@@ -23,6 +23,8 @@ import torch
 
 from fct.toy_analysis import (
     Sectors,
+    gauge_reference,
+    gauged,
     haar_orthogonal,
     loading_similarity,
     rotate_within_sectors,
@@ -168,3 +170,39 @@ def test_the_batched_kernels_equal_loading_similarity_pair_by_pair():
             torch.testing.assert_close(result.between[a, b], loading_similarity(Ws[a], Ws[b], sec))
             rotated = rotate_within_sectors(Ws[b], sec, rotations)
             torch.testing.assert_close(result.null[a, b], loading_similarity(Ws[a], rotated, sec))
+
+
+# ---------------------------------------------------------------------------- gauge reference
+def _random_clusters(sec: Sectors, gen: torch.Generator, n_clusters: int = 4) -> torch.Tensor:
+    """N neurons in tight clusters at random angles: a strongly anisotropic arrangement."""
+    centres = 2 * math.pi * torch.rand(n_clusters, dtype=F64, generator=gen)
+    spread = 0.05 * torch.randn(n_clusters, N // n_clusters, dtype=F64, generator=gen)
+    return _on_circle((centres[:, None] + spread).reshape(-1), sec)
+
+
+def test_the_gauge_reference_keeps_the_gram():
+    sec = _sectors((2,), seed=20)
+    W = _random_clusters(sec, torch.Generator().manual_seed(21))
+    ref = gauge_reference(W, sec, n_gauge=3, n_rotations=5, seed=0)
+    assert ref.mean.shape == (1,) and ref.sd.shape == (1,)
+    torch.testing.assert_close(gauged(W, seed=0).T @ gauged(W, seed=0), W.T @ W)
+
+
+def test_a_clustered_member_sits_far_below_its_gauge_reference():
+    """Randomly oriented seeds: between = null (the rotation null cannot see them), but each
+    member's self-rotation is far below the reference of its own Gram."""
+    sec = _sectors((2,), seed=22)
+    gen = torch.Generator().manual_seed(23)
+    Ws = torch.stack([_random_clusters(sec, gen) for _ in range(4)])
+    own = torch.diagonal(rotation_null_similarity(Ws, sec, n_rotations=60, seed=1).null[:, :, 0])
+    refs = torch.stack([gauge_reference(W, sec, n_gauge=10, n_rotations=30, seed=2).mean[0]
+                        for W in Ws])  # fmt: skip
+    assert (refs - own).min().item() > 0.1
+
+
+def test_an_unstructured_member_sits_at_its_gauge_reference():
+    sec = _sectors((2,), seed=24)
+    W = gauged(_random_clusters(sec, torch.Generator().manual_seed(25)), seed=7)
+    own = rotation_null_similarity(W[None], sec, n_rotations=60, seed=3).null[0, 0, 0].item()
+    ref = gauge_reference(W, sec, n_gauge=20, n_rotations=30, seed=4)
+    assert abs(own - ref.mean[0].item()) < 3 * ref.sd[0].item() + 0.01

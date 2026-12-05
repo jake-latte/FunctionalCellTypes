@@ -28,6 +28,7 @@ from typing import Any
 import torch
 
 import fct.toy_analysis
+import fct.train
 from fct.config import Config, resolve_device, resolve_dtype
 from fct.data import Dataset
 from fct.exp import (
@@ -42,6 +43,7 @@ from fct.exp import (
 from fct.model import Net
 from fct.toy_analysis import (
     ToyMeasures,
+    gauge_reference,
     load_toy_run,
     off_block_mass,
     rotation_null_similarity,
@@ -476,35 +478,58 @@ def null_table(directory: Path, n_rotations: int = 50, seed: int = 0) -> str:
     result = rotation_null_similarity(run.W, run.sectors, n_rotations=n_rotations, seed=seed)
     B = run.W.shape[0]
     off = ~torch.eye(B, dtype=torch.bool)
+    # each member's gauge reference: its own Gram with gauge-random neurons
+    refs = [gauge_reference(W, run.sectors, n_rotations=n_rotations, seed=seed + b) for b, W in
+            enumerate(run.W)]  # fmt: skip
     lines = [
-        "| sector | d | between seeds | rotation null | between - null | self-rotation |",
-        "|---|---|---|---|---|---|",
+        (
+            "| sector | d | between seeds | rotation null | between - null | self-rotation | "
+            "gauge reference | self - reference | members below ref - 2 sd |"
+        ),
+        "|---|---|---|---|---|---|---|---|---|",
     ]
     for a, d in enumerate(run.sectors.dims):
         between = _mean_se(result.between[:, :, a][off].tolist())
         null = _mean_se(result.null[:, :, a][off].tolist())
         excess = _mean_se((result.between - result.null)[:, :, a][off].tolist())
-        own = _mean_se(torch.diagonal(result.null[:, :, a]).tolist())
+        own = torch.diagonal(result.null[:, :, a])
+        ref = torch.stack([r.mean[a] for r in refs])
+        ref_sd = torch.stack([r.sd[a] for r in refs])
+        below = int((own < ref - 2 * ref_sd).sum())
         lines.append(
             f"| {a} | {d} | {_pm(list(between))} | {_pm(list(null))} | {_pm(list(excess))} | "
-            f"{_pm(list(own))} |"
+            f"{_pm(list(_mean_se(own.tolist())))} | {_pm(list(_mean_se(ref.tolist())))} | "
+            f"{_pm(list(_mean_se((own - ref).tolist())))} | {below}/{B} |"
         )
     note = (
-        f"\n\n{n_rotations} Haar rotations per sector (seed {seed}); B = {B}. SEs over the "
-        f"{int(off.sum())} ordered pairs, which are not independent, so they are optimistic; "
-        "self-rotation over the members."
+        f"\n\n{n_rotations} Haar rotations per sector (seed {seed}); B = {B}; final states. "
+        f"between, null and their difference: SEs over the {int(off.sum())} ordered pairs, "
+        "which are not independent, so they are optimistic. Self-rotation, reference and their "
+        "difference: SEs over the members; each member's reference is the mean over 20 gauge "
+        "draws Q W, Q Haar in O(N)."
     )
     return "\n".join(lines) + note
 
 
-# The measuring code a cached row was computed with: fct.toy_analysis and this script's
-# measuring functions. A change to either measures every setting again.
+# The measuring code a cached row was computed with: fct.toy_analysis, fct.train (the loss,
+# the readers and the samples the measures call) and this script's measuring functions. A
+# change to any of them measures every setting again.
 MEASURE_VERSION = hashlib.sha256(
     "".join(
-        [inspect.getsource(fct.toy_analysis)]
+        [inspect.getsource(fct.toy_analysis), inspect.getsource(fct.train)]
         + [
             inspect.getsource(f)
-            for f in (measure_setting, setting_row, eval_parts, chain_trajectory, temperature_ratio)
+            for f in (
+                measure_setting,
+                setting_row,
+                eval_parts,
+                chain_trajectory,
+                temperature_ratio,
+                plateau_drift,
+                history_is_finite,
+                _mean_se,
+                _bias_medians,
+            )
         ]
     ).encode()
 ).hexdigest()[:12]

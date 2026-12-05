@@ -789,6 +789,59 @@ def rotation_null_similarity(
     )
 
 
+def gauged(W: Tensor, seed: int | np.random.Generator) -> Tensor:
+    """Q W with Q a Haar-random O(N) rotation of the neurons (`haar_orthogonal`): the same Gram
+    Q~ and the same per-sector loading norms in total, with the arrangement of the neurons
+    replaced by a gauge-random one. For phi = id the law is invariant under it."""
+    Q = haar_orthogonal(W.shape[0], seed).to(W.device, W.dtype)
+    return Q @ W
+
+
+@dataclass(frozen=True)
+class GaugeReference:
+    """Per sector (M,): the mean and spread over gauge draws of the self-rotation similarity
+    of Q W (`gauge_reference`)."""
+
+    mean: Tensor
+    sd: Tensor
+    n_gauge: int
+
+
+def gauge_reference(
+    W: Tensor,
+    sectors: Sectors,
+    n_gauge: int = 20,
+    n_rotations: int = 50,
+    seed: int = 0,
+    kappa: float = KAPPA,
+) -> GaugeReference:
+    """The self-rotation similarity (`RotationNull.null` on the diagonal) that one member's own
+    Gram gives at this N and kappa when its neurons carry no arrangement: the mean over n_gauge
+    Haar O(N) draws Q of the self-rotation of Q W.
+
+    Self-rotation below 1 alone does not show anisotropy: a finite set of N directions is never
+    rotation-invariant. A member whose self-rotation sits clearly below this reference has an
+    arrangement beyond finite-N sampling; one at or above it shows none at the kernel's scale.
+    The rotation null cannot see this: seeds that each orient their arrangement independently
+    give between = null whatever the arrangement."""
+    if n_gauge < 2:
+        raise ValueError(f"n_gauge must be at least 2 (for a spread), got {n_gauge}")
+    rng = np.random.default_rng(seed)
+    draws = torch.stack(
+        [
+            torch.diagonal(
+                rotation_null_similarity(
+                    gauged(W, rng)[None], sectors, n_rotations, int(rng.integers(2**32)), kappa
+                ).null,
+                dim1=0,
+                dim2=1,
+            )[:, 0]
+            for _ in range(n_gauge)
+        ]
+    )
+    return GaugeReference(mean=draws.mean(dim=0), sd=draws.std(dim=0), n_gauge=n_gauge)
+
+
 def _weighted_directions(block: Tensor, active_tol: float = ACTIVE_TOL) -> tuple[Tensor, Tensor]:
     """(unit directions (B, N, d), weights n_i^2 (B, N)) of one sector's loadings of every
     member, with the weight of each member's inactive rows (`_active_directions`) set to 0, so
