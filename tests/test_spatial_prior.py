@@ -312,6 +312,7 @@ def test_spatial_hash_is_canonical_json_of_the_train_section_with_the_spatial_se
         "neg_lambda",
     ):  # not hashed at default
         del payload["train"][field]
+    del payload["train"]["bias_var"]  # no biases: their prior variance is not hashed
     del payload["spatial"]["lambda_max"]  # not hashed while unset
     del payload["spatial"]["parametrisation"]  # not hashed while "penalty"
     expected = hashlib.sha256(json.dumps(payload, sort_keys=True).encode()).hexdigest()[:12]

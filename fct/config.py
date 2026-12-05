@@ -57,6 +57,13 @@ MODEL_VERSION = 2
 SGLD_STEP_VERSION = 2
 SGLD_STEP_VERSIONS = (1, 2)
 
+# Version of the biases (`NetConfig.bias`), folded into every hash that holds the net or the
+# train section of a config with biases, and into no other: a bias-free hash never carries it.
+# History: 1 added c to the output unscaled and put no prior on the biases (hashed as the
+# absence of the key); 2 adds c / sqrt(N) and the prior |b|^2 / (2 bias_var) on b and c
+# (`TrainConfig.bias_var`), which change both the forward pass and the loss.
+BIAS_VERSION = 2
+
 # Version of the mean-field action (`fct.meanfield`), folded into every hash that holds the
 # meanfield section: a solve of another action is another saddle point, so its cache is refused
 # as stale instead of read as this one's. History: 1 had no readout determinant term; 2 adds
@@ -208,11 +215,11 @@ class NetConfig(StrictModel):
     readout: Readout = "N"
     # Biases (`fct.model.MLP`): a hidden bias b_l per layer inside the pre-activation,
     # h^l = W_l phi(h^{l-1}) + b_l, and an output bias c outside the readout gain,
-    # Z = c_r V^T phi(h^L) / N + c. They start at 0 and carry no prior: they are not in the weight
-    # penalty, b is held only by the rate penalty on phi(h), c only by the fit, so SGLD with
-    # biases needs train.rate_lambda > 0 (`Config`). The mean-field theories and the spatial prior
-    # do not describe them and refuse them (`refuse_bias`). Hashed only when true, so every
-    # earlier cache keeps its hash.
+    # Z = c_r V^T phi(h^L) / N + c / sqrt(N). They start at 0 and are not in the weight penalty;
+    # their prior N(0, train.bias_var) is a loss term of its own (`fct.train.compute_loss`). The
+    # mean-field theories and the spatial prior do not describe them and refuse them
+    # (`refuse_bias`). Hashed only when true (with `BIAS_VERSION`), so every bias-free cache
+    # keeps its hash.
     bias: bool = False
 
 
@@ -245,6 +252,15 @@ class TrainConfig(StrictModel):
     # (rate_lambda / 2) sum phi^2: rate_lambda is the notes' r.
     weight_lambda: NonNegFloat = 2e-4
     rate_lambda: NonNegFloat = 1e-3
+    # The prior variance of the biases (net.bias): the loss carries 1 / (2 beta bias_var) times
+    # sum_l |b_l|^2 + |c|^2, with beta as for weight_lambda (`fct.train.bias_prior_coefficient`),
+    # so the law exp(-beta L) holds every bias N(0, bias_var) at every beta, and Adam's loss the
+    # ridge |b|^2 / (2 bias_var). A variance, not a precision like weight_lambda: the biases are
+    # O(1) numbers, and bias_var = 1 says so directly. It lives here, beside weight_lambda,
+    # because it is a coefficient of the loss (`loss_coefficients` reads the train section
+    # alone). Hashed exactly when net.bias is true, at any value, since it then shapes the law;
+    # without biases it is not hashed and must stay at its default (`Config`).
+    bias_var: PosFloat = 1.0
     # The negativity penalty neg_lambda / (2 beta) * sum min(phi(h), 0)^2 over samples, neurons
     # and hidden layers (`fct.train.neg_coefficient`): a soft constraint h >= 0 with the same
     # beta convention as the rate penalty. Identically 0 for relu. Hashed only above 0
@@ -801,18 +817,14 @@ class Config(StrictModel):
         return self
 
     @model_validator(mode="after")
-    def _sgld_confines_the_hidden_bias(self) -> Self:
-        # The biases have no prior, so the law exp(-beta L) holds b only through the rate term.
-        # Without it b is unconfined for every phi (under phi = id, b and c trade along a
-        # direction the fit cannot see) and the chain diffuses. The rate term makes the law
-        # proper in b for phi = id (it grows like |b|^2); for a phi that flattens out on a
-        # half-line (relu, sigmoid, tanh) a b deep in that region stays flat even then, which
-        # this check does not catch.
-        if self.net.bias and self.train.optimizer == "sgld" and self.train.rate_lambda <= 0:
+    def _bias_var_needs_biases(self) -> Self:
+        # Without biases bias_var shapes nothing and is not hashed; a value off its default
+        # would be silently ignored.
+        if not self.net.bias and self.train.bias_var != TrainConfig().bias_var:
             raise ValueError(
-                "net.bias is true under SGLD with train.rate_lambda = 0: the biases have no "
-                "prior and only the rate penalty confines the hidden bias, so its posterior is "
-                "improper; set rate_lambda > 0, or train with Adam"
+                f"train.bias_var is {self.train.bias_var!r} but net.bias is false, so there is "
+                "no bias for it to set the prior of; set net.bias = true, or leave bias_var "
+                "at its default"
             )
         return self
 
@@ -830,7 +842,9 @@ class Config(StrictModel):
         when `spatial` is set and the solve is exact linear), and the
         loss version when "train" is (`hashed_loss_version`: `RATE_FREE_LOSS_VERSION` without a
         rate penalty), and for SGLD `sgld_step_version` (`SGLD_STEP_VERSION`; pass 1 for the hash
-        a run of the old rule was stamped with, which lacks the key). `train.optimizer` /
+        a run of the old rule was stamped with, which lacks the key). A config with biases
+        (`net.bias`) also folds in `BIAS_VERSION` when "net" or "train" is among the sections, and
+        hashes `train.bias_var` at any value; without biases neither enters. `train.optimizer` /
         `train.beta` are left out of the hash for the adam
         optimiser, `train.monitor_bins` / `train.monitor_shuffles` for the spectrum monitor (they
         configure the MIR monitor only), `UNHASHED_TRAIN_FIELDS` always, and every field of
@@ -863,6 +877,8 @@ class Config(StrictModel):
                 hashed["spatial_meanfield_version"] = SPATIAL_MEANFIELD_VERSION
         if "net" in sections:  # the forward pass belongs to the net section
             hashed["model_version"] = MODEL_VERSION
+        if self.net.bias and ("net" in sections or "train" in sections):
+            hashed["bias_version"] = BIAS_VERSION  # c / sqrt(N) and the bias prior
         if "train" in sections:  # the loss definition lives in the train section
             hashed["loss_version"] = hashed_loss_version(self.train)
             if self.train.optimizer == "adam":  # SGLD-only fields must not move adam hashes
@@ -871,6 +887,8 @@ class Config(StrictModel):
                 hashed["sgld_step_version"] = sgld_step_version
             if self.train.monitor_kind == "spectrum":  # MIR-only fields: no effect on spectra
                 del hashed["train"]["monitor_bins"], hashed["train"]["monitor_shuffles"]
+            if not self.net.bias:  # no bias, no bias prior: bias_var is at its default
+                del hashed["train"]["bias_var"]
             if self.spatial is not None:  # the weight prior is part of the training loss
                 hashed["spatial"] = self.spatial.model_dump(exclude=omitted.get("spatial"))
         canonical = json.dumps(hashed, sort_keys=True)

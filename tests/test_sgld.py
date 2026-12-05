@@ -179,6 +179,7 @@ def test_sgld_hash_is_canonical_json_of_the_train_section_with_optimiser_fields(
     del payload["train"]["max_sample_bytes"]  # a guard: never hashed
     del payload["train"]["member_noise"]  # the global noise stream
     del payload["train"]["neg_lambda"]  # no negativity penalty: not hashed
+    del payload["train"]["bias_var"]  # no biases: their prior variance is not hashed
     expected = hashlib.sha256(json.dumps(payload, sort_keys=True).encode()).hexdigest()[:12]
     assert cfg.section_hash("train") == expected
 

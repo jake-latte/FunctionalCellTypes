@@ -11,17 +11,19 @@ Biases (`NetConfig.bias`). A net built with them also holds a hidden bias "b" (L
 added to layer l's pre-activation, and an output bias "c" (D_out,) added to the readout:
 
     h^1 = U x / sqrt(D_in) + b_1,   h^{l+1} = g J_l phi(h^l) / sqrt(N) + b_{l+1},
-    Z = c_r V^T phi(h^L) / N + c,
+    Z = c_r V^T phi(h^L) / N + c / sqrt(N),
 
-with c_r the readout gain. b sits inside the pre-activation, so every reader of phi(h) (the rate
-penalty, the monitors, the analyses) sees the shifted rates. c is not scaled by c_r: the gain
-normalises a sum over N neurons, and c is one number per output with no sum to normalise (a
-gain on it would only rescale its parametrisation, not what the net can represent). The
-parameters are then "U", "V", "b", "c", "J.<k>" in that order (the module's own before the J
-list's, in the state dict as in the optimiser), and the biases are not weights: `weight_l2` and
-`effective_weights` leave them out (they carry no prior). A whitened net has no biases (the
-factors act on weights). They start at 0 and draw no random numbers, so a seed gives the same
-weights with or without them.
+with c_r the readout gain and N the width of the last hidden layer. b sits inside the
+pre-activation, so every reader of phi(h) (the rate penalty, the monitors, the analyses) sees the
+shifted rates. c is divided by sqrt(N) so that the fit's curvature in it, under the loss
+0.5 N mse, is 1 / D_out: unscaled it would be N / D_out, N times stiffer than any weight, and
+cap the SGLD step. It is not multiplied by c_r: the gain normalises a sum over N neurons, and c
+is one number per output with no sum to normalise. The parameters are then "U", "V", "b", "c",
+"J.<k>" in that order (the module's own before the J list's, in the state dict as in the
+optimiser), and the biases are not weights: `weight_l2` and `effective_weights` leave them out.
+Their prior is a separate term, `bias_l2` (`fct.train.compute_loss`). A whitened net has no
+biases (the factors act on weights). They start at 0 and draw no random numbers, so a seed gives
+the same weights with or without them.
 """
 
 import hashlib
@@ -260,11 +262,15 @@ class MLP(torch.nn.Module):
         Z = (self.readout_gain / self.N) * torch.einsum(
             "id, pi -> pd", W["V"], self.phi(H[-1])
         )  # P, D_out
-        return torch.stack(H, dim=1), _plus(Z, self.c)
+        return torch.stack(H, dim=1), _plus(Z, _output_bias(self.c, self.N))
 
     def weight_l2(self) -> torch.Tensor:
         """Sum of squares of every weight (of xi under whitening); the biases are not in it."""
         return torch.stack([p.square().sum() for _, p in weight_items(self)]).sum()
+
+    def bias_l2(self) -> torch.Tensor:
+        """Sum of squares of the biases b and c; ValueError for a net without them."""
+        return torch.stack([p.square().sum() for _, p in bias_items(self)]).sum()
 
 
 class EnsembleMLP(torch.nn.Module):
@@ -344,7 +350,7 @@ class EnsembleMLP(torch.nn.Module):
         # tensors are what an ensemble pays for most on a CPU (they leave the cache).
         # Each member's bias broadcast over its P rows: (B, 1, N) per layer, (B, 1, D_out).
         b = [None] * self.L if self.b is None else list(self.b.unsqueeze(2).unbind(1))
-        c = None if self.c is None else self.c.unsqueeze(1)
+        c = None if self.c is None else _output_bias(self.c, self.N).unsqueeze(1)
         H = [_plus(_scaled_matmul(x, W["U"].transpose(1, 2), 1 / math.sqrt(self.D_in)), b[0])]
         for layer in range(self.L - 1):
             J = W[f"J.{layer}"].transpose(1, 2)
@@ -357,6 +363,10 @@ class EnsembleMLP(torch.nn.Module):
     def weight_l2(self) -> torch.Tensor:
         """(B,): each member's sum of squares of its weights (`MLP.weight_l2` per member)."""
         return torch.stack([p.square().flatten(1).sum(1) for _, p in weight_items(self)]).sum(0)
+
+    def bias_l2(self) -> torch.Tensor:
+        """(B,): each member's sum of squares of its biases (`MLP.bias_l2` per member)."""
+        return torch.stack([p.square().flatten(1).sum(1) for _, p in bias_items(self)]).sum(0)
 
     def member(self, b: int) -> MLP:
         """A plain `MLP` holding a copy of member b's parameters and of the whitening factors
@@ -399,6 +409,19 @@ def effective_weights(net: Net) -> dict[str, torch.Tensor]:
     if net.whitening is None:
         return dict(weight_items(net))
     return {name: net.whitening.whiten(name, xi) for name, xi in weight_items(net)}
+
+
+def bias_items(net: Net) -> list[tuple[str, torch.Tensor]]:
+    """(name, parameter) of the biases (`BIAS_NAMES`), in parameter order; ValueError for a net
+    without them, whose bias prior would otherwise be a silent 0."""
+    if not net.has_bias:
+        raise ValueError("the net has no biases (net.bias is false)")
+    return [(name, p) for name, p in net.named_parameters() if name in BIAS_NAMES]
+
+
+def _output_bias(c: torch.Tensor | None, N: int) -> torch.Tensor | None:
+    """The output bias as it enters Z, c / sqrt(N) (module docstring), or None."""
+    return None if c is None else c / math.sqrt(N)
 
 
 def _plus(t: torch.Tensor, bias: torch.Tensor | None) -> torch.Tensor:
