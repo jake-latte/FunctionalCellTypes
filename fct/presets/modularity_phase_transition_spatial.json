@@ -1,0 +1,159 @@
+{
+  "description": "Modularity phase transition in a single-hidden-layer net with a spatial hidden prior: does a change in the regularisation (weight prior and rate penalty) switch the learned representation, for phi in {id, tanh, relu}? Gaussian hidden kernel, length_scale 0.1 on the unit box, amplitude 0.00389592 so its top eigenvalue is 1 (at amplitude 1 it is 256.7, and the softest prior mode would relax 257 times slower than any run); with min_rel_eig 0.01 the penalty's stiffness is 1 to 100. Most kernel modes then have far less prior variance than the iid twin's at the same weight_lambda (about 25 times less on average per weight), so weight_lambda is shifted 25x lower: {0.004, 0.012, 0.04, 0.12, 0.4}, the iid twin's average weight scale. SGLD at beta 1000, N 1024, P 256, B 8, lr 1.953125e-3 (step h = N lr = 2, ten times the iid twin's: the prior's stiffest mode has h weight_lambda stiffness / beta <= 0.08, and 4000-step smoke runs at both grid corners for all three phi stayed finite), 500k epochs, init from the prior. The slowest prior mode relaxes in beta / (weight_lambda h) = 1.25e5 steps at weight_lambda 0.004, four times within the run. rate_lambda in {0, 1e-3, 1e-2, 1e-1, 1}; 75 settings. Smoke (4000 steps): at weight_lambda 0.004, rate_lambda 0 the fit reaches mse 4e-4 (id), 1e-2 (tanh), 2e-3 (relu); at 0.4 and 1 it degrades to 0.04 to 0.15, so the grid spans the change. Known caveats: the run-start check covers only the prior (not the data or rate curvature) on this penalty path, and equilibration is not monitored at run time. Cost: about 17 ms per step for all 8 members on an RTX 4500 Ada GPU, so about 2.4 GPU hours per setting. The iid twin is modularity_phase_transition.",
+  "N": 1024,
+  "P": 256,
+  "n_epochs": 500000,
+  "lr": 0.001953125,
+  "log_int": 1000,
+  "save_int": 5000,
+  "monitor_int": 5000,
+  "monitor_bins": 8,
+  "monitor_shuffles": 5,
+  "linear_teacher": {
+    "n_features": 64,
+    "n_latents": 4,
+    "latent_min": -1.0,
+    "latent_max": 1.0
+  },
+  "object_action": {
+    "grid_size": 5,
+    "max_objects": 3
+  },
+  "what_where": {
+    "n_motifs": 8
+  },
+  "seeds": {
+    "data": 0,
+    "net": 0,
+    "train": 0
+  },
+  "dtype": "float64",
+  "device": "auto",
+  "task": "linear_teacher",
+  "L": 1,
+  "g": 1.0,
+  "init": "prior",
+  "B": 8,
+  "phi": "tanh",
+  "weight_lambda": 1.0,
+  "rate_lambda": 0.0,
+  "optimizer": "sgld",
+  "beta": 1000.0,
+  "sgld_step_version": 2,
+  "spatial": {
+    "d": 1,
+    "box": 1.0,
+    "input": {
+      "embedding": {
+        "kind": "grid",
+        "shape": null,
+        "seed": 0
+      },
+      "kernel": {
+        "length_scale": 0.0,
+        "amplitude": 1.0
+      }
+    },
+    "hidden": {
+      "embedding": {
+        "kind": "grid",
+        "shape": null,
+        "seed": 0
+      },
+      "kernel": {
+        "length_scale": 0.1,
+        "amplitude": 0.00389592
+      }
+    },
+    "output": {
+      "embedding": {
+        "kind": "grid",
+        "shape": null,
+        "seed": 0
+      },
+      "kernel": {
+        "length_scale": 0.0,
+        "amplitude": 1.0
+      }
+    },
+    "min_rel_eig": 0.01,
+    "lambda_max": null
+  },
+  "meanfield": {
+    "beta": null,
+    "prior_scale": null,
+    "alpha": null,
+    "learning_prefactor": null,
+    "rate_tilt": null,
+    "solver": {
+      "sampler": "hmc",
+      "n_outer": 300,
+      "n_inner_max": 30,
+      "inner_tol": 0.01,
+      "inner_tol_mc": 2.0,
+      "eta_phi": 0.05,
+      "eta_phihat": 0.05,
+      "eta_max": 0.25,
+      "eta_grow": 1.1,
+      "max_backtrack": 8,
+      "eta_min_rel": 0.001,
+      "max_div_frac": 0.02,
+      "max_h2_growth": 10.0,
+      "max_h2_prior_ratio": 100.0,
+      "max_mc_err_growth": 10.0,
+      "eps_collapse": 0.01,
+      "project_tilt": true,
+      "tilt_floor": 0.05,
+      "max_rel_step": 0.1,
+      "inner_step_control": "progress",
+      "eta_max_phihat": 0.25,
+      "phi_step_scale": "kernel",
+      "inner_start": "target",
+      "tilt_tripwire_resid": 0.9,
+      "tilt_tripwire_steps": 3,
+      "pd_floor_rel": 1e-08,
+      "inv_floor_rel": 0.0001,
+      "n_chains": 2048,
+      "n_trans": 2,
+      "n_trans_outer": 5,
+      "n_leap": 10,
+      "eps0": 0.05,
+      "target_accept": 0.75,
+      "adapt_rate": 0.05,
+      "warmup_trans": 200,
+      "sample_dtype": "float32",
+      "jitter_rel": 1e-06,
+      "precondition": true,
+      "n_importance_samples": 4096,
+      "importance_proposal_scale": 1.0,
+      "min_ess_drop": 0.1,
+      "min_ess_frac": 0.01,
+      "init": "lazy",
+      "n_init_samples": 20000,
+      "log_int": 5,
+      "save_int": 10,
+      "seed": 0
+    }
+  },
+  "axes": {
+    "net.phi": [
+      "id",
+      "tanh",
+      "relu"
+    ],
+    "train.weight_lambda": [
+      0.004,
+      0.012,
+      0.04,
+      0.12,
+      0.4
+    ],
+    "train.rate_lambda": [
+      0.0,
+      0.001,
+      0.01,
+      0.1,
+      1.0
+    ]
+  }
+}
