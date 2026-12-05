@@ -31,7 +31,7 @@ import numpy as np
 import torch
 
 from fct.cache import cache_paths
-from fct.config import Config, resolve_device, resolve_dtype
+from fct.config import Config, refuse_online, resolve_device, resolve_dtype
 from fct.data import get_dataset
 from fct.exp import (
     EXP_TASKS,
@@ -400,9 +400,12 @@ def evaluate_setting(root: Path, exp: ExpConfig, setting: Setting, held_out_seed
     the held-out data is built in memory. FileNotFoundError if the setting is not finished;
     ValueError if its history lacks the loss curve or the MIR monitor entries, or if the run
     is an ensemble (net.B > 1; learning rates are tuned on single networks). ValueError first
-    of all if the experiment's monitor is not the MIR (`fct.monitor.require_mir_monitor`).
+    of all if the experiment's monitor is not the MIR (`fct.monitor.require_mir_monitor`), and
+    OnlineUnsupportedError, before any file access, for an online setting (train.batch_size).
     """
     require_mir_monitor(exp.monitor_kind, "lrtune")
+    # An online run's dataset is its evaluation set: its mse is not a train_mse.
+    refuse_online(setting_config(exp, setting).train, "lrtune (its train_mse is the dataset's)")
     directory = setting_dir(root, setting)
     status = setting_status(root, exp, setting)
     if status == "stale":

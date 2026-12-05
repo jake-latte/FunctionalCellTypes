@@ -119,6 +119,14 @@ class SettingResult:
     members: dict | None = None
     member: int | None = None
     extension: tuple[int, int] | None = None
+    # An online run (train.batch_size) trained on fresh batches: its dataset is the evaluation
+    # set, never trained on, so its metrics are not training-set ones.
+    online: bool = False
+
+    @property
+    def scored_on(self) -> str:
+        """The set the metrics are scored on, as the prose names it."""
+        return "the evaluation set (online learning)" if self.online else "the training set"
 
     @property
     def provisional(self) -> bool:
@@ -265,7 +273,8 @@ def _with_data(
     """The result of a net (final or checkpointed): its history, example outputs and metrics.
     `members` is the history of the whole ensemble that `net` is member `member` of, if it is
     one."""
-    # Predictions are scored on the whole training set: the experiment has no held-out data.
+    # Predictions are scored on the whole dataset: the training set (the experiment has no
+    # held-out data), or an online run's evaluation set.
     everything = example_outputs(net, dataset, torch.arange(len(dataset.x)))
     shown = pick_examples(len(dataset.x), min(N_EXAMPLES, len(dataset.x)), EXAMPLE_SEED)
     metrics = prediction_report(setting.task, everything.y_true, everything.y_pred, cfg.data)
@@ -281,6 +290,7 @@ def _with_data(
         n_epochs=cfg.train.n_epochs,
         members=members,
         member=None if members is None else member,
+        online=cfg.train.online,
     )
 
 
@@ -658,7 +668,7 @@ def _provisional_text(result: SettingResult, label: str) -> str:
         mir = "There is no MIR yet: the checkpoint holds no monitor call."
     metrics = ", ".join(f"{k} = {v:.3f}" for k, v in result.metrics.items())
     return (
-        f"{head}: {loss} {mir} Prediction of the checkpointed net on the training set: {metrics}."
+        f"{head}: {loss} {mir} Prediction of the checkpointed net on {result.scored_on}: {metrics}."
     )
 
 
@@ -689,7 +699,7 @@ def setting_text(result: SettingResult) -> str:
         f"Final MIR per layer: raw {_list_numbers(last['raw'])}; corrected "
         f"{_list_numbers(last['corrected'])}; chance baseline {_list_numbers(last['chance'])}. "
         f"Dead neurons (corrected) per layer: {', '.join(str(int(d)) for d in dead)}. "
-        f"Prediction on the training set: {metrics}."
+        f"Prediction on {result.scored_on}: {metrics}."
     )
 
 

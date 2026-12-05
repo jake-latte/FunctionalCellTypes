@@ -37,7 +37,7 @@ import torch
 
 from fct import large_data as ld
 from fct.cache import StaleCacheError, cache_paths, load_artefact, read_field, save_artefact
-from fct.config import Config, resolve_dtype
+from fct.config import Config, refuse_online, resolve_dtype
 from fct.data import make_dataset
 from fct.exp import (
     ExpError,
@@ -134,11 +134,16 @@ def experiment_settings(root) -> list[LargeDataSetting]:
     below need only a setting's config, directory and status, so experiments without a
     `large_data` block (fixed P and D) are read the same way. N, P and D come from the setting's
     config (`fct.exp.setting_config`), never from an axis key, so linked axes are read
-    correctly; nu and alpha are the realised P / N and P / D."""
+    correctly; nu and alpha are the realised P / N and P / D. OnlineUnsupportedError, before any
+    setting is read, for an online setting (train.batch_size): its data.P is the size of an
+    evaluation set it never trained on, so nu, alpha and the training-set readers would be
+    wrong."""
     exp = load_exp(Path(root))
+    configs = [(setting, setting_config(exp, setting)) for setting in expand(exp)]
+    for _, cfg in configs:
+        refuse_online(cfg.train, "the large-data readers (nu = P / N, alpha = P / D)")
     settings = []
-    for setting in expand(exp):
-        cfg = setting_config(exp, setting)
+    for setting, cfg in configs:
         directory = setting_dir(Path(root), setting)
         P, D, N = cfg.data.P, cfg.data.D_in, cfg.net.N
         if exp.large_data is not None:

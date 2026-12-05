@@ -174,6 +174,27 @@ def test_a_linear_teacher_batch_uses_the_reference_maps_and_bounds():
     assert z[:, 1].mean().item() == pytest.approx(1.0, abs=0.05)
 
 
+DEVICES = ["cpu"] + (["cuda"] if torch.cuda.is_available() else [])
+
+
+@pytest.mark.parametrize("device", DEVICES)
+@pytest.mark.parametrize("data", [_toy_data(), _teacher_data()], ids=["toy", "teacher"])
+def test_a_batched_draw_gives_each_member_exactly_its_own_draw(device, data):
+    """The members' elementwise arithmetic is batched, so member b's samples must still be
+    those its generator gives alone, bit for bit, whatever the number of members."""
+    from fct.tasks import draw_batches
+
+    ref = make_dataset(data, torch.device(device), F64)
+
+    def gens():
+        return [torch.Generator(device=device).manual_seed(s) for s in (5, 6, 7)]
+
+    x, y = draw_batches(data, ref, 33, gens())
+    for b, g in enumerate(gens()):
+        alone = draw_batch(data, ref, 33, g)
+        assert torch.equal(alone.x, x[b]) and torch.equal(alone.y, y[b])
+
+
 def test_draw_batch_refuses_a_task_without_a_sampler():
     cfg = DataConfig(task="what_where", D_in=81, P=8)
     ref = make_dataset(cfg, CPU, F64)
@@ -487,7 +508,7 @@ def _whitened_online_cfg() -> Config:
         data=_teacher_data(),
         net=NetConfig(N=6, L=1, phi="id", init="prior"),
         train=TrainConfig(
-            n_epochs=2, lr=1e-5, beta=10.0, weight_lambda=1.0, rate_lambda=1e-2,
+            n_epochs=2, lr=1e-5, beta=10.0, weight_lambda=1.0, rate_lambda=1.0,
             optimizer="sgld", batch_size=8, log_int=1, save_int=2,
         ),
         spatial=SpatialConfig(parametrisation="whitened"),
@@ -502,13 +523,55 @@ def test_the_sgld_start_check_reads_the_per_sample_loss_on_the_evaluation_set(tm
     penalty = fct.train.make_weight_penalty(cfg, net)
     coeffs = loss_coefficients(cfg.train)
     assert coeffs.per_sample
-    expected = fct.train.largest_hessian_eigenvalue(
-        lambda: compute_loss(net, ds.x, ds.y, coeffs, penalty)[0], net.parameters()
-    )
+
+    def lambda_max(c: LossCoefficients) -> float:
+        return fct.train.largest_hessian_eigenvalue(
+            lambda: compute_loss(net, ds.x, ds.y, c, penalty)[0], net.parameters()
+        )
+
+    expected = lambda_max(coeffs)
+    # the full-batch (summed) rate term would give another lambda_max, so the check can tell
+    summed = lambda_max(LossCoefficients(coeffs.prior, coeffs.rate, coeffs.neg))
+    assert f"{summed:.3g}" != f"{expected:.3g}"
     lines: list[str] = []
     train(cfg, ds, net, tmp_path, log=lines.append)
     check = [line for line in lines if line.startswith("SGLD step check")]
     assert len(check) == 1 and f"lambda_max = {expected:.3g}" in check[0]
+
+
+def _sgld_member_noise_cfg(B: int = 2) -> Config:
+    return _cfg(optimizer="sgld", B=B, member_noise=True)
+
+
+def test_a_stream_seed_equal_to_a_member_noise_seed_is_refused(monkeypatch):
+    cfg = _sgld_member_noise_cfg()
+    noise = fct.train.member_noise_seed
+    monkeypatch.setattr(fct.online, "data_stream_seed", lambda d, t, b: noise(t, 1 - b))
+    with pytest.raises(ValueError, match="member 1's noise seed"):
+        fct.train._check_sample_setup(cfg, 10, QUIET["log"])
+
+
+def test_a_stream_seed_equal_to_the_train_seed_is_refused(monkeypatch):
+    cfg = _cfg(B=2, seed=5)  # data.seed is 3, so only train.seed is hit
+    monkeypatch.setattr(fct.online, "data_stream_seed", lambda d, t, b: t + b)
+    with pytest.raises(ValueError, match="train.seed = 5"):
+        fct.train._check_sample_setup(cfg, 10, QUIET["log"])
+
+
+def test_distinct_stream_and_noise_seeds_pass():
+    fct.train._check_sample_setup(_sgld_member_noise_cfg(B=4), 10, QUIET["log"])
+
+
+def test_an_extension_refuses_a_new_member_on_an_old_members_stream(tmp_path, monkeypatch):
+    big = _cfg(B=3, n_epochs=2)
+    small = with_ensemble_size(big, 2)
+    ds, net = _setup(small)
+    train(small, ds, net, tmp_path, **QUIET)
+    monkeypatch.setattr(fct.online, "data_stream_seed", lambda d, t, b: 7 if b in (0, 2) else 8)
+    with pytest.raises(ValueError, match="members 0 and 2"):
+        extend_trained(big, ds, tmp_path, **QUIET)
+    train_dir = cache_paths(tmp_path).train
+    assert not any(p.name.startswith(fct.train.STAGING_PREFIX) for p in train_dir.iterdir())
 
 
 # -------------------------------------------------------------------------------- refusals
@@ -684,3 +747,49 @@ def test_load_toy_run_uses_the_law_for_an_online_run_only(tmp_path, batch_size):
             torch.testing.assert_close(got, want)
         assert all(m.prediction == "law" for m in measures)
         torch.testing.assert_close(measures[1].law_radii, torch.tensor(RADII, dtype=F64))
+
+
+# ------------------------------------------------------------------- experiment-level readers
+def _online_exp(base: str = "tiny"):
+    from fct.exp import ExpConfig, preset
+
+    dump = preset(base).model_dump()
+    dump["axes"] = {**(dump["axes"] or {}), "train.batch_size": [8]}
+    return ExpConfig.model_validate(dump)
+
+
+def test_lrtune_refuses_an_online_setting_before_any_file_access(tmp_path):
+    from fct.exp import expand
+    from fct.lrtune import evaluate_setting
+
+    exp = _online_exp()
+    with pytest.raises(OnlineUnsupportedError, match="train_mse"):
+        evaluate_setting(tmp_path, exp, expand(exp)[0], held_out_seed=1)
+    assert not any(tmp_path.iterdir())
+
+
+def test_the_large_data_readers_refuse_an_online_experiment(tmp_path):
+    from fct.exp import exp_text
+    from fct.large_data_view import experiment_settings
+
+    (tmp_path / "exp.json").write_text(exp_text(_online_exp()))
+    with pytest.raises(OnlineUnsupportedError, match="nu = P / N"):
+        experiment_settings(tmp_path)
+    assert [p.name for p in tmp_path.iterdir()] == ["exp.json"]
+
+
+def test_a_large_data_experiment_refuses_a_batch_size_axis():
+    with pytest.raises(ValidationError, match="train.batch_size"):
+        _online_exp("large_data_tiny")
+
+
+def test_the_report_names_the_evaluation_set_of_an_online_run():
+    from pathlib import Path
+
+    from fct.exp import expand
+    from fct.report import SettingResult
+
+    setting = expand(_online_exp())[0]
+    online = SettingResult(setting, "done", Path("s"), online=True)
+    assert online.scored_on == "the evaluation set (online learning)"
+    assert SettingResult(setting, "done", Path("s")).scored_on == "the training set"

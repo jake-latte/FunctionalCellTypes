@@ -489,6 +489,13 @@ def _validate_large_data_axes(exp: ExpConfig) -> None:
     for owned in ("data.P", "data.D_in"):
         if axis_values(axes, owned) is not None:
             raise ValueError(f"axis {owned!r} is derived from net.N by large_data; do not vary it")
+    # Online, data.P sizes an evaluation set the run never trains on, so nu = P / N and
+    # alpha = P / D would not be the ratios the limit is about.
+    if axis_values(axes, "train.batch_size") is not None:
+        raise ValueError(
+            "large_data describes training on P = nu N samples; the axis 'train.batch_size' "
+            "(online learning) trains on fresh batches instead: drop it"
+        )
     for N in axis_values(axes, "net.N") or []:
         if isinstance(N, bool) or not isinstance(N, int):
             # ValueError, not TypeError: pydantic reports only ValueError from a validator.
