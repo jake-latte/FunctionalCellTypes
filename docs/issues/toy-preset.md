@@ -1,7 +1,7 @@
 ---
 type: data-science
 complexity: complex
-status: in review
+status: done
 ---
 
 <!-- status: todo | in progress | in review | done | blocked |
@@ -333,3 +333,10 @@ b = 0 and symmetric rates are the energy minimum.
 - ruff check and ruff format --check on fct, tests and scripts: clean.
 - Full suite at 9c774bd (tmp/full.log): 4300 passed, 16 warnings in 3824.73s. The only later
   commit, 5efa8f9, changes this file alone.
+
+## Merge (2026-12-05)
+T5a merged: review (fix first: the split-half null was biased, the equipartition and gauge claims), a fix round, a
+confirmation review (text fix: self-rotation against a Haar O(N) reference), a second round. main (modularity presets,
+online learning) was merged in. PM full suite at 037df11: 4309 passed. Fast-forwarded to main. The preset holds
+neg_lambda 1, rate_lambda 1e3 and weight_lambda 1 pending the PI's choice (recommended: neg_lambda 1e5 with beta 1e5).
+T5b (the final values, n_epochs, SLURM commands, results note) follows the PI's decision.
