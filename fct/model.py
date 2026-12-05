@@ -333,10 +333,16 @@ class EnsembleMLP(torch.nn.Module):
         return self.U.dtype
 
     def forward(self, x: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
-        """x: (P, D_in) -> (H (B, P, L, N) pre-activations, Z (B, P, D_out) outputs); member
-        b's slices are `self.member(b)(x)`."""
-        if x.ndim != 2 or x.shape[1] != self.D_in:
-            raise ValueError(f"x must have shape (P, D_in={self.D_in}), got {tuple(x.shape)}")
+        """x: (P, D_in), shared by the members, or (B, P, D_in), member b's own inputs at index b
+        (online learning gives each member its own batch) -> (H (B, P, L, N) pre-activations,
+        Z (B, P, D_out) outputs); member b's slices are `self.member(b)(x)` (of x[b])."""
+        shared = x.ndim == 2 and x.shape[1] == self.D_in
+        own = x.ndim == 3 and x.shape[0] == self.B and x.shape[2] == self.D_in
+        if not (shared or own):
+            raise ValueError(
+                f"x must have shape (P, D_in={self.D_in}) or (B={self.B}, P, D_in={self.D_in}), "
+                f"got {tuple(x.shape)}"
+            )
         W = effective_weights(self)
 
         # Every product is a batched matmul with a contiguous (B, P, .) result, and each scale

@@ -27,7 +27,7 @@ from fct.schema import (
     per_latent_bounds,
 )
 from fct.spatial import SpatialConfig
-from fct.tasks import TASK_SPECS
+from fct.tasks import ONLINE_TASKS, TASK_SPECS
 
 # Version of the training-loss definition (`fct.train.compute_loss`). The loss belongs to the
 # train section but is code, not a config field, so it is hashed separately: artefacts made
@@ -231,6 +231,21 @@ def refuse_bias(net: NetConfig, reader: str) -> None:
         )
 
 
+class OnlineUnsupportedError(ValueError):
+    """A theory that assumes one fixed dataset was given an online run (`train.batch_size`)."""
+
+
+def refuse_online(train: "TrainConfig", reader: str) -> None:
+    """OnlineUnsupportedError naming `reader` when the run learns online: the mean-field and
+    linear theories, the Gibbs sampler and the continuation describe the posterior of one fixed
+    dataset of data.P samples, which an online run never trains on (it is its evaluation set)."""
+    if train.online:
+        raise OnlineUnsupportedError(
+            f"{reader} describes training on one fixed dataset, but train.batch_size is "
+            f"{train.batch_size} (online learning on fresh batches); set train.batch_size = null"
+        )
+
+
 class TrainConfig(StrictModel):
     n_epochs: NonNegInt = 15_000
     # Adam's step size; under SGLD the intensive learning rate, whose step is N * lr with
@@ -289,11 +304,26 @@ class TrainConfig(StrictModel):
     # the final store: not the peak during an extension (the old store, the staging copy and a
     # temporary file), nor the sum over the settings of an experiment.
     max_sample_bytes: PosInt = 20 * 10**9
+    # Online learning: None (the default) trains full-batch on the dataset of data.P samples;
+    # an int makes every step draw, for each member, a fresh batch of batch_size samples from
+    # the task's law (`fct.online`), with the dataset's fixed structure (the toy task's S and M,
+    # the teacher maps). The dataset is then the fixed evaluation set (monitors, analyses, the
+    # SGLD start check), never trained on, and the loss's rate and negativity terms are means
+    # over the batch rather than sums (`fct.train.LossCoefficients.per_sample`). One field
+    # rather than a switch and a size, so no config can be online without a batch. An "epoch"
+    # is then one step: n_epochs, log_int, save_int, monitor_int and the sample schedule count
+    # steps. Hashed only when set (`HASH_OMITTED_AT_DEFAULT`).
+    batch_size: PosInt | None = None
 
     @property
     def samples_on(self) -> bool:
         """Whether this run writes posterior samples."""
         return self.sample_int > 0
+
+    @property
+    def online(self) -> bool:
+        """Whether every step trains on a fresh batch (`batch_size` set), not the dataset."""
+        return self.batch_size is not None
 
     @model_validator(mode="after")
     def _the_sample_schedule_is_coherent(self) -> Self:
@@ -742,6 +772,7 @@ HASH_OMITTED_AT_DEFAULT: dict[str, Any] = {
     "train.sample_start": TrainConfig().sample_start,
     "train.sample_int": TrainConfig().sample_int,
     "train.member_noise": TrainConfig().member_noise,
+    "train.batch_size": TrainConfig().batch_size,
 }
 # Train fields left out of every hash: they guard a run and never change a number of it.
 UNHASHED_TRAIN_FIELDS = ("max_sample_bytes",)
@@ -813,6 +844,25 @@ class Config(StrictModel):
                 "net.bias is true under SGLD with train.rate_lambda = 0: the biases have no "
                 "prior and only the rate penalty confines the hidden bias, so its posterior is "
                 "improper; set rate_lambda > 0, or train with Adam"
+            )
+        return self
+
+    @model_validator(mode="after")
+    def _online_needs_a_per_step_sampler(self) -> Self:
+        if not self.train.online:
+            return self
+        if self.data.task not in ONLINE_TASKS:
+            raise ValueError(
+                f"train.batch_size is {self.train.batch_size} (online learning) but task "
+                f"{self.data.task!r} has no per-step sampler; online learning supports "
+                f"{sorted(ONLINE_TASKS)}, or set train.batch_size = null"
+            )
+        # center subtracts the mean of the one sample drawn, which a stream of fresh samples
+        # does not have: the online law would be the uncentred law shifted by a sample's mean.
+        if self.data.center:
+            raise ValueError(
+                "train.batch_size is set (online learning) but data.center is true, which "
+                "subtracts the mean of one fixed sample; set data.center = false"
             )
         return self
 

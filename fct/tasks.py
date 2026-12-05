@@ -15,7 +15,7 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from dataclasses import dataclass
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, NamedTuple
 
 import torch
 from torch import Tensor
@@ -342,11 +342,11 @@ def _uniform_ball(
     """(n, d) points uniform in the d-ball of the given radius: a Gaussian direction times
     radius * u^(1/d) with u uniform, because P(|z| <= r) = (r / radius)^d.
 
-    Stream: n * d normals, then n uniforms, from `gen`.
+    Stream: n * d normals, then n uniforms, from `gen`, on the generator's device.
     """
-    direction = torch.randn((n, d), dtype=dtype, generator=gen)
+    direction = torch.randn((n, d), dtype=dtype, generator=gen, device=gen.device)
     direction = direction / direction.norm(dim=1, keepdim=True)
-    u = torch.rand((n, 1), dtype=dtype, generator=gen)
+    u = torch.rand((n, 1), dtype=dtype, generator=gen, device=gen.device)
     return direction * radius * u ** (1.0 / d)
 
 
@@ -540,6 +540,63 @@ def resample(
     new_cfg = cfg.model_copy(update={"seed": seed, "center": False})
     new = TASK_SPECS[cfg.task].generate(new_cfg, device, dtype)
     return _REDEFINE[cfg.task](cfg, new, reference)
+
+
+class Batch(NamedTuple):
+    """One step's training samples: x (n, D_in) and y (n, D_out), with a leading member axis
+    when stacked over the members of an ensemble (`fct.online.DataStreams`). Read through `.x`
+    and `.y` like a `Dataset`, so a training step takes either."""
+
+    x: Tensor
+    y: Tensor
+
+
+def _draw_toy(cfg: DataConfig, reference: Dataset, n: int, gen: torch.Generator) -> Batch:
+    """n fresh toy samples: each sector's ball draws in order (`_uniform_ball`), mapped by the
+    reference's S and M as `toy` maps its own. No QR and no S or M draws, unlike `resample`."""
+    dtype = reference.x.dtype
+    blocks = [
+        _uniform_ball(d, a, n, gen, dtype)
+        for d, a in zip(cfg.toy_sector_dims, cfg.toy_sector_radii, strict=True)
+    ]
+    z = torch.cat(blocks, dim=1) @ reference.extras["S"].T
+    return Batch(z, z @ reference.extras["M"].T)
+
+
+def _draw_linear_teacher(
+    cfg: DataConfig, reference: Dataset, n: int, gen: torch.Generator
+) -> Batch:
+    """n fresh latents uniform on [latent_min, latent_max], mapped by the reference's W_X and
+    W_Y. A centred reference is refused: its offset is the mean of one fixed sample."""
+    if "z_mean" in (reference.extras or {}):
+        raise ValueError("a centred linear teacher (data.center) has no per-step sampler")
+    w_x, w_y = _teacher_maps(cfg, reference)
+    u = torch.rand((n, cfg.n_latents), dtype=w_x.dtype, generator=gen, device=gen.device)
+    z = _scale_latents(u, cfg.latent_min, cfg.latent_max)
+    return Batch(z @ w_x.T, z @ w_y.T)
+
+
+# The tasks online learning (`train.batch_size`) supports, each with its per-step sampler. The
+# others are left out: the position task's Fourier period and the grid tasks' discrete laws
+# would need samplers of their own, which nothing uses yet.
+ONLINE_TASKS: dict[str, Callable[[DataConfig, Dataset, int, torch.Generator], Batch]] = {
+    "toy": _draw_toy,
+    "linear_teacher": _draw_linear_teacher,
+}
+
+
+def draw_batch(cfg: DataConfig, reference: Dataset, n: int, gen: torch.Generator) -> Batch:
+    """(x (n, D_in), y (n, D_out)): n fresh samples of the task `reference` was generated from,
+    drawn from `gen` on its device (no copy to or from the CPU, no loop over samples), in the
+    reference's dtype, with the task's fixed structure taken from `reference.extras`. The
+    per-step sampler of online learning; `resample` draws a whole dataset from a data seed
+    instead. ValueError for a task without one (`ONLINE_TASKS`)."""
+    if cfg.task not in ONLINE_TASKS:
+        raise ValueError(
+            f"task {cfg.task!r} has no per-step sampler; online learning supports "
+            f"{sorted(ONLINE_TASKS)}"
+        )
+    return ONLINE_TASKS[cfg.task](cfg, reference, n, gen)
 
 
 def _teacher_maps(cfg: DataConfig, reference: Dataset) -> tuple[Tensor, Tensor]:

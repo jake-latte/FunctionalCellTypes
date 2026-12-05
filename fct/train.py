@@ -43,6 +43,7 @@ from fct.config import (
 )
 from fct.data import Dataset
 from fct.model import MLP, EnsembleMLP, Net, make_net
+from fct.online import DataStreams, data_stream_seeds, make_data_streams
 from fct.samples import (
     ExtensionHashes,
     Sample,
@@ -64,6 +65,7 @@ from fct.spatial import (
     weight_quadratic_form,
     whitening_factors,
 )
+from fct.tasks import Batch
 
 # Monitor entries are lists over layers, the rest numbers; for an ensemble every entry but
 # `epoch` and `monitor_epoch` has a member axis first (see `train`).
@@ -197,18 +199,27 @@ class LossCoefficients:
     `rate` the rate penalty sum phi^2 and `neg` the negativity penalty sum min(phi, 0)^2 (0 means
     no such term, and the loss then has no `neg_l2` part). A type of its own, so a bare
     (weight_lambda, rate_lambda) pair cannot be passed to `compute_loss` unscaled: build it with
-    `loss_coefficients`, or by name where a test wants chosen values."""
+    `loss_coefficients`, or by name where a test wants chosen values.
+
+    `per_sample` is the normalisation of the terms that depend on the data: False (full batch)
+    sums the rate and negativity penalties over the samples; True (online learning) averages
+    them, so every data term is a batch mean, an unbiased estimate of its expectation under the
+    task's law (the mse is a mean either way)."""
 
     prior: float
     rate: float
     neg: float = 0.0
+    per_sample: bool = False
 
 
 def loss_coefficients(tc: TrainConfig) -> LossCoefficients:
     """The coefficients the config's loss carries: `prior_coefficient`, `rate_coefficient` and
-    `neg_coefficient`."""
+    `neg_coefficient`, per sample for an online run (`TrainConfig.online`)."""
     return LossCoefficients(
-        prior=prior_coefficient(tc), rate=rate_coefficient(tc), neg=neg_coefficient(tc)
+        prior=prior_coefficient(tc),
+        rate=rate_coefficient(tc),
+        neg=neg_coefficient(tc),
+        per_sample=tc.online,
     )
 
 
@@ -234,7 +245,8 @@ def compute_loss(
     neurons and layers; it is a part (and a history key) only when `coefficients.neg` > 0.
 
     `rate_l2` is the squared rates phi(h) summed over samples, neurons and layers, so it grows
-    with the number of samples P; with biases (`net.bias`) h holds the hidden bias, so the rate
+    with the number of samples P (with `coefficients.per_sample`, as for `neg_l2`: summed over
+    neurons and layers, averaged over the samples, one per row of x); with biases (`net.bias`) h holds the hidden bias, so the rate
     penalty is the only term on it. `weight_l2` is `weight_penalty(net)`: by default the plain
     sum of squares of every weight (never the biases, which have no prior), with a spatial
     prior the sum over layers of tr(M_post W M_pre W^T) (`make_weight_penalty` picks the one the
@@ -251,7 +263,7 @@ def compute_loss(
     h, z = net(x)
     mse = per_member(net, (y - z).square(), torch.mean)
     rates = net.phi(h)
-    rate_l2 = per_member(net, rates.square())
+    rate_l2 = _over_samples(per_member(net, rates.square()), x, coefficients)
     weight_l2 = (type(net).weight_l2 if weight_penalty is None else weight_penalty)(net)
     if weight_l2.shape != mse.shape:
         raise ValueError(
@@ -261,11 +273,20 @@ def compute_loss(
     loss = 0.5 * net.N * mse + coefficients.prior * weight_l2 + coefficients.rate * rate_l2
     parts = {"mse": mse, "weight_l2": weight_l2, "rate_l2": rate_l2}
     if coefficients.neg > 0:
-        neg_l2 = per_member(net, torch.clamp(rates, max=0.0).square())
+        neg_l2 = _over_samples(
+            per_member(net, torch.clamp(rates, max=0.0).square()), x, coefficients
+        )
         loss = loss + coefficients.neg * neg_l2
         parts[_NEG_KEY] = neg_l2
     parts["loss"] = loss
     return loss.sum(), {k: v.detach() for k, v in parts.items()}
+
+
+def _over_samples(total: Tensor, x: Tensor, coefficients: LossCoefficients) -> Tensor:
+    """A data term summed over the samples, as the loss carries it: the sum itself in the
+    full-batch convention, the mean over the x.shape[-2] samples under `per_sample`. The sum is
+    returned untouched, so a full-batch loss is the same bit for bit."""
+    return total / x.shape[-2] if coefficients.per_sample else total
 
 
 def per_member(net: Net, t: Tensor, reduce: Callable[..., Tensor] = torch.sum) -> Tensor:
@@ -473,16 +494,31 @@ def make_weight_penalty(cfg: Config, net: Net) -> WeightPenalty:
     return partial(spatial_weight_penalty, factors=factors)
 
 
-def _rng_state(device: torch.device, optim: torch.optim.Optimizer) -> dict:
-    """The global RNG states, and the members' noise generators for an SGLD run with member
-    streams (`member_noise`)."""
+def _rng_state(
+    device: torch.device, optim: torch.optim.Optimizer, streams: DataStreams | None = None
+) -> dict:
+    """The global RNG states, the members' noise generators for an SGLD run with member
+    streams (`member_noise`), and the members' data streams for an online run."""
     state: dict = {"cpu": torch.get_rng_state()}
     if device.type == "cuda":
         state["cuda"] = torch.cuda.get_rng_state(device)
     noise = _member_noise_of(optim)
     if noise is not None:
         state["member_noise"] = noise.state()
+    if streams is not None:
+        state["data_streams"] = streams.state()
     return state
+
+
+def _restore_data_streams(state: dict, streams: DataStreams | None) -> None:
+    """Restore the members' data streams; ValueError if the checkpoint has them and the run is
+    not online, or the other way round."""
+    if (streams is None) != ("data_streams" not in state):
+        saved = "has" if "data_streams" in state else "has no"
+        run = "trains full-batch" if streams is None else "learns online"
+        raise ValueError(f"the checkpoint {saved} data stream states but the run {run}")
+    if streams is not None:
+        streams.load_state(state["data_streams"])
 
 
 def _member_noise_of(optim: torch.optim.Optimizer) -> MemberNoise | None:
@@ -525,14 +561,20 @@ def _optim_from_saved(state: dict) -> dict:
     return {**state, "state": {int(i): v for i, v in state["state"].items()}}
 
 
-def _payload(net: Net, optim: torch.optim.Optimizer, history: History, epoch: int) -> dict:
-    """`epoch` is the next epoch to run."""
+def _payload(
+    net: Net,
+    optim: torch.optim.Optimizer,
+    history: History,
+    epoch: int,
+    streams: DataStreams | None = None,
+) -> dict:
+    """`epoch` is the next epoch to run; `streams` the data streams of an online run."""
     return {
         "epoch": epoch,
         "net_state_dict": dict(net.state_dict()),  # plain dict: the cache rejects OrderedDict
         "optim_state_dict": _optim_to_saveable(optim.state_dict()),
         "history": history,
-        "rng_state": _rng_state(net.device, optim),
+        "rng_state": _rng_state(net.device, optim, streams),
     }
 
 
@@ -556,15 +598,21 @@ def _load_payload(path: Path, cfg: Config, device: torch.device) -> dict:
 
 
 def _restore(
-    path: Path, cfg: Config, net: Net, optim: torch.optim.Optimizer
+    path: Path,
+    cfg: Config,
+    net: Net,
+    optim: torch.optim.Optimizer,
+    streams: DataStreams | None = None,
 ) -> tuple[int, History, str | None]:
-    """Load a checkpoint into `net` and `optim`; return next epoch, history, RNG note."""
+    """Load a checkpoint into `net`, `optim` and the data `streams` of an online run; return
+    next epoch, history, RNG note."""
     payload = _load_payload(path, cfg, net.device)
     net.load_state_dict(payload["net_state_dict"])
     optim.load_state_dict(_optim_from_saved(payload["optim_state_dict"]))
     try:
         note = _restore_rng(payload["rng_state"], net.device)
         _restore_member_noise(payload["rng_state"], optim)
+        _restore_data_streams(payload["rng_state"], streams)
     except ValueError as err:
         raise ValueError(f"{path}: {err}") from err
     return payload["epoch"], payload["history"], note
@@ -686,14 +734,15 @@ def _grad_norm(net: Net) -> Tensor:
 def _step(
     net: Net,
     optim: torch.optim.Optimizer,
-    dataset: Dataset,
+    data: Dataset | Batch,
     tc: TrainConfig,
     weight_penalty: WeightPenalty,
 ) -> dict[str, Tensor]:
-    """One full-batch optimiser step; returns the loss parts from before the step (for SGLD
-    also the gradient norm and the step's mean squared displacement), (B,) for an ensemble."""
+    """One optimiser step on `data.x`, `data.y`: the whole dataset, or an online run's fresh
+    batch; returns the loss parts from before the step (for SGLD also the gradient norm and the
+    step's mean squared displacement), (B,) for an ensemble."""
     optim.zero_grad()
-    loss, parts = compute_loss(net, dataset.x, dataset.y, loss_coefficients(tc), weight_penalty)
+    loss, parts = compute_loss(net, data.x, data.y, loss_coefficients(tc), weight_penalty)
     loss.backward()
     if isinstance(optim, SGLD):
         parts["grad_norm"] = _grad_norm(net).detach()
@@ -841,9 +890,15 @@ def _train_in(
 
     schedule = sample_epochs(tc)
     if check_samples:
-        _check_sample_setup(tc, cfg.net.B, member_parameter_count(net), log)
-    optim = _make_optimiser(net, tc, range(cfg.net.B) if members is None else members)
+        _check_sample_setup(cfg, member_parameter_count(net), log)
+    members = range(cfg.net.B) if members is None else members
+    optim = _make_optimiser(net, tc, members)
     weight_penalty = make_weight_penalty(cfg, net)
+    streams = (
+        make_data_streams(cfg, dataset, members, net.device, member_axis=net.member_axes == 1)
+        if tc.online
+        else None
+    )
     ckpt = latest_checkpoint(train_dir)
     if ckpt is None:
         # Adam draws nothing from the global RNG; SGLD draws its step noise from it (or from
@@ -851,10 +906,12 @@ def _train_in(
         torch.manual_seed(tc.seed)
         start, history = 0, _new_history(monitor is not None, tc)
         if tc.optimizer == "sgld" and cfg.is_whitened:
-            # At the initial net only: a resumed run passed this when it started.
+            # At the initial net only: a resumed run passed this when it started. Online, the
+            # loss is the per-sample one on the evaluation set, an estimate of the population
+            # loss whose curvature the steps meet.
             _check_sgld_step_resolves_the_loss(net, dataset, tc, weight_penalty, log)
     else:
-        start, history, note = _restore(ckpt, cfg, net, optim)
+        start, history, note = _restore(ckpt, cfg, net, optim, streams)
         log(f"resumed from {ckpt} at epoch {start}" + (f" ({note})" if note else ""))
 
     store, due = samples_dir(train_dir), set(schedule)
@@ -865,12 +922,18 @@ def _train_in(
         if epoch > start and epoch % tc.save_int == 0:
             # `epoch > start` avoids rewriting the checkpoint we have just loaded.
             write_checkpoint(
-                train_dir, "ckpt_", epoch, _payload(net, optim, history, epoch), config_hash
+                train_dir,
+                "ckpt_",
+                epoch,
+                _payload(net, optim, history, epoch, streams),
+                config_hash,
             )
         _write_sample_if_due(epoch, due, net, store, config_hash)
         if monitor is not None and _monitor_due(epoch, tc):
             _record_monitor(history, epoch, _call_monitor(monitor, net))
-        parts = _step(net, optim, dataset, tc, weight_penalty)
+        parts = _step(
+            net, optim, dataset if streams is None else streams.draw(), tc, weight_penalty
+        )
         if epoch % tc.log_int == 0:
             values = {k: _to_host(v) for k, v in parts.items()}
             _record(history, epoch, values)
@@ -879,19 +942,23 @@ def _train_in(
     _write_sample_if_due(tc.n_epochs, due, net, store, config_hash)
     if monitor is not None:
         _record_monitor(history, tc.n_epochs, _call_monitor(monitor, net))
-    save_artefact(final, _payload(net, optim, history, tc.n_epochs), config_hash)
+    save_artefact(final, _payload(net, optim, history, tc.n_epochs, streams), config_hash)
     return net, history
 
 
-def _check_sample_setup(tc: TrainConfig, B: int, n_params: int, log: Callable[[str], None]) -> None:
-    """Before a run: if it draws samples, log the size of the store of B members and refuse one
-    over `tc.max_sample_bytes`; if it uses member noise, refuse seeds that coincide. The budget
-    covers the final store of this one setting: not the peak while an extension holds the old
-    store, its staging copy and a temporary file, nor the other settings of an experiment."""
+def _check_sample_setup(cfg: Config, n_params: int, log: Callable[[str], None]) -> None:
+    """Before a run of the cfg.net.B members: if it draws samples, log the size of their store
+    and refuse one over `train.max_sample_bytes`; if it uses member noise, or learns online,
+    refuse noise or data stream seeds that coincide. The budget covers the final store of this
+    one setting: not the peak while an extension holds the old store, its staging copy and a
+    temporary file, nor the other settings of an experiment."""
+    tc, B = cfg.train, cfg.net.B
     if tc.samples_on:
         check_budget(len(sample_epochs(tc)), B, n_params, tc.max_sample_bytes, log)
     if uses_member_noise(tc):
         member_noise_seeds(tc.seed, range(B))
+    if tc.online:
+        data_stream_seeds(cfg.data.seed, tc.seed, range(B))
 
 
 def _write_sample_if_due(
@@ -1164,9 +1231,13 @@ def _staging_config(cfg: Config, b0: int) -> Config:
     cfg.net.B - b0, with the extension's noise seed for the global stream. Its hash stamps the
     staging checkpoints and samples. Under member streams (`uses_member_noise`) the seed stays
     the run's: each member's stream is seeded by its index in the whole ensemble, so the new
-    members draw what they would in a from-scratch run and replay nobody's noise."""
+    members draw what they would in a from-scratch run and replay nobody's noise. So it does
+    under Adam online: Adam draws no noise, and the seed then only seeds the data streams
+    (`fct.online.data_stream_seed`), which are the members' own. Online SGLD on the global
+    stream takes the extension's seed, so its new members also see other data than a
+    from-scratch run's (still independent of the old members')."""
     staging = with_ensemble_size(cfg, cfg.net.B - b0)
-    if uses_member_noise(cfg.train):
+    if uses_member_noise(cfg.train) or (cfg.train.online and cfg.train.optimizer == "adam"):
         return staging
     train_cfg = cfg.train.model_copy(update={"seed": extension_seed(cfg.train.seed, b0)})
     return staging.model_copy(update={"train": train_cfg})
@@ -1351,13 +1422,15 @@ def append_members(old: dict, new: dict) -> dict:
 
 
 def _append_rng_state(old: dict, new: dict) -> dict:
-    """`old`'s RNG state, with the members' noise generators of both appended when the runs
-    used member streams (ValueError if only one did)."""
-    if ("member_noise" in old) != ("member_noise" in new):
-        raise ValueError("only one of the payloads has member noise streams")
-    if "member_noise" not in old:
-        return old
-    return {**old, "member_noise": [*old["member_noise"], *new["member_noise"]]}
+    """`old`'s RNG state, with the members' noise generators and data streams of both appended
+    when the runs had them (member noise streams, online learning; ValueError if only one did)."""
+    merged = dict(old)
+    for key, what in (("member_noise", "member noise streams"), ("data_streams", "data streams")):
+        if (key in old) != (key in new):
+            raise ValueError(f"only one of the payloads has {what}")
+        if key in old:
+            merged[key] = [*old[key], *new[key]]
+    return merged
 
 
 def _without_hash(payload: dict) -> dict:
@@ -1429,7 +1502,7 @@ def extend_trained(
     old = _load_payload(final, old_cfg, cpu)
     staging, staging_cfg = staging_dir(train_dir, b0, B), _staging_config(cfg, b0)
     net = _net_for(cfg, dataset, range(b0, B), batched=True)
-    _check_sample_setup(cfg.train, B, member_parameter_count(net), log)
+    _check_sample_setup(cfg, member_parameter_count(net), log)
     remove_staging(train_dir, log, keep=staging)
     _check_staging_layout(staging)
     log(f"extending {final} from {b0} to {B} members (staging in {staging})")
