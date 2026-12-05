@@ -272,6 +272,7 @@ def test_an_sgld_hash_records_the_step_rule():
         "batch_size",
     ):  # not hashed at default
         del payload["train"][field]
+    del payload["train"]["bias_var"]  # no biases: their prior variance is not hashed
     drop_toy_fields(payload)  # not hashed at their defaults
     legacy = hashlib.sha256(json.dumps(payload, sort_keys=True).encode()).hexdigest()[:12]
     assert cfg.section_hash("data", "net", "train", sgld_step_version=1) == legacy

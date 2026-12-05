@@ -13,6 +13,10 @@ Work item T2 of `toy-program.md`. The toy model (latex/article/appendix/toy.tex)
 h = U z + b, f = V h + c. The hidden bias b lets the rates be non-negative for a symmetric,
 zero-mean input, and the output bias c cancels V b. The fct MLP had no biases.
 
+Superseded in part (2026-12-05): the output bias now enters as c / sqrt(N), the biases have a
+Gaussian prior N(0, train.bias_var), and SGLD with biases no longer needs a rate penalty. See
+`toy-bias-prior.md`; the sections below describe the design as merged on 2026-12-04.
+
 ## PI decisions (2026-12-04)
 - An opt-in `net.bias: bool = False`, entering the hash only when true, so every existing hash
   is unchanged.
@@ -208,7 +212,11 @@ Fixed on this branch:
 
 Not done: LOW-5 (it would move a source pin) and LOW-7 (a rename).
 
-OPEN FOR THE PI (not implemented):
+Both MED items were resolved by the PI on 2026-12-05 and implemented in `toy-bias-prior.md`:
+MED-1 by the scaling Z += c / sqrt(N); MED-2 by a Gaussian prior on every bias (train.bias_var),
+which makes the law proper in b for every phi, so the rate_lambda > 0 requirement was removed.
+
+OPEN FOR THE PI at the time (RESOLVED, see above):
 - **MED-1: the output bias c makes SGLD about N times stiffer.** Under the loss
   0.5 N mse, c enters Z unscaled, so its curvature is about N / D_out. A weight's
   curvature is O(1), set by its prior, because the 1/N readout shrinks its data term. At an

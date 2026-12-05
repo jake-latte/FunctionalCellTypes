@@ -80,6 +80,8 @@ _HISTORY_KEYS = ("epoch", "mse", "weight_l2", "rate_l2", "loss")
 # Logged only by runs with a negativity penalty (train.neg_lambda > 0), so the history of every
 # other run, and every cache made before the penalty existed, keeps its keys.
 _NEG_KEY = "neg_l2"
+# Logged only by runs with biases (net.bias): the bias prior's sum of squares (`compute_loss`).
+_BIAS_KEY = "bias_l2"
 # Extra history keys of SGLD runs: the gradient norm and the mean squared parameter
 # displacement per step (see `SGLD.last_msd`), both of the step taken at the logged epoch.
 _SGLD_KEYS = ("grad_norm", "param_msd")
@@ -113,8 +115,9 @@ def make_net_from_config(
     S = K^{1/2}; under the penalty, W = S_fl,rows z S_fl,cols / sqrt(weight_lambda) with the
     square roots of the floored kernels M^{-1} (`floored_whitening_factors`), which is the
     whitened start's W bit for bit when nothing is floored; without a spatial prior, W =
-    z / sqrt(weight_lambda). Biases (`net.bias`, never with a spatial prior) start at 0 under
-    either law: they have no prior to draw from."""
+    z / sqrt(weight_lambda). Biases (`net.bias`, never with a spatial prior) start at 0, the
+    mode of their prior N(0, bias_var), under either law: they draw no random numbers, so the
+    weights' draw from the seed is the same with or without them."""
     prior = cfg.net.init == "prior"
     init_std = cfg.train.weight_lambda**-0.5 if prior else 1.0  # > 0: `Config` checks it
     if cfg.spatial is None or not prior:
@@ -194,11 +197,21 @@ def neg_coefficient(tc: TrainConfig) -> float:
     return tc.neg_lambda / (2.0 * law_beta(tc.optimizer, tc.beta))
 
 
+def bias_prior_coefficient(tc: TrainConfig) -> float:
+    """1 / (2 beta bias_var): the coefficient of the bias prior sum_l |b_l|^2 + |c|^2 in the loss,
+    beta as in `prior_coefficient`, so the law exp(-beta L) holds every bias N(0, bias_var) for
+    every beta, and Adam's loss the ridge |b|^2 / (2 bias_var). Read only for a net with biases."""
+    return 1.0 / (2.0 * law_beta(tc.optimizer, tc.beta) * tc.bias_var)
+
+
 @dataclass(frozen=True)
 class LossCoefficients:
     """The loss's penalty coefficients: `prior` multiplies the weight prior's quadratic form,
-    `rate` the rate penalty sum phi^2 and `neg` the negativity penalty sum min(phi, 0)^2 (0 means
-    no such term, and the loss then has no `neg_l2` part). A type of its own, so a bare
+    `rate` the rate penalty sum phi^2, `neg` the negativity penalty sum min(phi, 0)^2 (0 means
+    no such term, and the loss then has no `neg_l2` part) and `bias` the bias prior
+    sum |b|^2 + |c|^2, which only a net with biases has (`bias` = 0, the default, means no bias
+    prior: tests set it by name; every production path builds the coefficients with
+    `loss_coefficients`, whose `bias` is always > 0). A type of its own, so a bare
     (weight_lambda, rate_lambda) pair cannot be passed to `compute_loss` unscaled: build it with
     `loss_coefficients`, or by name where a test wants chosen values.
 
@@ -210,16 +223,19 @@ class LossCoefficients:
     prior: float
     rate: float
     neg: float = 0.0
+    bias: float = 0.0
     per_sample: bool = False
 
 
 def loss_coefficients(tc: TrainConfig) -> LossCoefficients:
-    """The coefficients the config's loss carries: `prior_coefficient`, `rate_coefficient` and
-    `neg_coefficient`, per sample for an online run (`TrainConfig.online`)."""
+    """The coefficients the config's loss carries: `prior_coefficient`, `rate_coefficient`,
+    `neg_coefficient` and `bias_prior_coefficient`, per sample for an online run
+    (`TrainConfig.online`)."""
     return LossCoefficients(
         prior=prior_coefficient(tc),
         rate=rate_coefficient(tc),
         neg=neg_coefficient(tc),
+        bias=bias_prior_coefficient(tc),
         per_sample=tc.online,
     )
 
@@ -232,15 +248,20 @@ def compute_loss(
     weight_penalty: WeightPenalty | None = None,
 ) -> tuple[Tensor, dict[str, Tensor]]:
     """0.5*N*mse + coefficients.prior*weight_l2 + coefficients.rate*rate_l2
-    (+ coefficients.neg*neg_l2 when `coefficients.neg` > 0), plus its parts.
+    (+ coefficients.neg*neg_l2 when `coefficients.neg` > 0)
+    (+ coefficients.bias*bias_l2 when the net has biases), plus its parts.
 
     For an ensemble every part is (B,), member b's own value, and the returned loss is the
     SUM of the members' losses: member b's parameters enter only its own term, so the
     gradient with respect to them is exactly that of its loss (not 1/B of it).
     `weight_penalty` None is the net's own `weight_l2`.
 
-    Callers pass `loss_coefficients(train_config)`: weight_lambda / (2 beta) and
-    rate_lambda / (2 beta) and neg_lambda / (2 beta), never the raw `train` fields.
+    Callers pass `loss_coefficients(train_config)`: weight_lambda / (2 beta),
+    rate_lambda / (2 beta), neg_lambda / (2 beta) and 1 / (2 beta bias_var), never the raw
+    `train` fields.
+
+    `bias_l2` is sum_l |b_l|^2 + |c|^2 (`MLP.bias_l2`), the biases' prior; it is a part (and a
+    history key) exactly when the net has biases (`net.bias`).
 
     `neg_l2` is the squared negative part of the rates, sum min(phi(h), 0)^2, over samples,
     neurons and layers; it is a part (and a history key) only when `coefficients.neg` > 0.
@@ -248,10 +269,11 @@ def compute_loss(
     `rate_l2` is the squared rates phi(h) summed over samples, neurons and layers, so it grows
     with the number of samples P (with `coefficients.per_sample`, as for `neg_l2`: summed over
     neurons and layers, averaged over the samples, one per row of x); with biases (`net.bias`)
-    h holds the hidden bias, so the rate penalty is the only term on it. `weight_l2` is
-    `weight_penalty(net)`: by default the plain sum of squares of every weight (never the
-    biases, which have no prior), with a spatial prior the sum over layers of
-    tr(M_post W M_pre W^T) (`make_weight_penalty` picks the one the config asks for).
+    h holds the hidden bias, so the rate penalty acts on it as well as its prior. `weight_l2`
+    is `weight_penalty(net)`: by default the plain sum of squares of every weight (never the
+    biases, whose prior is `bias_l2`), with a spatial prior the sum over layers of
+    tr(M_post W M_pre W^T) (`make_weight_penalty` picks the one the config asks for). The
+    priors (`weight_l2`, `bias_l2`) are never divided by the samples: they are not data terms.
 
     The parts are detached 0-d tensors: calling `.item()` here would force a host-device
     sync every epoch, so the caller converts only when it logs.
@@ -279,6 +301,10 @@ def compute_loss(
         )
         loss = loss + coefficients.neg * neg_l2
         parts[_NEG_KEY] = neg_l2
+    if net.has_bias:
+        bias_l2 = net.bias_l2()
+        loss = loss + coefficients.bias * bias_l2
+        parts[_BIAS_KEY] = bias_l2
     parts["loss"] = loss
     return loss.sum(), {k: v.detach() for k, v in parts.items()}
 
@@ -337,6 +363,21 @@ def _check_sgld_step_resolves_the_prior(
             f"the {prior} alone: N lr weight_lambda / (2 beta) stiffness = {value:.3g} must be "
             f"< 1 (stiffness {stiffness:.3g}), i.e. lr < {1 / (N * curvature):.3g}; lower lr or "
             "weight_lambda, or raise beta"
+        )
+
+
+def _check_sgld_step_resolves_the_bias_prior(tc: TrainConfig, N: int) -> None:
+    """Raise if an SGLD step of size N lr diverges on the bias prior alone: its curvature is
+    2 c (c = `bias_prior_coefficient(tc)` = 1 / (2 beta bias_var), 1 / bias_var in the units of
+    the law), so N lr c >= 1 fails, as for the weight prior
+    (`_check_sgld_step_resolves_the_prior`). Its stiffness is 1: the bias prior is iid."""
+    curvature = bias_prior_coefficient(tc)
+    value = sgld_step(tc, N) * curvature
+    if value >= 1:
+        raise ValueError(
+            f"SGLD with lr={tc.lr:g} at N={N} (step N lr = {sgld_step(tc, N):.3g}) diverges on "
+            f"the bias prior alone: N lr / (2 beta bias_var) = {value:.3g} must be < 1, i.e. "
+            f"lr < {1 / (N * curvature):.3g}; lower lr, or raise bias_var or beta"
         )
 
 
@@ -462,14 +503,17 @@ def make_weight_penalty(cfg: Config, net: Net) -> WeightPenalty:
     per run, and are not parameters: a resumed run rebuilds the same matrices from the config.
     For SGLD it raises if the step N lr cannot resolve the prior
     (`_check_sgld_step_resolves_the_prior`), on every path: the plain prior c |W|^2 and the
-    whitened c |xi|^2 have stiffness 1. ValueError if the net's parametrisation is not the
-    config's.
+    whitened c |xi|^2 have stiffness 1. A net with biases (never with a spatial prior) is also
+    checked against its bias prior (`_check_sgld_step_resolves_the_bias_prior`). ValueError if
+    the net's parametrisation is not the config's.
     """
     _check_parametrisation_matches(cfg, net)
     if cfg.spatial is None or cfg.is_whitened:
         if cfg.train.optimizer == "sgld":
             prior = "weight prior" if cfg.spatial is None else "whitened spatial prior"
             _check_sgld_step_resolves_the_prior(1.0, prior, cfg.train, net.N)
+            if net.has_bias:
+                _check_sgld_step_resolves_the_bias_prior(cfg.train, net.N)
         return type(net).weight_l2
     spaces = build_spaces(cfg.spatial, m=net.D_in, N=net.N, L=net.L, n_out=net.D_out)
     factors64 = parameter_factors(spaces)
@@ -624,6 +668,8 @@ def _log_line(epoch: int, n_epochs: int, parts: dict[str, float | list[float]]) 
     labels = {"mse": "mse", "weight_l2": "weight penalty", "rate_l2": "rate L2"}
     if _NEG_KEY in parts:
         labels[_NEG_KEY] = "negativity L2"
+    if _BIAS_KEY in parts:
+        labels[_BIAS_KEY] = "bias L2"
     labels["loss"] = "loss"
     head = f"[{epoch:05d}/{n_epochs:05d}]"
     if not isinstance(parts["loss"], list):
@@ -644,13 +690,15 @@ def _to_host(value: Tensor) -> float | list[float]:
     return value.item() if value.ndim == 0 else value.tolist()
 
 
-def _history_keys(tc: TrainConfig) -> tuple[str, ...]:
-    """The keys a run of `tc` logs, in the order of the loss parts."""
+def _history_keys(tc: TrainConfig, bias: bool = False) -> tuple[str, ...]:
+    """The keys a run of `tc` logs, in the order of the loss parts; `bias` is `net.bias`."""
     keys: list[str] = []
     for key in _HISTORY_KEYS:
         keys.append(key)
         if key == "rate_l2" and tc.neg_lambda > 0:
             keys.append(_NEG_KEY)
+        if key == "rate_l2" and bias:
+            keys.append(_BIAS_KEY)
     return tuple(keys) + (_SGLD_KEYS if tc.optimizer == "sgld" else ())
 
 
@@ -760,8 +808,8 @@ def _check_monitor_matches_config(cfg: Config, monitor: Monitor | None) -> None:
         raise ValueError("a monitor was passed but train.monitor_int=0 disables monitoring")
 
 
-def _new_history(monitored: bool, tc: TrainConfig) -> History:
-    history: History = {key: [] for key in _history_keys(tc)}
+def _new_history(monitored: bool, tc: TrainConfig, bias: bool = False) -> History:
+    history: History = {key: [] for key in _history_keys(tc, bias)}
     if monitored:
         history[MONITOR_EPOCH] = []
     return history
@@ -910,7 +958,7 @@ def _train_in(
         # Adam draws nothing from the global RNG; SGLD draws its step noise from it (or from
         # the member streams), which is why the RNG state is checkpointed.
         torch.manual_seed(tc.seed)
-        start, history = 0, _new_history(monitor is not None, tc)
+        start, history = 0, _new_history(monitor is not None, tc, cfg.net.bias)
         if tc.optimizer == "sgld" and cfg.is_whitened:
             # At the initial net only: a resumed run passed this when it started. Online, the
             # loss is the per-sample one on the evaluation set, an estimate of the population

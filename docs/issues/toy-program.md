@@ -107,13 +107,23 @@ Order: T1 and T3 in parallel, then T2, then T4, then T5. T2 can start with T1 if
 1. Biases: an opt-in `net.bias` with a hidden bias b and an output bias c (T2), hashed only when on.
    The mean-field theory and spatial priors refuse it.
 2. Bias prior: none. b is penalised through the rate term E‖h‖², as in toy.tex; c is free, so under
-   SGLD it has a flat, improper prior that the MSE confines.
+   SGLD it has a flat, improper prior that the MSE confines. **Superseded on 2026-12-05**, see below.
 3. Latent law: uniform in a ball per sector (radius a_α, dimension d_α), the exact bounded support of
    toy.tex. Per coordinate the variance is λ_α = a_α²/(d_α + 2).
 4. Sector basis: always a seeded random rotation S (Σ = S Λ Sᵀ), so the net must find the irrep
    basis rather than the coordinate axes.
 The plan is confirmed with these decisions. T1, T2 and T3 start in parallel. T5's axes (spectra values,
 optimiser, β) are proposed to the PI when T5 starts.
+
+## PI decisions (2026-12-05), before T5 (item T2b, `toy-bias-prior.md`)
+These supersede decision 2 above and resolve MED-1 and MED-2 of `toy-net-bias.md`.
+1. The output bias enters as c / sqrt(N): Z += c / sqrt(N), N the width of the last hidden layer.
+   Unscaled, c's data curvature was about N / D_out, N times a weight's under SGLD.
+2. A Gaussian prior with O(1) variance on every bias (each hidden b_l and the output c):
+   `train.bias_var = 1.0`, the loss term 1 / (2 β bias_var) ‖b‖², with β as for weight_lambda, so
+   the SGLD law carries exp(−‖b‖² / (2 bias_var)) at every β; under Adam it is the ridge.
+3. SGLD stays allowed for relu and tanh with biases: with the prior the law in b is proper, so the
+   refusal of SGLD + bias + rate_lambda = 0 is removed.
 
 T6 online learning (PI 2026-12-05): T5 uses online learning, batch 256, independent member streams; the fresh-sample control is dropped.
 (docs/issues/online-learning.md.)

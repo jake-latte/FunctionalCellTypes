@@ -534,6 +534,57 @@ def test_an_sgld_online_run_stays_finite(tmp_path):
     assert loaded == hist
 
 
+def _biased_sgld_cfg(n_epochs: int) -> Config:
+    return Config(
+        data=_toy_data(),
+        net=NetConfig(N=8, L=1, phi="relu", B=2, bias=True, seed=1),
+        train=TrainConfig(
+            n_epochs=n_epochs, lr=1e-4, beta=50.0, weight_lambda=1e-2, rate_lambda=1e-1,
+            bias_var=0.5, optimizer="sgld", member_noise=True, batch_size=16, log_int=1,
+            save_int=2,
+        ),
+        dtype="float64",
+        device="cpu",
+    )  # fmt: skip
+
+
+def test_an_online_sgld_run_with_biases_is_finite_and_resumes_exactly(tmp_path):
+    cfg = _biased_sgld_cfg(8)
+    ds, net = _setup(cfg)
+    ref_net, ref = train(cfg, ds, net, tmp_path / "ref", **QUIET)
+    assert all(torch.isfinite(p).all() for p in ref_net.parameters())
+    assert all(math.isfinite(v) for e in ref["bias_l2"] for v in e)
+
+    def log_then_raise(line):
+        if line.startswith("[00005/"):
+            raise _Interrupt
+
+    _, net = _setup(cfg)
+    with pytest.raises(_Interrupt):
+        train(cfg, ds, net, tmp_path / "run", log=log_then_raise)
+    _, net = _setup(cfg)
+    resumed_net, resumed = train(cfg, ds, net, tmp_path / "run", **QUIET)
+    assert resumed == ref
+    _same_parameters(ref_net, resumed_net)
+
+
+def test_the_bias_prior_is_not_divided_by_the_samples_online():
+    cfg = _biased_sgld_cfg(1)
+    ds, net = _setup(cfg)
+    with torch.no_grad():
+        net.b.fill_(0.3)
+        net.c.fill_(-0.2)
+    online = loss_coefficients(cfg.train)
+    full = loss_coefficients(cfg.train.model_copy(update={"batch_size": None}))
+    _, per_sample = compute_loss(net, ds.x, ds.y, online)
+    _, summed = compute_loss(net, ds.x, ds.y, full)
+    torch.testing.assert_close(per_sample["bias_l2"], net.bias_l2().detach())
+    torch.testing.assert_close(per_sample["bias_l2"], summed["bias_l2"])
+    P = ds.x.shape[0]
+    torch.testing.assert_close(per_sample["rate_l2"] * P, summed["rate_l2"])
+    torch.testing.assert_close(per_sample["weight_l2"], summed["weight_l2"])
+
+
 def _whitened_online_cfg() -> Config:
     from fct.spatial import SpatialConfig
 

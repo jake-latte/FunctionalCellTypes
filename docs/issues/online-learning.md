@@ -65,6 +65,9 @@ So against full batch:
 - The fit term is the same function in both: the mse was always a mean over the samples, so P
   never entered it. Online it is the batch estimate of E_x.
 - The prior is unchanged: w / (2 beta) R, a N(0, I / w) prior for every beta.
+- So is the bias prior of a net with biases (`train.bias_var`, from main's toy-bias-prior):
+  (1 / (2 beta bias_var)) (sum_l |b_l|^2 + |c|^2) is added to L_t as it is to the full-batch
+  loss, and never divided by the samples. A test checks an online SGLD run with biases.
 - The rate and negativity terms were sums over the P samples. Online they are means over the
   batch, estimates of E_x. Their coefficients keep the 1 / (2 beta) convention, so beta L still
   carries the beta-free tilts (r/2) E[sum phi^2] and (nu/2) E[sum phi_-^2].
@@ -268,7 +271,15 @@ The CLI reports the error in one line.
     now can: sectors of dimension 3 and 5, an odd n, and an extension with a 3-dim sector.
   - The reader docstrings (phase_view, exp_view, spatial_exp) now name an online run's dataset
     as its evaluation set.
-  - main (T2b toy-bias-prior) was merged in after the fix (see below).
+  - main 04e7471 (T2b toy-bias-prior) was merged in after the fix. Both sides are kept: the
+    bias prior is a prior and is not divided by the samples online, and the hash lists leave
+    out both bias_var and batch_size.
+  - test_bias_prior's hand-built list gained batch_size too. New tests cover an online SGLD
+    run with biases (finite, resume exact) and the bias prior being undivided.
+  - After the merge: test_online, test_bias_prior, test_net_bias, test_toy_analysis,
+    test_tasks, test_toy_task, test_ensemble_extend, the hash files, test_neg_penalty,
+    test_train, test_lrtune and test_large_data_view gave 849 passed and 1 failed, the
+    test_bias_prior list. With that fixed, test_bias_prior gives 24 passed. ruff is clean.
 - Full suite at 6be0fbb (tmp/full.log): 3 failed, 4182 passed, 16 warnings in 3170.82s. All three
   failures were tests that rebuild a hash by hand and needed the new field left out at its
   default (test_schema, test_sgld_step_scale, test_spatial_prior). No hash moved. Fixed in

@@ -1,5 +1,6 @@
 """Optional biases of the network (`net.bias`): h^l = W phi(h^{l-1}) + b_l and
-Z = c_r V^T phi(h^L) / N + c. Off by default, where every net, hash and loss is as before."""
+Z = c_r V^T phi(h^L) / N + c / sqrt(N). Off by default, where every net, hash and loss is as
+before. Their prior and the scale of c are tested in tests/test_bias_prior.py."""
 
 import math
 
@@ -96,14 +97,14 @@ def test_the_parameter_order_is_the_state_dict_order():
 @pytest.mark.parametrize("L", [1, 3])
 def test_each_hidden_bias_adds_to_its_pre_activation_and_c_to_the_output(L):
     net, x = _net(True, L, phi="tanh", N=4), _x()
-    net.readout_gain = 1.7  # c is not scaled by the gain
+    net.readout_gain = 1.7  # c is not scaled by the gain, only by 1 / sqrt(N)
     _fill_biases(net)
     H, Z = net(x)
     assert torch.allclose(H[:, 0], x @ net.U.T / math.sqrt(3) + net.b[0])
     for layer in range(L - 1):
         expected = net.g / math.sqrt(4) * torch.tanh(H[:, layer]) @ net.J[layer].T
         assert torch.allclose(H[:, layer + 1], expected + net.b[layer + 1])
-    assert torch.allclose(Z, 1.7 * torch.tanh(H[:, -1]) @ net.V / 4 + net.c)
+    assert torch.allclose(Z, 1.7 * torch.tanh(H[:, -1]) @ net.V / 4 + net.c / math.sqrt(4))
 
 
 def test_effective_weights_are_the_weights_alone():
@@ -359,16 +360,6 @@ def test_a_bias_free_checkpoint_loads_without_bias_and_is_refused_with_it():
 
 
 # --------------------------------------------------------------- 6. refusals
-
-
-def test_sgld_with_biases_needs_a_rate_penalty():
-    with pytest.raises(ValidationError, match="rate_lambda"):
-        Config(
-            net=NetConfig(bias=True),
-            train=TrainConfig(optimizer="sgld", rate_lambda=0.0),
-        )
-    Config(net=NetConfig(bias=True), train=TrainConfig(optimizer="sgld", rate_lambda=1e-3))
-    Config(net=NetConfig(bias=True), train=TrainConfig(optimizer="adam", rate_lambda=0.0))
 
 
 def test_a_spatial_prior_refuses_biases():

@@ -154,6 +154,7 @@ def test_train_section_hashes_hold_the_loss_version(sections):
     del payload["train"]["max_sample_bytes"]  # a guard: never hashed
     del payload["train"]["member_noise"]  # the global noise stream
     del payload["train"]["neg_lambda"]  # no negativity penalty: not hashed
+    del payload["train"]["bias_var"]  # no biases: their prior variance is not hashed
     del payload["train"]["batch_size"]  # full batch: not hashed
     drop_toy_fields(payload)  # not hashed at their defaults
     if "meanfield" in sections:  # hashed in its flat pre-split layout, see hash_payload
