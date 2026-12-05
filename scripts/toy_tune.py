@@ -1,12 +1,13 @@
 """Tune the toy preset's SGLD step, temperature and penalties on local runs (docs/issues/toy-preset.md).
 
-A *stage* is a list of *runs*; a run is the packaged `toy` preset with overrides (shared fields and
-axes), trained as one experiment under ROOT/<stage>/<run>/ by `fct.exp.run_setting`, so the runs
-use exactly the preset's pipeline. Every setting is then measured on its evaluation set
-(`fct.toy_analysis`), at the end of the run and along the chain (its posterior samples), and the
-rows are cached in ROOT/<stage>/<run>/measures.json, keyed by the setting's train hash: deleting
-the file costs only the measuring, and a changed run is measured again. Seeds are the preset's
-(data, net, train = 0, and the member streams derived from them), so a run is reproducible.
+A *stage* is a list of *runs*; a run is an experiment of the `toy` preset's design, fully pinned
+here (`TUNE_BASE`, then the run's overrides and axes), trained under ROOT/<stage>/<run>/ by
+`fct.exp.run_setting`, the preset's own pipeline. Every setting is then measured on its evaluation
+set (`fct.toy_analysis`), at the end of the run and along the chain (its posterior samples). The
+rows are cached in ROOT/<stage>/<run>/measures.json, keyed by the setting's train hash and by
+`MEASURE_VERSION` (a hash of the measuring code): deleting the file costs only the measuring, and
+a changed run or changed measures are measured again. Seeds: data, net and train 0, and the
+member streams derived from them, so a run is reproducible.
 
     PYTHONPATH=. <venv>/bin/python scripts/toy_tune.py run STAGE [--root tmp/toy_tune]
     PYTHONPATH=. <venv>/bin/python scripts/toy_tune.py table STAGE [--root tmp/toy_tune]
@@ -14,6 +15,8 @@ the file costs only the measuring, and a changed run is measured again. Seeds ar
 """
 
 import argparse
+import hashlib
+import inspect
 import json
 import math
 import time
@@ -24,13 +27,13 @@ from typing import Any
 
 import torch
 
+import fct.toy_analysis
 from fct.config import Config, resolve_device, resolve_dtype
 from fct.data import Dataset
 from fct.exp import (
     ExpConfig,
     expand,
     init_root,
-    preset,
     run_setting,
     setting_config,
     setting_dir,
@@ -41,9 +44,9 @@ from fct.toy_analysis import (
     ToyMeasures,
     load_toy_run,
     off_block_mass,
+    rotation_null_similarity,
     run_measures,
     sector_weights,
-    split_half_similarity,
     toy_encoders,
     toy_sectors,
 )
@@ -80,18 +83,28 @@ class Run:
 
 N_TUNE = 64  # the preset's N; the SGLD step is h = N lr
 TWO_LAMBDA_AXES = {SPECTRA: [TWO_LAMBDA], ACTIVATION: ACTIVATIONS}
-# Every field of the `toy` preset a tuning run depends on, pinned here so that the runs (and
-# their cached measures) stay what they were when the preset's own values change.
+# Every experiment field a tuning run depends on, pinned here rather than read from the `toy`
+# preset, so that the runs (and their cached measures) stay what they were when the preset
+# changes. The schedule, the penalties, beta, lr and B are each run's own (`_short`, `_long`).
 TUNE_BASE: dict[str, Any] = {
     "N": N_TUNE,
     "P": 4096,
     "batch_size": 256,
+    "task": "toy",
     "L": 1,
+    "g": 1.0,
+    "phi": "id",
     "bias": True,
     "bias_var": 1.0,
     "optimizer": "sgld",
+    "sgld_step_version": 2,
     "member_noise": True,
     "dtype": "float32",
+    "device": "auto",
+    # unused by the toy task, but required fields of every experiment
+    "linear_teacher": {"n_features": 8, "n_latents": 3, "latent_min": -1.0, "latent_max": 1.0},
+    "object_action": {"grid_size": 3, "max_objects": 2},
+    "what_where": {"n_motifs": 4},
     "log_int": 500,
     "save_int": 5000,
     "monitor_int": 5000,
@@ -129,6 +142,15 @@ STAGES: dict[str, list[Run]] = {
             TWO_LAMBDA_AXES,
         )
         for lr in (1e-4, 1e-3)
+    ],
+    # weight_lambda 1e-4 at the rate stage's beta 1e4, h 0.5 and 60000 steps, to compare with
+    # its rate_lambda 10 run (weight_lambda 1) at the same beta.
+    "probe_beta1e4": [
+        Run(
+            "wl1e-4_rate10",
+            _long(beta=1e4, lr=0.5 / N_TUNE, weight_lambda=1e-4, rate_lambda=10.0),
+            TWO_LAMBDA_AXES,
+        )
     ],
     # The step at the stiffest candidate (rate_lambda 1e3, weight_lambda 1), at two temperatures:
     # the rate term's curvature on b is rate_lambda / beta in the loss, so h rate_lambda / beta < 2.
@@ -194,11 +216,8 @@ def run_root(root: Path, stage: str, run: Run) -> Path:
 
 
 def run_experiment(run: Run) -> ExpConfig:
-    """The run's experiment: the `toy` preset with the overrides, validated."""
-    base = preset("toy").model_dump()
-    tree = {**base, **run.sets, "description": f"toy_tune run {run.name}"}
-    if run.axes is not None:
-        tree["axes"] = run.axes
+    """The run's experiment: `TUNE_BASE` with the run's overrides and axes, validated."""
+    tree = {**TUNE_BASE, **run.sets, "description": f"toy_tune run {run.name}", "axes": run.axes}
     return ExpConfig.model_validate(tree)
 
 
@@ -231,7 +250,7 @@ def measure_run(root: Path, stage: str, run: Run) -> list[dict]:
     rows = []
     for setting in expand(exp):
         cfg = setting_config(exp, setting)
-        key = train_hash(cfg)
+        key = f"{train_hash(cfg)}:{MEASURE_VERSION}"
         if key not in cache:
             cache[key] = measure_setting(setting_dir(directory, setting))
             cache_file.write_text(json.dumps(cache, indent=1))
@@ -254,12 +273,24 @@ def measure_setting(directory: Path) -> dict:
 
 
 # ---------------------------------------------------------------------------------- analysis
-def _mean_se(values: list[float]) -> tuple[float, float]:
+def _mean_se(values: list[float]) -> tuple[float, float, int]:
+    """(mean, SE, number of non-finite values left out) over the finite values."""
     t = torch.tensor(values, dtype=torch.float64)
     finite = t[torch.isfinite(t)]
+    dropped = len(t) - len(finite)
     if len(finite) < 2:
-        return (finite.mean().item() if len(finite) else math.nan), math.nan
-    return finite.mean().item(), (finite.std() / math.sqrt(len(finite))).item()
+        return (finite.mean().item() if len(finite) else math.nan), math.nan, dropped
+    return finite.mean().item(), (finite.std() / math.sqrt(len(finite))).item(), dropped
+
+
+def temperature_ratio(history: dict, step: float, beta: float) -> list[float]:
+    """Per member: beta * mean(param_msd) / (2 h) over the last half of the logged steps.
+    `SGLD.last_msd / (2 h)` is a step's effective temperature, which approaches 1 / beta for a
+    small step on a flat loss: the ratio is 1 at the nominal temperature and grows with the
+    drift term and the minibatch gradient noise."""
+    msd = torch.tensor(history["param_msd"], dtype=torch.float64)  # (logs, B)
+    late = msd[msd.shape[0] // 2 :]
+    return (beta * late.mean(dim=0) / (2 * step)).reshape(-1).tolist()
 
 
 def eval_parts(cfg: Config, dataset: Dataset, net: Net) -> dict[str, list[float]]:
@@ -348,6 +379,8 @@ def setting_row(
     def stat(values: list[float]) -> list[float]:
         return list(_mean_se(values))
 
+    step = cfg.net.N * cfg.train.lr
+
     return {
         "dims": cfg.data.toy_sector_dims,
         "radii": cfg.data.toy_sector_radii,
@@ -365,6 +398,8 @@ def setting_row(
         "mse": stat(parts["mse"]),
         "fit": stat([v / signal for v in parts["mse"]]),
         "rate_l2": stat(parts["rate_l2"]),
+        "bias_l2": stat(parts["bias_l2"]),
+        "temperature_ratio": stat(temperature_ratio(history, step, cfg.train.beta)),
         "q_hat": [stat(q[:, a].tolist()) for a in range(q.shape[1])],
         "q_ratio_obs": stat((q[:, -1] / q[:, 0]).tolist()),
         "q_ratio_pred": (q_pred[-1] / q_pred[0]).item(),
@@ -393,11 +428,12 @@ def setting_row(
 
 
 # ------------------------------------------------------------------------------------ tables
-def _pm(pair: list[float], digits: int = 3) -> str:
-    mean, se = pair
-    if not math.isfinite(se):
-        return f"{mean:.{digits}g}"
-    return f"{mean:.{digits}g} ± {se:.1g}"
+def _pm(stat: list[float], digits: int = 3) -> str:
+    """mean ± SE, and the number of non-finite member values left out, if any."""
+    mean, se, *rest = stat
+    text = f"{mean:.{digits}g}" if not math.isfinite(se) else f"{mean:.{digits}g} ± {se:.1g}"
+    dropped = int(rest[0]) if rest else 0
+    return text + (f" ({dropped} NaN)" if dropped else "")
 
 
 def table(rows: list[dict]) -> str:
@@ -405,7 +441,7 @@ def table(rows: list[dict]) -> str:
     header = [
         "run", "phi", "dims/radii", "fin", "fit (mse/signal)", "q̂1/q̂0 (pred)", "dropped",
         "off-block", "mixing", "nonneg", "neg/mean abs rate", "b/b*", "b/b_emp", "shift frac",
-        "prior/rate", "drift mse", "drift q", "wall s",
+        "prior/rate", "T_eff beta", "drift mse", "drift q", "wall s",
     ]  # fmt: skip
     lines = ["| " + " | ".join(header) + " |", "|" + "---|" * len(header)]
     for r in rows:
@@ -425,6 +461,7 @@ def table(rows: list[dict]) -> str:
             _pm(r["b_over_bemp"]),
             f"{r['shift_fraction']:.2g}",
             f"{r['prior_to_rate']:.2g}",
+            _pm(r["temperature_ratio"]),
             f"{r['drift']['mse']:+.2f}",
             f"{r['drift']['q_ratio']:+.2f}",
             f"{r['wall_seconds']:.0f}",
@@ -433,28 +470,44 @@ def table(rows: list[dict]) -> str:
     return "\n".join(lines)
 
 
-def null_table(directory: Path, n_splits: int = 50, seed: int = 0) -> str:
-    """Seed similarity against its split-half null for one trained setting, per sector."""
+def null_table(directory: Path, n_rotations: int = 50, seed: int = 0) -> str:
+    """Seed similarity against its rotation null for one trained setting, per sector."""
     run = load_toy_run(directory)
-    null = split_half_similarity(run.W, run.sectors, n_splits=n_splits, seed=seed)
+    result = rotation_null_similarity(run.W, run.sectors, n_rotations=n_rotations, seed=seed)
     B = run.W.shape[0]
     off = ~torch.eye(B, dtype=torch.bool)
     lines = [
-        "| sector | d | within (null) | between seeds | between - within |",
-        "|---|---|---|---|---|",
+        "| sector | d | between seeds | rotation null | between - null | self-rotation |",
+        "|---|---|---|---|---|---|",
     ]
     for a, d in enumerate(run.sectors.dims):
-        within = _mean_se(null.within[:, a].tolist())
-        between = _mean_se(null.between[:, :, a][off].tolist())
+        between = _mean_se(result.between[:, :, a][off].tolist())
+        null = _mean_se(result.null[:, :, a][off].tolist())
+        excess = _mean_se((result.between - result.null)[:, :, a][off].tolist())
+        own = _mean_se(torch.diagonal(result.null[:, :, a]).tolist())
         lines.append(
-            f"| {a} | {d} | {_pm(list(within))} | {_pm(list(between))} | "
-            f"{between[0] - within[0]:+.3f} |"
+            f"| {a} | {d} | {_pm(list(between))} | {_pm(list(null))} | {_pm(list(excess))} | "
+            f"{_pm(list(own))} |"
         )
     note = (
-        f"\n\n{n_splits} splits (seed {seed}); B = {B}; SEs over members (within) and over "
-        f"the {int(off.sum())} ordered pairs (between, not independent)."
+        f"\n\n{n_rotations} Haar rotations per sector (seed {seed}); B = {B}. SEs over the "
+        f"{int(off.sum())} ordered pairs, which are not independent, so they are optimistic; "
+        "self-rotation over the members."
     )
     return "\n".join(lines) + note
+
+
+# The measuring code a cached row was computed with: fct.toy_analysis and this script's
+# measuring functions. A change to either measures every setting again.
+MEASURE_VERSION = hashlib.sha256(
+    "".join(
+        [inspect.getsource(fct.toy_analysis)]
+        + [
+            inspect.getsource(f)
+            for f in (measure_setting, setting_row, eval_parts, chain_trajectory, temperature_ratio)
+        ]
+    ).encode()
+).hexdigest()[:12]
 
 
 # --------------------------------------------------------------------------------------- CLI
@@ -479,10 +532,17 @@ def main(argv: list[str] | None = None) -> None:
     elif args.command == "table":
         print(table([row for run in runs for row in measure_run(args.root, args.stage, run)]))
     else:
-        run = next(r for r in runs if r.name == args.run_name)
-        exp = run_experiment(run)
-        setting = expand(exp)[args.index]
-        print(null_table(setting_dir(run_root(args.root, args.stage, run), setting)))
+        names = [r.name for r in runs]
+        if args.run_name not in names or args.index is None:
+            raise SystemExit(
+                f"null needs RUN and INDEX: RUN one of {names} of stage {args.stage!r}, got "
+                f"{args.run_name!r} and {args.index!r}"
+            )
+        run = runs[names.index(args.run_name)]
+        settings = expand(run_experiment(run))
+        if not 0 <= args.index < len(settings):
+            raise SystemExit(f"INDEX must be in 0..{len(settings) - 1}, got {args.index}")
+        print(null_table(setting_dir(run_root(args.root, args.stage, run), settings[args.index])))
 
 
 if __name__ == "__main__":
