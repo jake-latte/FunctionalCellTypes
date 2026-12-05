@@ -1156,6 +1156,12 @@ def summary_rows_of_notebook(nb) -> list[dict]:
         for out in cell.get("outputs", [])
         if SUMMARY_MIME in out.get("data", {})
     ]
+    if not found:
+        raise ValueError(
+            "the notebook has no summary output: tracked notebooks are output-free, so read an "
+            "executed copy (build one with notebooks/build_linear_variants.py ROOT --out PATH; "
+            "the PI's runs are kept in tmp/notebooks_executed/linear_variants_<regime>.*.ipynb)"
+        )
     if len(found) != 1:
         raise ValueError(f"expected one summary output ({SUMMARY_MIME}), found {len(found)}")
     return [dict(r) for r in found[0]]

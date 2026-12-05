@@ -24,5 +24,10 @@ exp.json; results, caches, checkpoints and executed notebooks stay local.
 4. `.python-version` (3.12) beside `requires-python >= 3.12`.
 5. Policy documented in `docs/design.md` and `README.md`.
 
+6. lrtune trial roots now go through `init_root`, so they also refuse a legacy sweep.json and settings
+   without an exp.json, and get the `.gitignore` outside tmp/ (tests in `tests/test_lrtune.py`).
+7. `summary_rows_of_notebook` says an executed copy is needed on an output-free notebook; the PI's executed
+   runs are in `tmp/notebooks_executed/`. `track_exp_specs.py` warns about tracked results (`git rm --cached`).
+
 `exp extend` rewrites the exp.json of an existing ROOT and does not touch its `.gitignore`; older ROOTs
 get theirs from the script.

@@ -448,6 +448,13 @@ def test_summary_rows_travel_through_a_notebook_output_unchanged_and_without_nan
         vv.summary_rows_of_notebook(new_notebook(cells=[summary_cell("a"), summary_cell("b")]))
 
 
+def test_an_output_free_notebook_says_an_executed_copy_is_needed():
+    from nbformat.v4 import new_code_cell, new_notebook
+
+    with pytest.raises(ValueError, match="output-free.*executed copy"):
+        vv.summary_rows_of_notebook(new_notebook(cells=[new_code_cell("x = 1", id="a")]))
+
+
 # --------------------------------------------------------------------------- the tiny runs
 
 

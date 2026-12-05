@@ -600,3 +600,30 @@ def test_a_template_with_a_non_ascii_description_round_trips_as_utf_8(tmp_path):
         json.dumps({**tree, "description": "\u03bb scan"}, ensure_ascii=False).encode()
     )
     assert lrtune._load_template(base).description == "\u03bb scan"
+
+
+def test_a_trial_root_outside_tmp_gets_the_spec_ignore_and_a_scratch_one_does_not(tmp_path):
+    from fct.spec_ignore import SPEC_IGNORE_TEXT
+
+    repo = tmp_path / "clone"
+    (repo / ".git").mkdir(parents=True)
+    tracked, scratch = repo / "trial", repo / "tmp" / "trial"
+    lrtune._prepare_root(preset("tiny"), tracked)
+    lrtune._prepare_root(preset("tiny"), scratch)
+    assert (tracked / ".gitignore").read_text() == SPEC_IGNORE_TEXT
+    assert not (scratch / ".gitignore").exists()
+
+
+def test_a_trial_root_refuses_a_legacy_sweep_json_and_orphan_settings(tmp_path):
+    from fct.exp import ExpError
+
+    legacy = tmp_path / "legacy"
+    legacy.mkdir()
+    (legacy / "sweep.json").write_text("{}")
+    with pytest.raises(ExpError, match="legacy"):
+        lrtune._prepare_root(preset("tiny"), legacy)
+    orphan = tmp_path / "orphan"
+    (orphan / "linear_teacher" / "L1_tanh_r0").mkdir(parents=True)
+    cache_paths(orphan / "linear_teacher" / "L1_tanh_r0").config.write_text("{}")
+    with pytest.raises(ExpError, match="setting directories"):
+        lrtune._prepare_root(preset("tiny"), orphan)

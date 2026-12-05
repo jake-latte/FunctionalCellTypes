@@ -7,6 +7,9 @@ rows as CSV, and the derived numbers the results report quotes.
     uv run python scripts/linear_variants_summary.py --correlations ROOT
     uv run python scripts/linear_variants_summary.py --chainwise ROOT SUMMARY.csv
 
+NOTEBOOK must be an executed copy: the tracked notebooks are output-free. The PI's runs are
+kept in tmp/notebooks_executed/linear_variants_{finite,extensive}.*.ipynb.
+
 The first form reads the rows the notebook's summary cell displayed
 (`fct.linear_variants_view.summary_rows_of_notebook`), so the CSV holds exactly the numbers of
 the notebook. The second prints, from the two CSVs, every range, count and test statistic the

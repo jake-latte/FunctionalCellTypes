@@ -22,7 +22,11 @@ Tracked: code, docs, presets, `pyproject.toml`, `uv.lock`, `.python-version`, an
 notebooks. Local only: experiment results and caches, checkpoints, executed notebooks (keep those in
 `tmp/`). An experiment ROOT outside `tmp/` is tracked by its `exp.json` alone (`fct exp init` writes a
 `.gitignore` that ignores the rest), so after cloning or forking, `fct exp run ROOT` regenerates its
-results. `python scripts/track_exp_specs.py . --write` adds that `.gitignore` to older ROOTs.
+results. `python scripts/track_exp_specs.py . --write` adds that `.gitignore` to older ROOTs. A ROOT whose results are already tracked needs `git rm -r --cached -- .` first (the `*` ignore does not untrack them).
+
+Fork recipe: `uv sync`, then `python -m fct exp status ROOT`, `exp list ROOT` and `exp run ROOT [--index I]`. The cloned
+`exp.json` is the whole input: `exp init` writes nothing else, so there is no `--from-spec` step
+(`tests/test_spec_ignore.py` runs the recipe on a copied exp.json).
 
 ## Install
 

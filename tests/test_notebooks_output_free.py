@@ -13,7 +13,8 @@ def tracked_notebooks() -> list[str]:
     out = subprocess.run(
         ["git", "-C", str(REPO), "ls-files", "*.ipynb"], capture_output=True, text=True, check=False
     )
-    return out.stdout.split() if out.returncode == 0 else []
+    assert out.returncode == 0, f"git ls-files failed: {out.stderr}"
+    return out.stdout.split()
 
 
 @pytest.mark.parametrize("name", tracked_notebooks())

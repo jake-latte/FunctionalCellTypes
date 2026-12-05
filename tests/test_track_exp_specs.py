@@ -102,3 +102,29 @@ def test_dry_run_and_write_are_exclusive(tmp_path):
 def test_a_missing_repo_root_fails_loudly(tmp_path):
     with pytest.raises(SystemExit):
         tes.main([str(tmp_path / "absent")])
+
+
+def test_conflicts_are_printed_before_the_writes(tmp_path, capsys):
+    repo = make_tree(tmp_path)
+    tes.main([str(repo)])
+    lines = capsys.readouterr().out.splitlines()
+    first_write = next(i for i, ln in enumerate(lines) if ln.startswith("would write"))
+    assert first_write >= 1
+    assert all(ln.startswith("CONFLICT") for ln in lines[:first_write])
+
+
+def test_tracked_results_are_warned_about_with_the_untracking_command(tmp_path, capsys):
+    import os
+    import subprocess
+
+    repo = tmp_path / "real"
+    root = repo / "exp-a"
+    root.mkdir(parents=True)
+    env = {**os.environ, "GIT_CONFIG_GLOBAL": "/dev/null", "GIT_CONFIG_SYSTEM": "/dev/null"}
+    subprocess.run(["git", "-C", str(repo), "init", "-q"], check=True, env=env)
+    (root / "exp.json").write_text("{}")
+    (root / "final.pt").write_bytes(b"x")
+    subprocess.run(["git", "-C", str(repo), "add", "-A"], check=True, env=env)
+    assert tes.tracked_results(root) == ["final.pt"]
+    tes.main([str(repo)])
+    assert "rm -r --cached" in capsys.readouterr().out

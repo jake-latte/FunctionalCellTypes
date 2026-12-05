@@ -147,13 +147,24 @@ def test_git_tracks_only_the_spec(tmp_path):
 
 
 def test_a_fork_regenerates_an_experiment_from_its_exp_json_alone(tmp_path, capsys):
+    """A fork inside a repository outside tmp/ (so init writes the spec-only .gitignore) that holds
+    only a copy of exp.json lists the same setting directories as the original, and trains and
+    reports setting 0 done through the real CLI."""
     from fct.cli import main
+    from fct.exp import exp_hash, load_exp
 
-    original, fork = tmp_path / "orig", tmp_path / "fork"
+    repo = fake_repo(tmp_path)
+    original, fork = repo / "orig", repo / "fork"
     assert main(["exp", "init", str(original), "--preset", "tiny", "--set", "n_epochs=2"]) == 0
+    assert (original / ".gitignore").read_text() == EXPECTED
     fork.mkdir()
     (fork / "exp.json").write_text((original / "exp.json").read_text())
+    capsys.readouterr()
+    assert main(["exp", "list", str(original)]) == 0
+    original_list = capsys.readouterr().out
     assert main(["exp", "list", str(fork)]) == 0
+    assert capsys.readouterr().out == original_list
+    assert exp_hash(load_exp(fork)) == exp_hash(load_exp(original))
     assert main(["exp", "status", str(fork)]) == 0
     assert "0 done" in capsys.readouterr().out
     assert main(["exp", "run", str(fork), "--index", "0"]) == 0
