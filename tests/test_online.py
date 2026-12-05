@@ -666,16 +666,21 @@ def test_toy_measures_without_a_law_predict_from_the_sample():
 @pytest.mark.parametrize("batch_size", [8, None], ids=["online", "full"])
 def test_load_toy_run_uses_the_law_for_an_online_run_only(tmp_path, batch_size):
     from fct.config import save_config
-    from fct.toy_analysis import load_toy_run, population_law, prior_shift
+    from fct.toy_analysis import load_toy_run, population_law, prior_shift, run_measures
     from fct.train import train_from_config
 
-    cfg = _cfg(batch_size=batch_size, n_epochs=2, save_int=2)
+    cfg = _cfg(batch_size=batch_size, n_epochs=2, save_int=2, B=2)
     train_from_config(cfg, make_dataset(cfg.data, CPU, F64), tmp_path, **QUIET)
     save_config(cfg, tmp_path / "config.json")
     run = load_toy_run(tmp_path)
     assert run.shift == pytest.approx(prior_shift(cfg))
+    measures = run_measures(run)
+    assert len(measures) == 2
     if batch_size is None:
         assert run.law is None
+        assert all(m.prediction == "sample" for m in measures)
     else:
         for got, want in zip(run.law, population_law(cfg, CPU, F64), strict=True):
             torch.testing.assert_close(got, want)
+        assert all(m.prediction == "law" for m in measures)
+        torch.testing.assert_close(measures[1].law_radii, torch.tensor(RADII, dtype=F64))

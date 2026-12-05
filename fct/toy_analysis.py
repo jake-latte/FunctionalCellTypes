@@ -91,6 +91,7 @@ SUMMARY_FIELDS = (
     "weight_scale",
     "weight_ratios",
     "weight_ratios_max",
+    "weight_ratios_sample",
     "block_anisotropy",
     "nonneg_overall",
     "mean_negative",
@@ -318,11 +319,28 @@ def prior_shift(cfg: Config) -> float:
     rate sum_p ||h_p||^2 = P (tr(W Sigma W^T) + ||b||^2), the two together are
     (rate_lambda P / 2 beta) (energy + shift tr Q): C becomes C + shift I. beta cancels. Exact
     for phi = id only; the prior on V is the readout constraint and is not part of it.
+    An online run (`train.batch_size`) averages the rate over the samples instead of summing
+    it (`fct.train.LossCoefficients.per_sample`), so P is 1 there: shift = weight_lambda D_in /
+    rate_lambda, with the energy an expectation under the task's law.
     ValueError for rate_lambda = 0 (no rate term to compare with)."""
     tc = cfg.train
     if tc.rate_lambda <= 0:
         raise ValueError("train.rate_lambda is 0: the prior has no rate penalty to shift")
-    return tc.weight_lambda * cfg.data.D_in / (tc.rate_lambda * cfg.data.P)
+    samples = 1 if tc.online else cfg.data.P
+    return tc.weight_lambda * cfg.data.D_in / (tc.rate_lambda * samples)
+
+
+def population_law(cfg: Config, device: torch.device, dtype: torch.dtype) -> tuple[Tensor, Tensor]:
+    """(lambda_a, a_a) (M,) each of the toy task's law, from the config: the sector radii
+    a_a = toy_sector_radii[a] and the per-coordinate variance of the uniform d_a-ball,
+    lambda_a = a_a^2 / (d_a + 2) (E|z|^2 = a^2 d / (d + 2), as `fct.tasks.toy` records it).
+    The prediction of an online run, which trains on the law itself rather than on one
+    sample, so its support is the radius. ValueError for another task."""
+    if cfg.data.task != "toy":
+        raise ValueError(f"the population law is the toy task's; the task is {cfg.data.task!r}")
+    dims = torch.tensor(cfg.data.toy_sector_dims, dtype=dtype, device=device)
+    radii = torch.tensor(cfg.data.toy_sector_radii, dtype=dtype, device=device)
+    return radii.square() / (dims + 2), radii
 
 
 def weight_ratios(q_hat: Tensor, q_pred: Tensor) -> tuple[float, Tensor]:
@@ -420,8 +438,13 @@ def _bias_ratio(b: Tensor, reference: Tensor, active: Tensor) -> Tensor:
 class ToyMeasures:
     """Every measure of one network (module docstring); (N,) per neuron, (M,) per sector.
 
-    The prediction is q_a from the effective support (`effective_support`), shifted by
-    `shift`; the `_max` fields are the same with the support radius. `radii_eff_net` is
+    The prediction (`prediction` "sample") is q_a from the data's lambda_a and effective support
+    (`effective_support`), shifted by `shift`; the `_max` fields are the same with the sample's
+    support radius. Given the task's law (`prediction` "law", `law_lambdas` and `law_radii`,
+    `population_law`; None otherwise), the prediction, the predicted bias and the shift fraction
+    use the law's lambda_a and radius a_a instead, and the sample's prediction stays reported as
+    `predicted_weights_sample` and `weight_ratios_sample` (which equal the prediction without a
+    law). `lambdas`, `radii` and `radii_eff` are always the data's. `radii_eff_net` is
     the support the network's own directions see (`network_support`), reported only.
     `shift_fraction` is shift / min_a (lambda_a + a_a^eff^2), the size of the prior's
     correction. The bias ratios are b_i / b_i* and b_i / b_i^emp (None without a bias; NaN
@@ -443,6 +466,11 @@ class ToyMeasures:
     weight_ratios: Tensor
     predicted_weights_max: Tensor
     weight_ratios_max: Tensor
+    prediction: str
+    law_lambdas: Tensor | None
+    law_radii: Tensor | None
+    predicted_weights_sample: Tensor
+    weight_ratios_sample: Tensor
     n_silent: int
     nonneg_per_neuron: Tensor
     nonneg_overall: float
@@ -463,10 +491,13 @@ def toy_measures(
     phi: Callable[[Tensor], Tensor],
     shift: float | None = 0.0,
     active_tol: float = ACTIVE_TOL,
+    law: tuple[Tensor, Tensor] | None = None,
 ) -> ToyMeasures:
     """The measures of one network (encoder W (N, K), hidden bias b (N,) or None) on the data
-    x (P, K), with lambda_a and the supports read from x and the prediction shifted by `shift`
-    (`prior_shift` of the run's config, 0 for toy.tex's own C)."""
+    x (P, K), with the prediction shifted by `shift` (`prior_shift` of the run's config, 0 for
+    toy.tex's own C). Without `law` the prediction reads lambda_a and the effective support
+    from x; with the task's law (lambda_a, a_a) (M,) each (`population_law`, what an online
+    run trains on), it reads them from the law, and x's prediction is reported beside it."""
     if shift is None:
         raise ValueError(
             "shift is None: the run has no rate penalty (train.rate_lambda = 0), so the "
@@ -477,13 +508,18 @@ def toy_measures(
     lambdas, radii = sector_data_stats(x, sectors)
     radii_eff = effective_support(x, sectors)
     q_hat = sector_weights(W, sectors)
-    q_pred = predicted_sector_weights(lambdas, radii_eff, shift)
+    q_sample = predicted_sector_weights(lambdas, radii_eff, shift)
     q_pred_max = predicted_sector_weights(lambdas, radii, shift)
+    # The law's (lambda, a) when given, else the sample's (lambda, effective support): the
+    # pair the prediction, the predicted bias b* = sum_a a_a n_a and the shift fraction use.
+    law_lambdas, law_radii = (lambdas, radii_eff) if law is None else law
+    q_pred = q_sample if law is None else predicted_sector_weights(law_lambdas, law_radii, shift)
     scale, ratios = weight_ratios(q_hat, q_pred)
     rates = hidden_rates(W, b, x, phi)
     per, overall = nonneg_fraction(rates, active)
     lowest, mean_negative, relative = negativity(rates, active)
-    b_star, b_emp = predicted_bias(norms, radii), required_bias(W, x)
+    b_star = predicted_bias(norms, radii if law is None else law_radii)
+    b_emp = required_bias(W, x)
     return ToyMeasures(
         off_block_mass=off_block_mass(W, sectors),
         mixing=cross_sector_mixing(norms, active_tol),
@@ -495,12 +531,17 @@ def toy_measures(
         radii_eff=radii_eff,
         radii_eff_net=network_support(W, x, sectors),
         shift=shift,
-        shift_fraction=shift / (lambdas + radii_eff.square()).min().item(),
+        shift_fraction=shift / (law_lambdas + law_radii.square()).min().item(),
         predicted_weights=q_pred,
         weight_scale=scale,
         weight_ratios=ratios,
         predicted_weights_max=q_pred_max,
         weight_ratios_max=weight_ratios(q_hat, q_pred_max)[1],
+        prediction="sample" if law is None else "law",
+        law_lambdas=None if law is None else law_lambdas,
+        law_radii=None if law is None else law_radii,
+        predicted_weights_sample=q_sample,
+        weight_ratios_sample=weight_ratios(q_hat, q_sample)[1],
         n_silent=int((~active).sum()),
         nonneg_per_neuron=per,
         nonneg_overall=overall,
@@ -688,7 +729,9 @@ def toy_encoders(net: Net) -> tuple[Tensor, Tensor | None]:
 @dataclass(frozen=True)
 class ToyRun:
     """A trained toy run read for the analysis: the members' encoders and biases
-    (`toy_encoders`), the training data, its sectors, phi and the config."""
+    (`toy_encoders`), the dataset (the training data, or an online run's evaluation set), its
+    sectors, phi, the config, the prior shift and, for an online run, the task's law
+    (`population_law`), which its predictions use (`run_measures`)."""
 
     W: Tensor
     b: Tensor | None
@@ -697,12 +740,14 @@ class ToyRun:
     phi: Callable[[Tensor], Tensor]
     cfg: Config
     shift: float | None  # `prior_shift`, None without a rate penalty
+    law: tuple[Tensor, Tensor] | None = None  # `population_law` of an online run, else None
 
 
 def load_toy_run(cache_dir: Path | str) -> ToyRun:
     """Read the trained run in CACHE_DIR (config.json, data/dataset.pt, train/final.pt).
     ValueError, before reading any weights, for a run that is not of task 'toy', not L = 1,
-    or has a spatial weight prior."""
+    or has a spatial weight prior. An online run (`train.batch_size`) trained on the task's law,
+    not on the dataset (its evaluation set), so its `law` is set and its predictions use it."""
     cache_dir = Path(cache_dir)
     cfg = load_config(cache_dir / "config.json")
     if cfg.data.task != "toy":
@@ -720,4 +765,15 @@ def load_toy_run(cache_dir: Path | str) -> ToyRun:
     net, _ = load_trained(cache_dir, cfg, resolve_device(cfg), resolve_dtype(cfg.dtype))
     W, b = toy_encoders(net)
     shift = prior_shift(cfg) if cfg.train.rate_lambda > 0 else None
-    return ToyRun(W, b, dataset, toy_sectors(dataset), get_phi(cfg.net.phi), cfg, shift)
+    law = population_law(cfg, W.device, W.dtype) if cfg.train.online else None
+    return ToyRun(W, b, dataset, toy_sectors(dataset), get_phi(cfg.net.phi), cfg, shift, law)
+
+
+def run_measures(run: ToyRun) -> list[ToyMeasures]:
+    """`toy_measures` of every member of `run` on its dataset, with its shift and, for an
+    online run, its law."""
+    b = [None] * run.W.shape[0] if run.b is None else list(run.b)
+    return [
+        toy_measures(W, bias, run.dataset.x, run.sectors, run.phi, run.shift, law=run.law)
+        for W, bias in zip(run.W, b, strict=True)
+    ]
