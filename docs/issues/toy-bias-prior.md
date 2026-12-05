@@ -1,7 +1,7 @@
 ---
 type: infrastructure
 complexity: complex
-status: in review
+status: done
 ---
 
 <!-- status: todo | in progress | in review | done | blocked |
@@ -170,3 +170,7 @@ Fixed on this branch:
 - LOW-5: the `LossCoefficients` docstring says that bias = 0 means no bias prior.
 - LOW-6: the bias_var axis crossed with net.bias (Design, Validators).
 - The online-learning ratio for T5 (section above).
+
+## Merge (2026-12-05)
+Review: merge (no production bugs), after a round of test tightenings. PM full suite at 74d40a3: 4162 passed.
+Fast-forwarded to main.
