@@ -118,6 +118,11 @@ enters the hash by value. The hash of an SGLD config's train section also folds 
 steps by `N * lr` (see "SGLD" below). Every SGLD cache made under version 1 is rejected with `StaleCacheError` (its lr meant
 another step); Adam hashes never carry the key, so every Adam hash and cache is unchanged. `section_hash(...,
 sgld_step_version=1)` gives the version-1 hash, which only the lr migration (`exp migrate-lr`, below) uses.
+A config with biases (`net.bias = true`) also folds in `config.BIAS_VERSION` (key `bias_version`) whenever `net` or
+`train` is among the sections, and hashes `train.bias_var` at any value; a bias-free config carries neither, so every
+bias-free hash is unchanged. Version 1 added the output bias c unscaled and put no prior on the biases (hashed as the
+absence of the key); version 2 adds `c / sqrt(N)` and the bias prior (see "Biases" under model.py), so every cache of a
+biased run made under version 1 is rejected with `StaleCacheError`.
 The hash of any set of sections that includes `meanfield` folds in `config.MEANFIELD_ACTION_VERSION` (key
 `meanfield_action_version`), the version of the mean-field action (`fct.meanfield`). Version 1 had no readout determinant
 term; version 2 adds `(gamma / 2) log det(alpha I + Phi_L)`, `gamma = D_out / net.N`, and solves on every training point
@@ -235,9 +240,11 @@ class NetConfig(BaseModel):
     seed: int = 0
     B: int = 1                          # ensemble size (>= 1): B > 1 trains B non-interacting nets in one run (see "Ensembles" below); hashed only when != 1
     init: Literal["standard", "prior"] = "standard"   # initial law: every parameter N(0, 1), or W from the prior the loss encodes (see "Spatial weight prior in training"); hashed only as "prior"; required by the whitened parametrisation
+    bias: bool = False                  # hidden biases b (L, N) and an output bias c (D_out,) (see "Biases" under model.py); hashed only when true, with BIAS_VERSION; refused by the mean-field theories, the linear theory, the Gibbs sampler and the spatial prior
 class TrainConfig(BaseModel):
     n_epochs: int = 15_000; lr: float = 1e-3   # Adam's step; under SGLD intensive, the step is N * lr (config.sgld_step)
     weight_lambda: float = 2e-4; rate_lambda: float = 1e-3
+    bias_var: float = 1.0               # prior variance of every bias (> 0): the loss carries 1/(2 beta bias_var) * bias_l2; hashed exactly when net.bias is true; off its default without biases it is refused
     log_int: int = 100; save_int: int = 100; seed: int = 0
     monitor_int: int = 0                # epochs between monitor calls (>= 0); 0 disables the monitor
     monitor_bins: int = 10              # rate bins of the MIR monitor (>= 2); not hashed under the spectrum monitor
@@ -437,13 +444,31 @@ Net = MLP | EnsembleMLP                                  # MLP.B = 1 (class attr
     # member_axes: leading axes indexing members (MLP 0, EnsembleMLP 1), which train.per_member reduces around
 class Whitening(nn.Module)                               # net.whitening: (S_rows, S_cols) per parameter name as NON-persistent buffers (follow .to(device, dtype), not in the state dict); whiten(name, xi) = S_rows xi S_cols; None for a plain net
 def effective_weights(net) -> {"U" | "J.k" | "V": W}    # the weights the forward pass uses: the parameters themselves (same tensors) for a plain net, S_rows xi S_cols under whitening; what every reader of trained weights reads
-MLP.from_weights(U, J, V, g, phi, whitening=None) -> MLP   # an MLP holding the given parameters (no copy, no random draw); member() uses it
+MLP.from_weights(U, J, V, g, phi, whitening=None, gain=1.0, b=None, c=None) -> MLP   # an MLP holding the given parameters (no copy, no random draw); member() uses it
+MLP.bias_l2(), EnsembleMLP.bias_l2() -> 0-d / (B,)        # sum of squares of b and c (per member); ValueError without biases (fct.model.bias_items)
 def member_seed(seed: int, b: int) -> int                # member 0: seed itself; b > 0: first 8 bytes (little-endian) of sha256("fct.model.member:<seed>:<b>")
 def make_net(cfg: NetConfig, D_in: int, D_out: int, device, dtype, whitening=None, init_std=1.0, members=None) -> Net   # cfg.B = 1: an MLP, parameters N(0, init_std^2) drawn on CPU from a local torch.Generator seeded with cfg.seed;
     # cfg.B > 1: an EnsembleMLP whose member b is drawn from a generator seeded with member_seed(cfg.seed, b); then moved to device (no global RNG touched); phi = get_phi(cfg.phi)
     # whitening: the factors of fct.spatial.whitening_factors; train.make_net_from_config passes them with init_std = weight_lambda ** -0.5 under spatial.parametrisation == "whitened"
     # members: a range (default range(cfg.B)) of the members to build, in order: member j of the result is member members[j] of the whole ensemble bit for bit (an MLP if the range holds one); how an extension builds the members it adds
 ```
+
+Biases (`net.bias`, docs/issues/toy-net-bias.md and toy-bias-prior.md). A net with biases holds "b" (L, N) and "c"
+(D_out,), parameters after U and V and before the J list, both starting at 0 (no random draw, so a seed gives the same
+weights with or without them):
+
+    h^1 = U x / sqrt(D_in) + b_1,   h^{l+1} = g J_l phi(h^l) / sqrt(N) + b_{l+1},   Z = c_r V^T phi(h^L) / N + c / sqrt(N).
+
+c is divided by sqrt(N) (N the last hidden layer's width) so that the fit's curvature in it under `0.5 N mse` is
+`1 / D_out`, like a weight's, instead of `N / D_out`, which would cap the SGLD step; it is not multiplied by the readout
+gain c_r. The biases are not weights: `weight_l2` and `effective_weights` leave them out. Their prior is a separate loss
+term, `bias_prior_coefficient(train) * bias_l2` with `bias_l2 = sum_l |b_l|^2 + |c|^2` and the coefficient
+`1 / (2 beta bias_var)` (beta as for the weight prior), so the SGLD law holds every bias `N(0, bias_var)` at every beta
+and Adam's loss the ridge `|b|^2 / (2 bias_var)`. It makes the law proper in b for every phi, so SGLD with biases needs
+no rate penalty. For b, the prior and the rate term's pull (`rate_lambda P / 2 |b|^2` for phi = id) stand in the
+ratio `1 / (rate_lambda P bias_var)` at every beta. The data curvature in c is `beta / D_out` in the law against the
+prior's `1 / bias_var`: an offset carried by c is fitted to the fraction `(beta / D_out) / (beta / D_out + 1 / bias_var)`,
+a third at Adam's beta = 1 with D_out = 2 (tests/test_bias_prior.py).
 
 ## train.py
 
@@ -456,17 +481,19 @@ def compute_loss(net, x, y, coefficients: LossCoefficients, weight_penalty=None)
     # weight_l2 = weight_penalty(net): the sum of squares of every parameter by default, the spatial prior
     #   sum_l tr(M_post W_l M_pre W_l^T) from make_weight_penalty when cfg.spatial is set (see "Spatial weight prior in training")
     # rate_l2 = phi(h)^2 summed over samples, neurons and layers (as in the notebook), so it grows with P
+    # a net with biases adds coefficients.bias * bias_l2 (loss_coefficients: 1 / (2 beta bias_var)), logged as bias_l2 only then
 WeightPenalty = Callable[[Net], Tensor]   # 0-d for an MLP, (B,) for an ensemble
 def per_member(net, t, reduce=torch.sum) -> Tensor   # reduce over every axis but the member axis (all axes for an MLP)
 def make_weight_penalty(cfg: Config, net: MLP) -> WeightPenalty   # MLP.weight_l2 if cfg.spatial is None or its parametrisation is "whitened" (the plain |xi|^2), else the spatial prior for net's sizes, dtype and device
     # for SGLD refuses a step N lr the prior's stiffest curvature cannot take, on every path (the plain and the whitened prior have stiffness 1),
+    #   and for a net with biases a step N lr / (2 beta bias_var) >= 1 on the bias prior,
     #   naming lr, N and the bound on lr; ValueError if the net's parametrisation is not the config's
 def prior_stiffness(factors) -> float   # max over parameters of lambda_max(M_rows) lambda_max(M_cols): the prior's curvature is 2 prior_coefficient times it along its stiffest direction (1 under whitening)
 def make_net_from_config(cfg: Config, D_in, D_out, device, dtype, members=None) -> Net   # members as in make_net; the one place a Config becomes a net: make_net of cfg.net (standard-normal z), under net.init "prior" scaled by weight_lambda ** -0.5 and, under the penalty, correlated by floored_whitening_factors; under whitening with whitening_factors(build_spaces(cfg.spatial, ...)) as the net's factors
 def largest_hessian_eigenvalue(loss_fn, params, max_iter=300, seed=0) -> float   # the most positive Hessian eigenvalue, by Lanczos with full reorthogonalisation on Hessian-vector products (double backward), in float64; converged when the top Ritz pair's residual is below HESSIAN_RTOL (1e-8, or 64 eps of the dtype) of the largest Ritz value, else ValueError ("did not converge"); an ensemble's block-diagonal Hessian gives the largest over members; local generator, parameters and .grad untouched
 def spatial_weight_penalty(net, factors: dict[str, tuple[Tensor, Tensor]]) -> Tensor   # sum over parameters of tr(M_rows P M_cols P^T)
     # returns a dict of detached 0-d tensors: mse, weight_l2, rate_l2, loss (`train` calls .item() only on log epochs)
-History = dict[str, list]     # keys: epoch, mse, weight_l2, rate_l2, loss  (logged every log_int epochs); plus grad_norm, param_msd for SGLD; plus the monitor_* keys below when monitored
+History = dict[str, list]     # keys: epoch, mse, weight_l2, rate_l2, loss  (logged every log_int epochs); plus neg_l2 with neg_lambda > 0 and bias_l2 with net.bias; plus grad_norm, param_msd for SGLD; plus the monitor_* keys below when monitored
 def train(cfg: Config, dataset: Dataset, net: MLP, cache_dir: Path, log=print,
           monitor: Callable[[MLP], dict[str, list]] | None = None) -> tuple[MLP, History]
     # resume from latest CACHE_DIR/train/ckpt_*.pt (net + optimiser + history + epoch + RNG state); return final.pt directly if present
@@ -2083,7 +2110,7 @@ default, and what every `config.json` written before the field existed loads as)
   orientation (`U`, `J_k`, `V.T`), which is `sum_l w_l^T (M^post (x) M^pre) w_l` with `w_l` the row-major `vec(W_l)`
   (equivalently `M^pre (x) M^post` with the column-major vec); the Kronecker matrix is never formed. The populations are
   those of `build_spaces(cfg.spatial, m=D_in, N, L, n_out=D_out)`: the first layer's pre is the input embedding, the
-  readout's post the output embedding. `MLP` has no biases; `make_weight_penalty` raises if the net has a parameter the
+  readout's post the output embedding. A spatial prior refuses `net.bias`; `make_weight_penalty` raises if the net has a parameter the
   prior does not cover, so a parameter added later cannot silently drop out of the loss.
 - Convention: the penalty function carries NO coefficient, so identity factors give exactly the plain sum of squares; the loss
   multiplies it by `prior_coefficient = weight_lambda / (2 beta)` (see "Prior scaling convention"), the same coefficient as for the L2 norm. The history and log key stays `weight_l2` (it holds the
