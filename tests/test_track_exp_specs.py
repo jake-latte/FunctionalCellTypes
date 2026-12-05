@@ -1,0 +1,89 @@
+"""scripts/track_exp_specs.py on a synthetic repository tree."""
+
+import importlib.util
+from pathlib import Path
+
+import pytest
+
+from fct.spec_ignore import SPEC_IGNORE_TEXT
+
+SCRIPT = Path(__file__).parents[1] / "scripts" / "track_exp_specs.py"
+spec = importlib.util.spec_from_file_location("track_exp_specs", SCRIPT)
+tes = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(tes)
+
+ROOTS_WITH_SPEC = [
+    "exp-a",
+    "nested/exp-b",
+    "exp-has-ignore",
+    "exp-conflict",
+    "tmp/scratch",
+    "a/tmp/deep/exp-c",
+    ".claude/worktrees/w",
+    ".venv/lib",
+    ".git/x",
+]
+
+
+def make_tree(base: Path) -> Path:
+    repo = base / "repo"
+    (repo / "no-spec").mkdir(parents=True)
+    for rel in ROOTS_WITH_SPEC:
+        (repo / rel).mkdir(parents=True)
+        (repo / rel / "exp.json").write_text("{}")
+    (repo / "exp-has-ignore" / ".gitignore").write_text(SPEC_IGNORE_TEXT)
+    (repo / "exp-conflict" / ".gitignore").write_text("mine\n")
+    return repo
+
+
+def rel(repo, paths):
+    return sorted(str(p.relative_to(repo)) for p in paths)
+
+
+def test_find_roots_skips_tmp_claude_venv_and_git(tmp_path):
+    repo = make_tree(tmp_path)
+    assert rel(repo, tes.find_roots(repo)) == [
+        "exp-a",
+        "exp-conflict",
+        "exp-has-ignore",
+        "nested/exp-b",
+    ]
+
+
+def test_plan_separates_missing_current_and_conflicting(tmp_path):
+    repo = make_tree(tmp_path)
+    plan = tes.plan(tes.find_roots(repo))
+    assert rel(repo, plan.to_write) == ["exp-a", "nested/exp-b"]
+    assert rel(repo, plan.current) == ["exp-has-ignore"]
+    assert rel(repo, plan.conflicts) == ["exp-conflict"]
+
+
+def test_dry_run_changes_nothing(tmp_path):
+    repo = make_tree(tmp_path)
+    assert tes.main([str(repo)]) == 1  # a conflict is a non-zero exit
+    assert not (repo / "exp-a" / ".gitignore").exists()
+
+
+def test_write_adds_the_file_where_missing_and_leaves_conflicts(tmp_path):
+    repo = make_tree(tmp_path)
+    assert tes.main([str(repo), "--write"]) == 1
+    assert (repo / "exp-a" / ".gitignore").read_text() == SPEC_IGNORE_TEXT
+    assert (repo / "nested/exp-b" / ".gitignore").read_text() == SPEC_IGNORE_TEXT
+    assert (repo / "exp-conflict" / ".gitignore").read_text() == "mine\n"
+    assert not (repo / "tmp/scratch" / ".gitignore").exists()
+
+
+def test_exit_zero_without_conflicts(tmp_path):
+    repo = make_tree(tmp_path)
+    (repo / "exp-conflict" / ".gitignore").unlink()
+    assert tes.main([str(repo), "--write"]) == 0
+
+
+def test_dry_run_and_write_are_exclusive(tmp_path):
+    with pytest.raises(SystemExit):
+        tes.main([str(tmp_path), "--dry-run", "--write"])
+
+
+def test_a_missing_repo_root_fails_loudly(tmp_path):
+    with pytest.raises(SystemExit):
+        tes.main([str(tmp_path / "absent")])

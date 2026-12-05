@@ -6,6 +6,19 @@ changelog. Everything in `playground.ipynb` is the numerical reference: ports
 must reproduce its maths exactly (same formulas, same defaults), only the
 *packaging* changes.
 
+## What goes to GitHub
+
+- Tracked: code, docs (issues, results notes, design, status), presets, the uv files (`pyproject.toml`,
+  `uv.lock`, `.python-version`) and the output-free notebooks.
+- Local only: experiment results and caches, checkpoints, executed notebooks (executed copies go
+  in `tmp/`, which is ignored; `tests/test_notebooks_output_free.py` fails on a tracked notebook with outputs).
+- An experiment ROOT (a directory holding an exp.json) outside any `tmp/` directory is tracked by its
+  exp.json alone: `fct exp init` (`exp.init_root`) writes `ROOT/.gitignore` (`fct/spec_ignore.py`)
+  ignoring everything except `.gitignore` and `exp.json`. A ROOT under `tmp/` gets no file. An
+  existing `.gitignore` that differs is refused, never overwritten. `scripts/track_exp_specs.py REPO
+  [--dry-run | --write]` adds the file to the ROOTs that predate this rule; it never runs git.
+- A fork regenerates the results with `fct exp run ROOT`.
+
 ## Package layout
 
 ```
@@ -2520,7 +2533,7 @@ The computation layer of the phase-transition notebook: one setting of a `phase_
 
 ## linear_variants_view.py and linear_variants.ipynb (the linear-teacher variants)
 
-`notebooks/build_linear_variants.py ROOT [--out PATH]` builds and executes `linear_variants.ipynb` for one ROOT of the `linear_variants_finite` or `linear_variants_extensive` preset (a regime: `regime_of` is "extensive" when exp.json has a `large_data` block). The source is `notebooks/linear_variants.ipynb`; the executed notebooks of the PI's runs are committed as `notebooks/linear_variants_finite.ipynb` and `notebooks/linear_variants_extensive.ipynb` (about 3.5 MB each at `figure.dpi` 72). For each task, (i) to (iii) (`task_label`, from the data config: refused if it is none of them), six sections: 1 solved, 2 tuning, 3 kernels, 4 commutator, 5 general mean field against the samples, 6 ansatz against the general solve; then a summary table of every setting (`summary_row`). Parameters: `ROOT`, `DEVICE`, `RTOL` (span gap), `N_BINS`, `N_SHUFFLES`, `N_HELD_OUT` (2048), `N_KERNEL_POINTS`, `N_SCATTER`, `N_OUTPUT_DIMS`, `N_EXAMPLE_UNITS`, `SEED`. The summary cell also displays its rows as JSON (`summary_json`, MIME `SUMMARY_MIME`); `scripts/linear_variants_summary.py NOTEBOOK OUT.csv` reads them back (`summary_rows_of_notebook`) and writes the CSV (`docs/results/linear_variants_2026-11/`), so the CSV is the notebook's numbers by construction, and `--report FINITE.csv EXTENSIVE.csv` prints the ranges, counts and test statistics the results report quotes.
+`notebooks/build_linear_variants.py ROOT [--out PATH]` builds and executes `linear_variants.ipynb` for one ROOT of the `linear_variants_finite` or `linear_variants_extensive` preset (a regime: `regime_of` is "extensive" when exp.json has a `large_data` block). The source is `notebooks/linear_variants.ipynb`; the PI's runs are executed into `tmp/` (about 3.5 MB each at `figure.dpi` 72, local only); `notebooks/linear_variants_finite.ipynb` and `notebooks/linear_variants_extensive.ipynb` are their output-free sources with the run's `ROOT` line. For each task, (i) to (iii) (`task_label`, from the data config: refused if it is none of them), six sections: 1 solved, 2 tuning, 3 kernels, 4 commutator, 5 general mean field against the samples, 6 ansatz against the general solve; then a summary table of every setting (`summary_row`). Parameters: `ROOT`, `DEVICE`, `RTOL` (span gap), `N_BINS`, `N_SHUFFLES`, `N_HELD_OUT` (2048), `N_KERNEL_POINTS`, `N_SCATTER`, `N_OUTPUT_DIMS`, `N_EXAMPLE_UNITS`, `SEED`. The summary cell also displays its rows as JSON (`summary_json`, MIME `SUMMARY_MIME`); `scripts/linear_variants_summary.py NOTEBOOK OUT.csv` reads them back (`summary_rows_of_notebook`) and writes the CSV (`docs/results/linear_variants_2026-11/`), so the CSV is the notebook's numbers by construction, and `--report FINITE.csv EXTENSIVE.csv` prints the ranges, counts and test statistics the results report quotes.
 
 - Settings: `variant_settings(root)` over `fct.large_data_view.experiment_settings` (any experiment; N, P, D from `setting_config`, so the linked axes `"net.N+train.lr"` and the five-field task axis are read correctly). `_check_model` refuses L != 1, phi != id, B < 3.
 - **The data frame.** X = U S Vᵀ (thin SVD, rank by max(P, D) eps s_max with the run dtype's eps; `Frame.residual` the part left out, 3e-8 on the float32 runs). A linear bias-free net's features and outputs on any teacher input x are x V F and x V G with F, G the net on the r inputs Vᵀ (`net_on_frame`); Φ = U Φ_r Uᵀ, Φ_r = S F Fᵀ S / N exactly. `check_linear` verifies net(X) = X V G on the first sample. Each sample is stored as Φ_r (B, S, r, r) and G (B, S, r, D_out), with F at the last sample and at the initial state: `setting_reduction` caches them, and the frame itself, in SETTING/analysis/linear_variants.pt (key: train hash, schedule, `VIEW_DEFINITION`, dtype; `fct.large_data_view.cached`). This is the only file the view writes. The extensive N = 1024 setting (808 samples of 64 MB) reduces in about 2 minutes on the CPU.

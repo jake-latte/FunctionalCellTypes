@@ -42,11 +42,11 @@ from fct.exp import (
     exp_text,
     expand,
     get_setting,
+    init_root,
     load_exp,
     preset,
     run_setting,
     same_experiment,
-    save_exp,
     setting_config,
     setting_dir,
     setting_status,
@@ -528,7 +528,7 @@ def _prepare_root(exp: ExpConfig, root: Path) -> None:
         if not same_experiment(load_exp(root), exp):
             raise ValueError(f"{root}/exp.json differs from the requested trial; use a fresh base")
     else:
-        save_exp(exp, root)
+        init_root(exp, root)
 
 
 def _device_name(exp: ExpConfig) -> str:

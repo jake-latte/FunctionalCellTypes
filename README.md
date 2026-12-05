@@ -16,6 +16,14 @@ It has two parts that share one configuration, cache and command-line interface:
 The package is `fct/`; `docs/design.md` is the interface contract between its modules, `docs/status.md`
 records the state of the modularity study, and `docs/issues/` holds the current work items (finished ones are archived in `docs/issues/archive/`).
 
+## What goes to GitHub
+
+Tracked: code, docs, presets, `pyproject.toml`, `uv.lock`, `.python-version`, and output-free
+notebooks. Local only: experiment results and caches, checkpoints, executed notebooks (keep those in
+`tmp/`). An experiment ROOT outside `tmp/` is tracked by its `exp.json` alone (`fct exp init` writes a
+`.gitignore` that ignores the rest), so after cloning or forking, `fct exp run ROOT` regenerates its
+results. `python scripts/track_exp_specs.py . --write` adds that `.gitignore` to older ROOTs.
+
 ## Install
 
 The environment is managed with [`uv`](https://docs.astral.sh/uv/); `uv.lock` pins every dependency
