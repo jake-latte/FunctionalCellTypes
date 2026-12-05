@@ -1,0 +1,54 @@
+{
+  "description": "The toy model of latex/article/appendix/toy.tex in the pipeline: does a one-hidden-layer net with biases (h = U z / sqrt(K) + b, f = V^T phi(h) / N + c / sqrt(N)) that fits y = M z under the rate penalty find toy.tex's solution, Q~ block-diagonal in the sector basis with sector weights q_a = 1 / sqrt(lambda_a + a_a^2), and do seeds break the within-sector symmetry differently? 9 settings: three latent spectra (task 'toy', latents uniform in a ball per sector, always rotated by the seeded S, x = z, y = M z with M square, D_out = K): iso (one sector, d = 4, radius 1), two-lambda (d = (2, 2), radii (1, 0.5): toy.tex predicts twice the weight on the small sector) and two-d (d = (2, 4), radii 1); crossed with three linked activation settings: id with the negativity penalty (neg_lambda 1), relu without it, tanh with it. L = 1, N = 64, net.bias with bias_var 1, SGLD with B = 8 members (each its own seed, noise stream and data stream), ONLINE learning: every step trains on a fresh batch of 256 samples, the loss is the batch mean, beta is the inverse temperature on the population loss, and P = 4096 is the evaluation set the monitor and fct.toy_analysis read. The law: exp(-(beta N / 2) E|y - f|^2 / D - (weight_lambda / 2) |W|^2 - (rate_lambda / 2) E sum phi(h)^2 - (neg_lambda / 2) E sum min(phi, 0)^2 - |b|^2 / (2 bias_var)): only the fit carries beta, the penalties are temperature-free. beta 1e4, weight_lambda 1, rate_lambda 1e3 and lr 0.003125 (SGLD step h = N lr = 0.2) are the T5a tuning's recommendation (docs/results/toy_tuning_2026-12.md); rate_lambda and weight_lambda await the PI. Why these: the fit binds at beta 1e4 (eval mse 0.1-0.4% of the signal); the hidden representation is cold only when sqrt(rate_lambda weight_lambda) >> 1 (equipartition gives the penalties about one unit per parameter, the energy at the optimum scales as sqrt(rate_lambda weight_lambda)); the bias prior's pull on b relative to the rate term is 1 / (rate_lambda bias_var) = 1e-3; the weight prior shifts toy.tex's C by weight_lambda K / rate_lambda, 1.3% of the smallest lambda_a + a_a^2 at two-lambda; and h rate_lambda / beta = 0.02 is far inside SGLD's stability. 100000 steps, posterior samples from step 20000 every 8000 (11 per member). Caveats: neg_lambda 1 is far below rate_lambda 1e3, so for id and tanh positivity is not enforced (about half the rates are negative and b is near 0, not toy.tex's b* = s_S(-u)); the tuning shows neg_lambda = 10 rate_lambda brings the non-negative fraction to about 0.8 and b to about 0.37 b*. The neuron-level cross-sector mixing stays high (0.6-0.8) in every tuned setting although Q~ is nearly block-diagonal (off-block mass 0.03-0.09). For relu and tanh toy.tex's prediction is approximate (the rate term is not |h|^2). The relaxation of V's prior-only directions takes about beta / (h weight_lambda) = 5e4 steps.",
+  "N": 64,
+  "P": 4096,
+  "n_epochs": 100000,
+  "lr": 0.003125,
+  "log_int": 1000,
+  "save_int": 10000,
+  "monitor_int": 0,
+  "monitor_bins": 10,
+  "monitor_shuffles": 2,
+  "sample_start": 20000,
+  "sample_int": 8000,
+  "member_noise": true,
+  "linear_teacher": {
+    "n_features": 8,
+    "n_latents": 3,
+    "latent_min": -1.0,
+    "latent_max": 1.0
+  },
+  "object_action": {
+    "grid_size": 3,
+    "max_objects": 2
+  },
+  "what_where": {
+    "n_motifs": 4
+  },
+  "dtype": "float32",
+  "device": "auto",
+  "task": "toy",
+  "L": 1,
+  "B": 8,
+  "bias": true,
+  "bias_var": 1.0,
+  "phi": "id",
+  "weight_lambda": 1.0,
+  "rate_lambda": 1000.0,
+  "optimizer": "sgld",
+  "beta": 10000.0,
+  "sgld_step_version": 2,
+  "batch_size": 256,
+  "axes": {
+    "data.toy_sector_dims+data.toy_sector_radii": [
+      [[4], [1.0]],
+      [[2, 2], [1.0, 0.5]],
+      [[2, 4], [1.0, 1.0]]
+    ],
+    "net.phi+train.neg_lambda": [
+      ["id", 1.0],
+      ["relu", 0.0],
+      ["tanh", 1.0]
+    ]
+  }
+}

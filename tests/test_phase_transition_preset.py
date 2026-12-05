@@ -58,7 +58,10 @@ NOT_PYTHON_ERA_TEXT = {
     "linear_variants_extensive_tiny",
     "linear_variants_finite",
     "linear_variants_finite_tiny",
+    "modularity_phase_transition",
     "phase_transition",
+    "toy",
+    "toy_tiny",
 }
 NEW_EXP_JSON = {
     "tiny": "5a5b65629334c478eb9a0c13f2401182a4856bd5e467e877bcef7afa84e65a08",
