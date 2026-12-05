@@ -13,7 +13,7 @@ import pytest
 import torch
 from pydantic import ValidationError
 
-from fct.config import MODEL_VERSION, Config, DataConfig, NetConfig, TrainConfig
+from fct.config import LOSS_VERSION, MODEL_VERSION, Config, DataConfig, NetConfig, TrainConfig
 from fct.data import make_dataset
 from fct.model import EnsembleMLP, make_net
 from fct.train import (
@@ -56,6 +56,22 @@ def test_the_output_bias_enters_divided_by_sqrt_n(L, N):
     H, Z = net(x)
     readout = torch.tanh(H[:, -1]) @ net.V / N  # gain 1
     assert torch.allclose(Z, readout + net.c / math.sqrt(N))
+
+
+def test_the_ensemble_output_bias_is_not_multiplied_by_the_readout_gain():
+    """At readout "sqrt_D_over_N" (gain sqrt(2)) each member's c still enters as c / sqrt(N),
+    in the ensemble as in the member read back."""
+    ens = make_net(
+        NetConfig(N=9, L=1, phi="tanh", B=3, bias=True, readout="sqrt_D_over_N"), 3, 2, CPU, F64
+    )
+    assert ens.readout_gain == pytest.approx(math.sqrt(2))
+    _fill_biases(ens, seed=50)
+    x = _x()
+    H, Z = ens(x)
+    for j in range(3):
+        readout = math.sqrt(2) * torch.tanh(H[j, :, -1]) @ ens.V[j] / 9
+        assert torch.allclose(Z[j], readout + ens.c[j] / 3.0)
+        assert torch.allclose(Z[j], ens.member(j)(x)[1])
 
 
 def test_the_ensemble_output_bias_enters_divided_by_sqrt_n():
@@ -196,6 +212,41 @@ def test_bias_var_enters_the_hash_only_with_biases():
     # the pinned bias-free hashes (tests/test_exp_hashes.py, the train pins) did not move
 
 
+def test_the_train_hash_of_a_biased_config_carries_the_bias_version_and_bias_var():
+    """Built by hand: a train-only hash of a biased config holds bias_version 2 and bias_var at
+    its default; the payload without either gives another hash."""
+    cfg = Config(net=NetConfig(bias=True))
+    payload = {
+        **cfg.model_dump(include={"train", "dtype"}),
+        "loss_version": LOSS_VERSION,
+        "bias_version": 2,
+    }
+    del payload["train"]["optimizer"], payload["train"]["beta"]  # adam: SGLD fields not hashed
+    for field in (
+        "monitor_kind",
+        "sample_start",
+        "sample_int",
+        "max_sample_bytes",
+        "member_noise",
+        "neg_lambda",
+    ):  # not hashed at default (max_sample_bytes never)
+        del payload["train"][field]
+    assert payload["train"]["bias_var"] == 1.0  # the default, hashed because net.bias is true
+
+    def digest(p) -> str:
+        return hashlib.sha256(json.dumps(p, sort_keys=True).encode()).hexdigest()[:12]
+
+    assert cfg.section_hash("train") == digest(payload)
+    assert cfg.section_hash("train") != digest(
+        {k: v for k, v in payload.items() if k != "bias_version"}
+    )
+    without_var = {
+        **payload,
+        "train": {k: v for k, v in payload["train"].items() if k != "bias_var"},
+    }
+    assert cfg.section_hash("train") != digest(without_var)
+
+
 def test_the_net_hash_of_a_biased_config_carries_the_bias_version():
     """Built by hand: the net section's dump without the fields omitted at their defaults,
     MODEL_VERSION and bias_version 2 (version 1, the unscaled c, is the key's absence)."""
@@ -237,6 +288,38 @@ def test_the_sgld_prior_check_covers_the_bias_prior():
         make_weight_penalty(stiff, make_net_from_config(stiff, 3, 2, CPU, F64))
     soft = cfg(1.0)
     make_weight_penalty(soft, make_net_from_config(soft, 3, 2, CPU, F64))
+
+
+def _sgld_cfg(bias: bool, beta: float, lr: float, bias_var: float = 1.0) -> Config:
+    return Config(
+        data=DataConfig(P=8, D_in=3, d=2, embedding="linear", seed=1),
+        net=NetConfig(N=10, L=1, phi="id", bias=bias),
+        train=TrainConfig(
+            optimizer="sgld", beta=beta, lr=lr, weight_lambda=1e-3, bias_var=bias_var
+        ),
+        dtype="float64",
+        device="cpu",
+    )
+
+
+def test_the_bias_step_check_scales_with_beta():
+    """At beta = 4 and step N lr = 4: N lr / (2 beta bias_var) is 1.25 at bias_var 0.4 (refused)
+    and 0.5 at bias_var 1 (accepted)."""
+    stiff = _sgld_cfg(True, beta=4.0, lr=0.4, bias_var=0.4)
+    with pytest.raises(ValueError, match="bias_var"):
+        make_weight_penalty(stiff, make_net_from_config(stiff, 3, 2, CPU, F64))
+    soft = _sgld_cfg(True, beta=4.0, lr=0.4, bias_var=1.0)
+    make_weight_penalty(soft, make_net_from_config(soft, 3, 2, CPU, F64))
+
+
+def test_a_bias_free_net_is_not_checked_against_the_bias_prior():
+    """Step N lr = 5 >= 2 beta = 4 would trip the bias check (1.25 at bias_var 1); without
+    biases only the weak weight prior is checked, and it passes."""
+    biased = _sgld_cfg(True, beta=2.0, lr=0.5)
+    with pytest.raises(ValueError, match="bias_var"):
+        make_weight_penalty(biased, make_net_from_config(biased, 3, 2, CPU, F64))
+    plain = _sgld_cfg(False, beta=2.0, lr=0.5)
+    make_weight_penalty(plain, make_net_from_config(plain, 3, 2, CPU, F64))
 
 
 # --------------------------------------------------------------- training and resume

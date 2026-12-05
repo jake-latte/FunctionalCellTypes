@@ -59,7 +59,8 @@ decisions of 2026-12-05, which resolve MED-1 and MED-2 of `toy-net-bias.md` and 
   biases, so only the plain path needs it. `prior_stiffness` (the spatial factors) is unchanged.
 - **Validators.** `_sgld_confines_the_hidden_bias` is removed. New: `_bias_var_needs_biases`
   refuses bias_var off its default when net.bias is false, since it would be silently ignored
-  (and is not hashed there).
+  (and is not hashed there). An experiment that crosses a `train.bias_var` axis with
+  `net.bias = [false, true]` therefore fails loudly on its bias-free settings with a value off 1.
 - **Hashes.** `BIAS_VERSION = 2` in fct/config.py, folded into `section_hash` as
   `bias_version` when `net.bias` is true and "net" or "train" is among the sections: both the
   forward pass (c / sqrt(N)) and the loss (the prior) changed. Version 1 is the absence of the
@@ -111,7 +112,7 @@ decisions of 2026-12-05, which resolve MED-1 and MED-2 of `toy-net-bias.md` and 
   makes Vᵀ b nearly vanish instead (max |c_r Vᵀb/N| ≤ 0.015). The toy target is zero-mean, so
   it needs no large c.
 
-## Tests (tests/test_bias_prior.py, written first, 20 tests)
+## Tests (tests/test_bias_prior.py, written first, 24 tests after review round 1)
 - c / sqrt(N) in the forward pass for MLP (L = 1, 3; N = 4, 9) and EnsembleMLP.
 - The coefficient for Adam and SGLD. The bias_var default and its positivity.
 - The term and its gradient against a hand computation. The ensemble part is per member.
@@ -132,6 +133,14 @@ acceptance is in the new file), and the four hand-built train payloads.
 ## What I ran
 See the report for the targeted tests, ruff, and the full suite line.
 
+## For T5: online learning (T6)
+With online learning (T6, PI-chosen: the loss is the batch mean, not the sum over P), the rate
+term's pull on b no longer grows with P: the prior-to-rate curvature ratio on b becomes
+1 / (rate_lambda bias_var), with P dropping out. For relu it is larger, since only the samples on
+which a neuron is active give the rate term curvature in its b. The PI keeps bias_var = 1, so T5
+must choose rate_lambda so that this ratio is much less than 1, or report the shrinkage of b
+relative to toy.tex's b* (T4's bias ratios).
+
 ## Open for the PI
 - **Under Adam the unit prior on c is not weak.** The data curvature in c is β / D_out in the
   law against the prior's 1 / bias_var. At Adam's β = 1, with D_out = 2, an offset carried by c
@@ -148,3 +157,16 @@ See the report for the targeted tests, ruff, and the full suite line.
   comes from the energy and the positivity alone. T5 should choose rate_lambda P bias_var ≫ 1
   for b to follow it, or T4's bias ratios should be read with the prior in mind. `prior_shift`
   in fct/toy_analysis.py covers the weight prior on U, not this.
+
+## Review round 1 (verdict: merge)
+Fixed on this branch:
+- MED-1: the ensemble's c / sqrt(N) at a non-unit gain (readout "sqrt_D_over_N"), checked
+  against `member(j)`. A mutant that multiplies c by the gain fails it.
+- LOW-1: a bias-free SGLD config at step N lr = 5 >= 2 beta = 4 is accepted, while the same
+  config with biases is refused. This pins the `net.has_bias` guard.
+- LOW-2: the bias step check at beta = 4.
+- LOW-3: a hand-built biased train-only payload pins bias_version and bias_var at its default.
+- LOW-4: the `make_net_from_config` docstring gives the real reason the biases start at 0.
+- LOW-5: the `LossCoefficients` docstring says that bias = 0 means no bias prior.
+- LOW-6: the bias_var axis crossed with net.bias (Design, Validators).
+- The online-learning ratio for T5 (section above).

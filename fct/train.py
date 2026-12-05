@@ -112,8 +112,9 @@ def make_net_from_config(
     S = K^{1/2}; under the penalty, W = S_fl,rows z S_fl,cols / sqrt(weight_lambda) with the
     square roots of the floored kernels M^{-1} (`floored_whitening_factors`), which is the
     whitened start's W bit for bit when nothing is floored; without a spatial prior, W =
-    z / sqrt(weight_lambda). Biases (`net.bias`, never with a spatial prior) start at 0 under
-    either law: they have no prior to draw from."""
+    z / sqrt(weight_lambda). Biases (`net.bias`, never with a spatial prior) start at 0, the
+    mode of their prior N(0, bias_var), under either law: they draw no random numbers, so the
+    weights' draw from the seed is the same with or without them."""
     prior = cfg.net.init == "prior"
     init_std = cfg.train.weight_lambda**-0.5 if prior else 1.0  # > 0: `Config` checks it
     if cfg.spatial is None or not prior:
@@ -205,7 +206,9 @@ class LossCoefficients:
     """The loss's penalty coefficients: `prior` multiplies the weight prior's quadratic form,
     `rate` the rate penalty sum phi^2, `neg` the negativity penalty sum min(phi, 0)^2 (0 means
     no such term, and the loss then has no `neg_l2` part) and `bias` the bias prior
-    sum |b|^2 + |c|^2, which only a net with biases has. A type of its own, so a bare
+    sum |b|^2 + |c|^2, which only a net with biases has (`bias` = 0, the default, means no bias
+    prior: tests set it by name; every production path builds the coefficients with
+    `loss_coefficients`, whose `bias` is always > 0). A type of its own, so a bare
     (weight_lambda, rate_lambda) pair cannot be passed to `compute_loss` unscaled: build it with
     `loss_coefficients`, or by name where a test wants chosen values."""
 
