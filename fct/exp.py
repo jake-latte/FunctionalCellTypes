@@ -329,7 +329,10 @@ class ExpConfig(StrictModel):
     lr: PosFloat
     log_int: PosInt
     save_int: PosInt
-    monitor_int: PosInt  # the experiment always monitors: its results are what the monitor records
+    # Steps between monitor calls; 0 runs no monitor, for an experiment whose results are read
+    # from the weights alone (the toy measures: the MIR needs two factor groups, which a
+    # one-sector toy spectrum does not have).
+    monitor_int: NonNegInt
     monitor_bins: Annotated[int, Field(ge=2)]  # MIR monitor only
     monitor_shuffles: PosInt  # MIR monitor only
     # The monitor every setting runs (`TrainConfig.monitor_kind`): "mir", or "spectrum", which
@@ -1757,8 +1760,9 @@ def _train_setting(
 ) -> None:
     """Train the setting's net with the monitor of train.monitor_kind: from scratch (resuming
     a checkpoint), or, when train/final.pt already holds fewer members than net.B (the
-    experiment was extended), by training the members it lacks (`extend_trained`)."""
-    monitor = make_monitor(dataset, cfg)
+    experiment was extended), by training the members it lacks (`extend_trained`). No monitor
+    when train.monitor_int is 0."""
+    monitor = make_monitor(dataset, cfg) if cfg.train.monitor_int > 0 else None
     if (cache_paths(directory).train / "final.pt").exists():
         extend_trained(cfg, dataset, directory, log=log, monitor=monitor)
     else:

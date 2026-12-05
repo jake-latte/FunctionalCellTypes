@@ -141,6 +141,23 @@ def test_the_spectra_and_activation_axes_link_their_fields():
     )
 
 
+# ---------------------------------------------------------------------------- the monitor
+def test_an_experiment_may_switch_the_monitor_off_and_trains_without_one(tmp_path):
+    """The MIR needs at least two factor groups, and a one-sector toy spectrum has one; the toy
+    measures read the weights, so a toy experiment runs unmonitored (monitor_int = 0)."""
+    exp = _toy_exp(
+        n_epochs=2,
+        monitor_int=0,
+        toy={"sector_dims": [4], "sector_radii": [1.0]},
+        axes={"net.N": [8]},
+    )
+    assert _config(exp).train.monitor_int == 0
+    save_exp(exp, tmp_path)
+    run_setting(exp, 0, tmp_path, log=lambda _: None)
+    run = load_toy_run(setting_dir(tmp_path, expand(exp)[0]))
+    assert run.sectors.dims == (4,)
+
+
 # ---------------------------------------------------------------------------- end to end
 def test_a_toy_setting_trains_online_through_run_setting_and_reads_back(tmp_path):
     exp = _toy_exp(
