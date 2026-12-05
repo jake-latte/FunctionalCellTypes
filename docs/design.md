@@ -425,6 +425,8 @@ def resample(cfg, reference: Dataset, seed, device, dtype) -> Dataset
     # linear teacher's new points (and factors) subtract reference.extras["z_mean"], the TRAINING mean (a fixed affine map).
 class Batch(NamedTuple): x; y                  # one step's samples, (n, D) or (B, n, D); read through .x / .y like a Dataset
 ONLINE_TASKS: dict[str, sampler]                # the tasks online learning supports: toy, linear_teacher
+def draw_batches(cfg, reference: Dataset, n, gens) -> Batch   # (B, n, D): member b's from gens[b] alone (its own RNG calls and matmuls; only the
+    # elementwise work is batched, so member b's samples are bit for bit those of draw_batch(gens[b])); draw_batch is it for one generator
 def draw_batch(cfg, reference: Dataset, n, gen: torch.Generator) -> Batch
     # n fresh samples of the task's law, drawn on gen's device in reference.x's dtype (no loop over samples, no CPU round trip), with the
     # fixed structure of reference.extras: toy -> the sector balls (_uniform_ball) mapped by S and M; linear_teacher -> latents uniform on
@@ -540,6 +542,11 @@ or teacher maps of the dataset) instead of training on the dataset. The contract
 - Resume and extension. `rng_state["data_streams"]` holds the members' generator states (refused by a run of the other
   kind), written before the step draws, so resume is exact. `append_members` concatenates them; the staging run of an
   extension keeps train.seed under Adam online (as under member noise), so its new members equal a from-scratch run's.
+  Under SGLD on the global noise stream an extension is never bit for bit a from-scratch run, online or not.
+  `train._check_stream_seeds` refuses a stream seed equal to train.seed or to a member's noise seed.
+- Readers. The large-data readers (`large_data_view.experiment_settings`), a large_data experiment with a
+  `train.batch_size` axis and `lrtune.evaluate_setting` refuse online runs; the report names the evaluation set
+  (`SettingResult.scored_on`).
 - Refusals: the theories of one fixed dataset raise `OnlineUnsupportedError` before any file access (see config.py).
 
 Ensembles (`net.B > 1`). One run trains B copies of the network that share the dataset and differ in their initial

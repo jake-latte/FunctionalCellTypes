@@ -117,8 +117,15 @@ So against full batch:
 
 ## Per-step sampler and member streams
 
-- `fct.tasks.draw_batch(cfg, reference, n, gen)` returns a `Batch(x, y)` of n fresh samples,
-  drawn on the generator's device: no CPU round trip, no loop over samples.
+- `fct.tasks.draw_batches(cfg, reference, n, gens)` returns a `Batch(x, y)` of shape
+  (B, n, D): n fresh samples per generator, drawn on the generators' device, with no CPU round
+  trip and no loop over samples. `draw_batch` does the same for one generator.
+  - Each member's random numbers come from its own generator, in its own calls. Only the
+    elementwise arithmetic is batched across members, and every element is computed on its
+    own. The maps by S, M or the teacher are one matmul per member, of the same shape whatever
+    B, because a batched matmul may round differently with the batch size.
+  - So member b's samples are those its generator gives alone, bit for bit. A test checks this
+    on the CPU and on CUDA.
   - toy: the sector balls (`_uniform_ball`, now on the generator's device; CPU draws are bit
     for bit those of before), mapped by the reference's S and M. No QR and no S or M redraw,
     unlike `resample`.
@@ -129,6 +136,10 @@ So against full batch:
   - `data_stream_seed(data.seed, train.seed, b)`: the first 4 bytes of a sha256, like
     `member_noise_seed`. `data_stream_seeds` refuses two members on one stream, or a stream
     on data.seed.
+  - Before a run (and before an extension, over the whole grown ensemble),
+    `train._check_stream_seeds` also refuses a stream seed equal to train.seed (the global
+    RNG's seed) or to any member's noise seed: a generator of the same seed would draw
+    correlated numbers.
   - `DataStreams`: one generator per member, on the net's device. `draw()` stacks the
     members' batches, (B, n, D) for an ensemble and (n, D) for a single net.
   - Member b's data depend on b alone, not on B.
@@ -148,8 +159,32 @@ So against full batch:
     `append_members` concatenates the stream states.
   - Under Adam online, and under SGLD with member noise, the staging run keeps train.seed. Its
     members then equal a from-scratch run's bit for bit (for b0 >= 2, on the CPU).
-  - Under SGLD on the global stream, the staging run takes `extension_seed`. Its new members
-    then see other data than a from-scratch run's, though still independent of the old ones.
+  - **Under SGLD on the global noise stream (`member_noise` false), an extension is never bit
+    for bit a from-scratch run**, online or not: the staging run takes `extension_seed`, so its
+    new members draw other noise and, online, other data than a from-scratch run's members.
+    They are new samples of the same law, independent of the old members.
+
+## Readers that took the dataset for the training set
+
+An online run's dataset is its evaluation set, so the readers that treat it as the training set
+were swept:
+- Refused with OnlineUnsupportedError:
+  - the large-data readers (`large_data_view.experiment_settings`, which the large-data and
+    linear-variants notebooks read through, and which labels its curves by nu = P / N and
+    alpha = P / D), before any setting is read;
+  - a `large_data` experiment with a `train.batch_size` axis (an ExpConfig validation error);
+  - `lrtune.evaluate_setting`, whose train_mse would be the evaluation set's, before any file
+    access.
+  - The theories (below) already refuse online runs, and with them the linear-ring and
+    linear-variants comparisons with the theory.
+- Labelled: the results report (`report.SettingResult.scored_on`) says its metrics are "on the
+  evaluation set (online learning)" instead of "on the training set".
+- Left as they are, because they read the dataset as data, not as the training set:
+  - the phase and exp views and spatial_exp, which take the MIR, tuning and lattice measures on
+    the dataset (the evaluation set, which suits them);
+  - the history's loss parts (a batch's, see above);
+  - the sample store, which holds no data;
+  - `analyse`, which serves the position task, and that task is refused online.
 
 ## Refusals (OnlineUnsupportedError, before any file access)
 
@@ -213,11 +248,63 @@ The CLI reports the error in one line.
 
 ## Results
 
+- Review round 1 (merge after one MED fix) asked for: the reader sweep, LOW-2 (the stream
+  seeds against train.seed and the member noise seeds), two tests that could not fail (the
+  extension's collision check, the start check's per-sample loss), the append_members
+  docstring, the profile, and this note on global-noise extension. All are done above.
+  tests/test_online.py now has 58 tests (2 of them on CUDA, skipped without it). The targeted run
+  (test_online, test_toy_analysis, test_lrtune, the large-data, report and hash files, tasks,
+  extension, linear-variants view and exp): 1093 passed, ruff clean. No full suite.
 - Full suite at 6be0fbb (tmp/full.log): 3 failed, 4182 passed, 16 warnings in 3170.82s. All three
   failures were tests that rebuild a hash by hand and needed the new field left out at its
   default (test_schema, test_sgld_step_scale, test_spatial_prior). No hash moved. Fixed in
   6694d25, and those three files then gave 89 passed.
 - ruff check and ruff format --check on fct and tests: clean.
+
+## Profile (LOW-5, cuda:0 = RTX 4500 Ada)
+
+One online step on the toy task (dims (2, 2)), N = 64, L = 1, bias, batch 256, timed over 50
+steps after 5 of warm-up (tmp/profile_online.py, not committed). The draw is
+`DataStreams.draw`; "fwd/bwd" is `_step` on a fixed batch.
+
+Before batching the draw (one sampler call per member):
+
+| B | optimiser | dtype | draw | fwd/bwd + step | whole step | draw share |
+|---|---|---|---|---|---|---|
+| 8 | adam | f32 | 1.59 ms | 1.77 ms | 3.68 ms | 43% |
+| 8 | sgld, member noise | f32 | 1.69 ms | 3.11 ms | 4.86 ms | 35% |
+| 1000 | adam | f32 | 114.8 ms | 4.2 ms | 123.2 ms | 93% |
+| 1000 | sgld, member noise | f32 | 176.4 ms | 51.6 ms | 231.8 ms | 76% |
+| 8 | adam | f64 | 1.54 ms | 1.67 ms | 3.40 ms | 45% |
+| 8 | sgld, member noise | f64 | 1.54 ms | 2.32 ms | 3.97 ms | 39% |
+| 1000 | adam | f64 | 108.8 ms | 13.9 ms | 121.3 ms | 90% |
+| 1000 | sgld, member noise | f64 | 118.3 ms | 37.2 ms | 155.5 ms | 76% |
+
+After (`draw_batches`: per-member RNG calls and matmuls, batched elementwise work):
+
+| B | optimiser | dtype | draw | fwd/bwd + step | whole step | draw share |
+|---|---|---|---|---|---|---|
+| 8 | adam | f32 | 0.62 ms | 1.30 ms | 1.94 ms | 32% |
+| 8 | sgld, member noise | f32 | 0.52 ms | 1.72 ms | 2.46 ms | 21% |
+| 1000 | adam | f32 | 52.6 ms | 4.1 ms | 53.0 ms | 99% |
+| 1000 | sgld, member noise | f32 | 49.3 ms | 32.1 ms | 87.4 ms | 56% |
+| 8 | adam | f64 | 0.75 ms | 1.27 ms | 1.93 ms | 39% |
+| 8 | sgld, member noise | f64 | 0.75 ms | 2.07 ms | 2.91 ms | 26% |
+| 1000 | adam | f64 | 63.5 ms | 14.1 ms | 63.8 ms | 100% |
+| 1000 | sgld, member noise | f64 | 63.5 ms | 42.1 ms | 96.2 ms | 66% |
+
+Reading the tables:
+- The draw is now about 2x faster. At B = 1000 it still dominates the step (about 50 to 65
+  ms, about 50 us per member).
+- What is left is launch-bound: 4 random-number calls and 2 matmuls per member, issued from
+  Python.
+- Going further while keeping per-member streams exact would need one batched matmul, which may
+  round differently with B and so break "member b alone draws what it draws in the ensemble".
+  Another route is a counter-based generator over members, which torch does not offer per
+  member.
+- At B = 8 the draw costs under 1 ms.
+- The whole-step column is timed separately and has run-to-run noise of a few percent, so the
+  parts need not add up exactly.
 
 ## Open (for the PI)
 
@@ -230,7 +317,5 @@ The CLI reports the error in one line.
 - The history logs the batch's loss parts, not evaluation-set values. An evaluation-loss
   history key, computed every log_int steps on the evaluation set, would make curves smoother
   and comparable across batch sizes.
-- One sampler call per member per step: a Python loop over B, as the member noise has. Not
-  measured at B ~ 1000.
 - The exp layer (presets, a shared `batch_size` field, the toy task in `ExpConfig.task`) is
   T5's. `train.batch_size` can already be an axis, as any Config field.
