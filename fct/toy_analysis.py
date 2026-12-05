@@ -703,6 +703,55 @@ def seed_comparison(
     )
 
 
+@dataclass(frozen=True)
+class SimilarityNull:
+    """The split-half null of the loading similarity, averaged over `n_splits` random splits.
+    `within` (B, M): sim(first half of b, second half of b), the similarity two draws of one
+    arrangement reach at N/2 neurons each. `between` (B, B, M): sim(first half of a, second half
+    of b), the seed comparison at the same size; its diagonal is `within`."""
+
+    within: Tensor
+    between: Tensor
+    n_splits: int
+
+
+def split_half_similarity(
+    Ws: Tensor, sectors: Sectors, n_splits: int = 20, seed: int = 0, kappa: float = KAPPA
+) -> SimilarityNull:
+    """The null for `loading_similarity` across seeds: how far below 1 two halves of one member's
+    neurons sit, against how far halves of two members sit, both at N/2 against N/2 neurons
+    (`SimilarityNull`). Symmetry breaking across seeds shows as `between` clearly below
+    `within`; equal values mean the seeds cannot be told apart from one seed's own spread
+    (two independent draws of one arrangement). Two halves of one member never share a neuron,
+    so an exact copy of a member reads above the null. Each split draws one permutation per member (numpy PCG64 from `seed`, independent of torch's
+    streams); with odd N one neuron is left out. Ws (B, N, K) share one dataset (one S); B = 1
+    gives `within` alone. NaN where a half does not load a sector."""
+    if Ws.ndim != 3:
+        raise ValueError(f"need encoders (B, N, K), got shape {tuple(Ws.shape)}")
+    B, N, _ = Ws.shape
+    if N < 2:
+        raise ValueError(f"a split needs at least 2 neurons, got N = {N}")
+    if n_splits < 1:
+        raise ValueError(f"n_splits must be at least 1, got {n_splits}")
+    rng = np.random.default_rng(seed)
+    half = N // 2
+
+    def one_split() -> Tensor:
+        perms = [torch.from_numpy(rng.permutation(N)).to(Ws.device) for _ in range(B)]
+        firsts = [Ws[b][p[:half]] for b, p in enumerate(perms)]
+        seconds = [Ws[b][p[half : 2 * half]] for b, p in enumerate(perms)]
+        return torch.stack(
+            [
+                torch.stack([loading_similarity(f, s, sectors, kappa) for s in seconds])
+                for f in firsts
+            ]
+        )
+
+    between = torch.stack([one_split() for _ in range(n_splits)]).mean(dim=0)
+    within = torch.diagonal(between, dim1=0, dim2=1).T
+    return SimilarityNull(within=within, between=between, n_splits=n_splits)
+
+
 # -------------------------------------------------------------------------------- readers
 def toy_sectors(dataset: Dataset) -> Sectors:
     """The sector basis of a dataset of task 'toy' (its extras S and sector_dims).
