@@ -111,3 +111,18 @@ def test_git_tracks_only_the_spec(tmp_path):
     assert ignored("setting-0/final.pt")
     assert ignored("setting-0")
     assert ignored("data.npz")
+
+
+def test_a_fork_regenerates_an_experiment_from_its_exp_json_alone(tmp_path, capsys):
+    from fct.cli import main
+
+    original, fork = tmp_path / "orig", tmp_path / "fork"
+    assert main(["exp", "init", str(original), "--preset", "tiny", "--set", "n_epochs=2"]) == 0
+    fork.mkdir()
+    (fork / "exp.json").write_text((original / "exp.json").read_text())
+    assert main(["exp", "list", str(fork)]) == 0
+    assert main(["exp", "status", str(fork)]) == 0
+    assert "0 done" in capsys.readouterr().out
+    assert main(["exp", "run", str(fork), "--index", "0"]) == 0
+    assert main(["exp", "status", str(fork)]) == 0
+    assert "1 done" in capsys.readouterr().out.splitlines()[-1]
