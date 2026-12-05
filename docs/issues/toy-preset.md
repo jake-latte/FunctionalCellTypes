@@ -171,8 +171,9 @@ b = 0 and symmetric rates are the energy minimum.
     - q^1/q^0 is 1.20, 1.74 and 1.93 at rate_lambda 10, 1e2 and 1e3, against 1.52, 1.91 and
       1.99 predicted with the shift;
     - the off-block mass is 0.090, 0.070 and 0.039.
-  - So the Gram follows toy.tex once the estimate exceeds (K + D)/2 in the small sector, and
-    not before. The numbers fit the estimate; they do not fix its constant.
+  - The agreement improves steadily as the estimate grows: the measured ratio is 79%, 91% and
+    97% of the prediction. There is no sharp threshold, and the data do not fix the estimate's
+    constant.
 - **weight_lambda 1e-4** (probe_beta1e4, at beta 1e4, h 0.5, rate_lambda 10, the rate stage's
   rate10 run but for weight_lambda):
 
