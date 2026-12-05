@@ -302,3 +302,8 @@ b = 0 and symmetric rates are the energy minimum.
 
 ## What I ran
 
+- Targeted tests (presets, hashes, phase-transition preset, toy presets, exp toy, the null,
+  toy analysis, report, lrtune, monitor): 365 passed.
+- ruff check and ruff format --check on fct, tests and scripts: clean.
+- Full suite at 9c774bd (tmp/full.log): 4300 passed, 16 warnings in 3824.73s. The only later
+  commit, 5efa8f9, changes this file alone.
