@@ -80,6 +80,7 @@ from fct.config import (
     SolverConfig,
     law_beta,
     refuse_bias,
+    refuse_online,
     resolve_dtype,
 )
 from fct.data import Dataset, check_dataset_sizes, task_dims
@@ -2741,6 +2742,7 @@ def run_meanfield(
     solved with its spatial kernels (`spatial_meanfield_inputs` on the points solved), so the
     result's Phi is the plain kernel and `result.spatial` holds C and the spectra (`solve`).
     Raises, before any file access: BiasUnsupportedError for a net with biases (net.bias),
+    OnlineUnsupportedError for an online run (train.batch_size),
     NonlinearMeanFieldDeferred unless cfg.net.phi is "id", SampledLinearSingleSiteDisabled for a linear one solved "sampled"
     (`require_exact_linear`), ValueError if the dataset's P or D_out is not the config's (the
     cache hash describes the config), NegativityPenaltyUnsupportedError if
@@ -2843,8 +2845,11 @@ def _run_settings(cfg: Config, dataset: Dataset) -> SolveSettings:
     that is not the exact linear one. That last refusal is not reached while
     `require_exact_linear` refuses every other solve; it keeps the sampled solver, which knows
     only the iid prior, from a spatial config once nonlinear solves are enabled. A net with
-    biases (net.bias) is refused first, BiasUnsupportedError: the action has none."""
+    biases (net.bias) is refused first, BiasUnsupportedError: the action has none, and an
+    online run (train.batch_size) next, OnlineUnsupportedError: the action is that of one fixed
+    dataset."""
     refuse_bias(cfg.net, "the mean-field theory")
+    refuse_online(cfg.train, "the mean-field theory (train.batch_size)")
     require_exact_linear(cfg.net.phi, cfg.meanfield)
     D_out = check_dataset_sizes(cfg, dataset)
     settings = solve_settings(cfg, dataset.x.shape[0], D_out)

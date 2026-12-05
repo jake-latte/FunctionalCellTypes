@@ -74,6 +74,7 @@ from fct.config import (
     Teacher,
     TrainConfig,
     load_config,
+    refuse_online,
     reject_latent_range,
     require_orthonormal_for_scale,
     resolve_device,
@@ -1587,6 +1588,7 @@ def run_setting(
     cfg = setting_config(exp, setting)
     if stage == "solve":
         require_exact_linear(cfg.net.phi, cfg.meanfield)
+        refuse_online(cfg.train, "the mean-field solve (train.batch_size)")
     if stage == "train":
         _check_members_fit(root, exp, setting, cfg)
     _write_or_reconcile_config(cfg, directory)

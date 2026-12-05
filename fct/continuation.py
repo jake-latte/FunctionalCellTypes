@@ -73,7 +73,7 @@ import numpy as np
 import torch
 
 import fct.linear_meanfield as lin
-from fct.config import Config
+from fct.config import Config, refuse_online
 from fct.meanfield import config_linear_problem, resolve_beta
 from fct.tasks import Dataset
 
@@ -701,6 +701,8 @@ def config_problem_maker(cfg: Config, dataset: Dataset, name: str) -> ProblemMak
     """p ↦ the `LinearProblem` that `fct.meanfield.config_linear_problem` builds for cfg with the
     parameter `name` ("beta" or "lambda_max") set to p (`with_parameter`): β changes α through
     `network_constants`, λ_max rescales every population's kernel (the spectra, K_in in Φ0,
-    K_out and the penalty floor). The dataset does not depend on either."""
+    K_out and the penalty floor). The dataset does not depend on either. OnlineUnsupportedError
+    for an online run (train.batch_size), whose data are not one dataset."""
+    refuse_online(cfg.train, "the continuation of the mean-field saddle point (train.batch_size)")
     with_parameter(cfg, name, 1.0)  # refuse a bad name or config now, not at the first step
     return lambda p: config_linear_problem(with_parameter(cfg, name, p), dataset)[0]

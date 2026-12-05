@@ -27,8 +27,10 @@ from fct.cache import StaleCacheError, cache_paths
 from fct.config import (
     BiasUnsupportedError,
     Config,
+    OnlineUnsupportedError,
     default_config,
     load_config,
+    refuse_online,
     resolve_device,
     resolve_dtype,
     save_config,
@@ -223,6 +225,7 @@ USER_FIXABLE_ERRORS = (
     InadequateSamplerError,
     MalformedHistoryError,
     NonlinearMeanFieldDeferred,
+    OnlineUnsupportedError,
     ReadoutUnsupportedError,
     SampledLinearSingleSiteDisabled,
     SpatialPriorUnsupportedError,
@@ -237,6 +240,7 @@ def cmd_solve(args: argparse.Namespace) -> int:
     cfg, dataset = _load_inputs(args.cache_dir)
     try:  # before the net is loaded: a solve that is not run needs no trained net
         require_exact_linear(cfg.net.phi, cfg.meanfield)
+        refuse_online(cfg.train, "the mean-field solve (train.batch_size)")
     except USER_FIXABLE_ERRORS as err:
         raise CliError(str(err)) from err
     try:
