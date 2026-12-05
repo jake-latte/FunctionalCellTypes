@@ -177,22 +177,39 @@ def test_a_linear_teacher_batch_uses_the_reference_maps_and_bounds():
 DEVICES = ["cpu"] + (["cuda"] if torch.cuda.is_available() else [])
 
 
-@pytest.mark.parametrize("device", DEVICES)
-@pytest.mark.parametrize("data", [_toy_data(), _teacher_data()], ids=["toy", "teacher"])
-def test_a_batched_draw_gives_each_member_exactly_its_own_draw(device, data):
-    """The members' elementwise arithmetic is batched, so member b's samples must still be
-    those its generator gives alone, bit for bit, whatever the number of members."""
-    from fct.tasks import draw_batches
+# Sectors of dimension 3 and 5 make the ball's radius u^(1/d) a real power, which the CPU
+# rounds by the element's place in a buffer if it runs on the stacked members; an odd n puts
+# elements in a vectorised loop's scalar tail.
+_ODD_TOY = _toy_data(D_in=9, toy_sector_dims=[1, 3, 5], toy_sector_radii=[0.5, 1.0, 2.0])
 
-    ref = make_dataset(data, torch.device(device), F64)
+
+@pytest.mark.parametrize("dtype", [torch.float32, F64], ids=["f32", "f64"])
+@pytest.mark.parametrize("device", DEVICES)
+@pytest.mark.parametrize(
+    "data", [_toy_data(), _ODD_TOY, _teacher_data()], ids=["toy", "toy135", "teacher"]
+)
+def test_a_batched_draw_gives_each_member_exactly_its_own_draw(device, data, dtype):
+    """Member b's samples from a draw of many members are those its generator gives alone,
+    bit for bit, whatever the number of members, and the toy's are `_uniform_ball`'s."""
+    from fct.tasks import _uniform_ball, draw_batches
+
+    ref = make_dataset(data, torch.device(device), dtype)
+    seeds = range(5, 12)
 
     def gens():
-        return [torch.Generator(device=device).manual_seed(s) for s in (5, 6, 7)]
+        return [torch.Generator(device=device).manual_seed(s) for s in seeds]
 
-    x, y = draw_batches(data, ref, 33, gens())
-    for b, g in enumerate(gens()):
-        alone = draw_batch(data, ref, 33, g)
-        assert torch.equal(alone.x, x[b]) and torch.equal(alone.y, y[b])
+    for n in (7, 33):
+        x, y = draw_batches(data, ref, n, gens())
+        for b, g in enumerate(gens()):
+            alone = draw_batch(data, ref, n, g)
+            assert torch.equal(alone.x, x[b]) and torch.equal(alone.y, y[b]), (n, b)
+    if data.task == "toy":  # the samples are the ball law's own draws, mapped by S
+        g = torch.Generator(device=device).manual_seed(5)
+        dims, radii = data.toy_sector_dims, data.toy_sector_radii
+        blocks = [_uniform_ball(d, a, 7, g, dtype) for d, a in zip(dims, radii, strict=True)]
+        x = draw_batch(data, ref, 7, torch.Generator(device=device).manual_seed(5)).x
+        assert torch.equal(x, torch.cat(blocks, dim=1) @ ref.extras["S"].T)
 
 
 def test_draw_batch_refuses_a_task_without_a_sampler():
@@ -457,6 +474,22 @@ def test_an_extended_online_ensemble_equals_a_from_scratch_one(tmp_path, optimiz
     final = cache_paths(tmp_path / "ext").train / "final.pt"
     payload = load_artefact(final, fct.train.train_hash(big), CPU)
     assert len(payload["rng_state"]["data_streams"]) == 3
+
+
+@pytest.mark.parametrize("B, grown", [(2, 3), (2, 5)])
+def test_an_extension_equals_a_from_scratch_run_with_real_power_radii(tmp_path, B, grown):
+    """Regression: with a 3-dim sector and an odd batch on the CPU, a staging run of fewer
+    members must still draw each member's batches exactly as the whole ensemble does."""
+    data = _toy_data(D_in=4, toy_sector_dims=[3, 1], toy_sector_radii=[1.0, 0.5])
+    big = _cfg(B=grown, n_epochs=4, batch_size=7, data=data)
+    small = with_ensemble_size(big, B)
+    ds, net = _setup(small)
+    train(small, ds, net, tmp_path / "ext", **QUIET)
+    extended, extended_hist = extend_trained(big, ds, tmp_path / "ext", **QUIET)
+    _, net = _setup(big)
+    scratch, scratch_hist = train(big, ds, net, tmp_path / "scratch", **QUIET)
+    _same_parameters(extended, scratch)
+    assert extended_hist == scratch_hist
 
 
 def test_adam_online_learns_the_population_optimum_of_a_linear_toy(tmp_path):

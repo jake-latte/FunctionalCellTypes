@@ -553,11 +553,10 @@ class Batch(NamedTuple):
 
 
 # The online samplers below draw for several members at once, each member's numbers from its
-# own generator, and batch only the elementwise arithmetic across members (each element is
-# computed alone, so a member's samples do not depend on the others). The maps by S, M or the
-# teacher are one matmul per member, of the same shape whatever the number of members: a
-# batched matmul may round differently with the batch size. One member per call cost about 25
-# kernel launches; this is 4 random draws and 2 matmuls per member, plus a few batched ops.
+# own generator. Everything that could round differently with the shape it runs on (reductions,
+# transcendental functions such as pow, matmuls) runs per member on a tensor of the same shape
+# whatever the number of members; only single IEEE operations (+, *) are batched across
+# members, so member b's samples are bit for bit its generator's alone, on the CPU and on CUDA.
 Generators = Sequence[torch.Generator]
 
 
@@ -576,14 +575,23 @@ def _draw_toy(cfg: DataConfig, reference: Dataset, n: int, gens: Generators) -> 
     n uniforms per sector, as `_uniform_ball` draws them), mapped by the reference's S and M as
     `toy` maps its own. No QR and no S or M draws, unlike `resample`."""
     dtype = reference.x.dtype
+
+    def direction(g: torch.Generator, d: int) -> Tensor:
+        e = torch.randn((n, d), dtype=dtype, generator=g, device=g.device)
+        return e / e.norm(dim=1, keepdim=True)
+
+    def radius_factor(g: torch.Generator, d: int) -> Tensor:
+        return torch.rand((n, 1), dtype=dtype, generator=g, device=g.device) ** (1.0 / d)
+
     blocks = []
     for d, a in zip(cfg.toy_sector_dims, cfg.toy_sector_radii, strict=True):
-        direction = _draw(
-            gens, lambda g, d=d: torch.randn((n, d), dtype=dtype, generator=g, device=g.device)
-        )
-        u = _draw(gens, lambda g: torch.rand((n, 1), dtype=dtype, generator=g, device=g.device))
-        direction = direction / direction.norm(dim=-1, keepdim=True)
-        blocks.append(direction * a * u ** (1.0 / d))
+        # The norm and the power run per member, on its own (n, d) or (n, 1) tensor: on the CPU
+        # a reduction or a transcendental may round an element differently by its place in a
+        # larger buffer (vectorised body or scalar tail), so batching them would make a member's
+        # samples depend on B. The products below are single IEEE operations, the same anywhere.
+        e = _draw(gens, lambda g, d=d: direction(g, d))
+        r = _draw(gens, lambda g, d=d: radius_factor(g, d))
+        blocks.append(e * a * r)
     x = _per_member_map(torch.cat(blocks, dim=-1), reference.extras["S"])[0]
     return Batch(x, _per_member_map(x, reference.extras["M"])[0])
 
