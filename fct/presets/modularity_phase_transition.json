@@ -1,9 +1,9 @@
 {
-  "description": "Examining the existence of a pahse transition to modularity in single-hidden layer networks",
+  "description": "Modularity phase transition in a single-hidden-layer net, iid prior (hidden length_scale 0): does a change in the regularisation (weight prior and rate penalty) switch the learned representation, for phi in {id, tanh, relu}? SGLD at beta 1000, N 1024, P 256, B 8, lr 1.953125e-4 (step h = N lr = 0.2), 250k epochs, init from the prior. Axes: net.phi x train.weight_lambda in {0.1, 0.3, 1, 3, 10} (prior variance 10 to 0.1 per weight) x train.rate_lambda in {0, 1e-3, 1e-2, 1e-1, 1} (75 settings). Why these values: the first run (weight_lambda 1e-6 to 1e-2, 2026-12-05) never left free diffusion. The SGLD noise grows each weight's variance by 2h/beta per step (to 101 after 250k), while the prior relaxes on beta / (weight_lambda h stiffness) steps, 5e5 to 5e9 there, so neither axis could act and tanh saturated. Here the slowest prior mode relaxes in beta / (0.1 x 0.2 x 1) = 5e4 steps, five times within the run, and init from the prior starts the directions only the prior controls (60 of the 64 input directions; x has rank 4) at equilibrium. The SGLD prior step check is h (weight_lambda / 2 beta) stiffness <= 0.1 at weight_lambda 10. rate_lambda reaches 1, where the rate term should compete with the fit. Known caveats: the run-start check covers only the prior (not the data or rate curvature) on this penalty path, and equilibration is not monitored at run time. Smoke (2000 steps, init from the prior): weights start at their prior variance (U^2 per weight 10.2 at weight_lambda 0.1, 0.097 at 10); the fit reaches mse 3e-4 (id) at weight_lambda 0.1, rate_lambda 0 and collapses to 0.31 at 10 and 1. Cost: about 17 ms per step for all 8 members on an RTX 4500 Ada GPU, so about 1.2 GPU hours per setting. The spatial twin is modularity_phase_transition_spatial.",
   "N": 1024,
   "P": 256,
   "n_epochs": 250000,
-  "lr": 1.953125e-04,
+  "lr": 0.0001953125,
   "log_int": 1000,
   "save_int": 5000,
   "monitor_int": 5000,
@@ -32,6 +32,7 @@
   "task": "linear_teacher",
   "L": 1,
   "g": 1.0,
+  "init": "prior",
   "B": 8,
   "phi": "tanh",
   "weight_lambda": 1.0,
@@ -60,7 +61,7 @@
         "seed": 0
       },
       "kernel": {
-        "length_scale": 0.1,
+        "length_scale": 0.0,
         "amplitude": 1.0
       }
     },
@@ -140,24 +141,19 @@
       "tanh",
       "relu"
     ],
-    "spatial.hidden.kernel.length_scale": [
-      0.0,
-      0.1
-    ],
     "train.weight_lambda": [
-      1e-6,
-      1e-5,
-      1e-4,
-      1e-3,
-      1e-2
+      0.1,
+      0.3,
+      1.0,
+      3.0,
+      10.0
     ],
     "train.rate_lambda": [
       0.0,
-      1e-6,
-      1e-5,
-      1e-4,
-      1e-3,
-      1e-2
+      0.001,
+      0.01,
+      0.1,
+      1.0
     ]
   }
 }
