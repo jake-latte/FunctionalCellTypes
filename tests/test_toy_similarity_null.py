@@ -1,20 +1,36 @@
-"""The split-half null of the seed similarity (`fct.toy_analysis.split_half_similarity`).
+"""The rotation null of the seed similarity (`fct.toy_analysis.rotation_null_similarity`).
 
 `loading_similarity` is 1 for the same weighted directions and lower when two arrangements
-differ, but how far below 1 two *independent draws of the same arrangement* sit depends on N
-and kappa. The null answers that: the similarity between two random halves of one member's
-neurons. The between-seed value is taken on halves too (half of A against half of B), so both
-compare N/2 neurons with N/2 neurons. Synthetic cases with known answers, in the sector basis
-rotated by a random S."""
+differ, but its value for two *independent draws of one law* depends on N, kappa and the law.
+The rotation null compares sim(a, b) with sim(a, R b), R Haar-random within each sector (in the
+sector basis), at full N against full N. When the members' law is invariant under rotations
+within the sectors, R b has the law of b and is independent of a, so the two have the same
+expectation: the null is unbiased by construction. A split-half null (two halves of one
+member) is not: the halves of a tight frame are complementary, which biases it low.
+
+Synthetic cases with known answers, in the sector basis rotated by a random S. The laws:
+- tight frames: each member a Haar O(N) rotation of one fixed Gram (the phi = id gauge);
+- stratified: one neuron per arc of 2 pi / N, jittered within its arc;
+- iid: rows iid uniform on the circle.
+Each is rotation-invariant, so between = null must hold within the Monte Carlo error.
+"""
 
 import math
 
+import numpy as np
 import pytest
 import torch
 
-from fct.toy_analysis import Sectors, split_half_similarity
+from fct.toy_analysis import (
+    Sectors,
+    haar_orthogonal,
+    loading_similarity,
+    rotate_within_sectors,
+    rotation_null_similarity,
+)
 
 F64 = torch.float64
+N, B, REPLICATES = 64, 8, 6
 
 
 def _sectors(dims, seed: int = 0) -> Sectors:
@@ -28,8 +44,46 @@ def _on_circle(angles: torch.Tensor, sec: Sectors) -> torch.Tensor:
     return torch.stack([angles.cos(), angles.sin()], dim=1) @ sec.S.T
 
 
+def _tight(sec: Sectors, gen: torch.Generator) -> torch.Tensor:
+    d = sec.K
+    o, _ = torch.linalg.qr(torch.randn(N, N, dtype=F64, generator=gen))
+    return o[:, :d] @ sec.S.T
+
+
+def _stratified(sec: Sectors, gen: torch.Generator) -> torch.Tensor:
+    arcs = torch.arange(N, dtype=F64) + torch.rand(N, dtype=F64, generator=gen)
+    return _on_circle(2 * math.pi * arcs / N, sec)
+
+
+def _iid(sec: Sectors, gen: torch.Generator) -> torch.Tensor:
+    return _on_circle(2 * math.pi * torch.rand(N, dtype=F64, generator=gen), sec)
+
+
+def _excess(Ws: torch.Tensor, sec: Sectors, seed: int) -> float:
+    """Mean over ordered pairs a != b of between - null (sector 0)."""
+    result = rotation_null_similarity(Ws, sec, n_rotations=40, seed=seed)
+    off = ~torch.eye(Ws.shape[0], dtype=torch.bool)
+    return (result.between[:, :, 0][off] - result.null[:, :, 0][off]).mean().item()
+
+
+@pytest.mark.parametrize(("law", "d"), [("tight", 2), ("tight", 4), ("stratified", 2), ("iid", 2)])
+def test_the_null_is_unbiased_for_rotation_invariant_laws(law, d):
+    sec = _sectors((d,), seed=d)
+    make = {"tight": _tight, "stratified": _stratified, "iid": _iid}[law]
+    gen = torch.Generator().manual_seed(100 + d)
+    excess = torch.tensor(
+        [
+            _excess(torch.stack([make(sec, gen) for _ in range(B)]), sec, seed=rep)
+            for rep in range(REPLICATES)
+        ]
+    )
+    se = excess.std() / math.sqrt(REPLICATES)
+    # The split-half null's bias on these laws was +0.02 to +0.1; this must be far smaller.
+    assert abs(excess.mean().item()) < max(3 * se.item(), 0.005)
+    assert abs(excess.mean().item()) < 0.01
+
+
 def _clusters(centres, sec: Sectors, per_cluster: int = 8) -> torch.Tensor:
-    """Tight clusters of neurons (spread 0.1 rad) at the given centre angles."""
     spread = torch.linspace(-0.05, 0.05, per_cluster, dtype=F64)
     return _on_circle(torch.cat([c + spread for c in centres]), sec)
 
@@ -39,82 +93,78 @@ SQUARE = [j * QUARTER for j in range(4)]
 SQUARE_45 = [QUARTER / 2 + j * QUARTER for j in range(4)]
 
 
-def _drawn_clusters(centres, sec: Sectors, seed: int, per_cluster: int = 16) -> torch.Tensor:
-    """Neurons drawn independently around the centres (normal jitter, 0.3 rad)."""
-    gen = torch.Generator().manual_seed(seed)
-    jitter = 0.3 * torch.randn(len(centres), per_cluster, dtype=F64, generator=gen)
-    return _on_circle((torch.tensor(centres, dtype=F64)[:, None] + jitter).reshape(-1), sec)
-
-
-def test_two_draws_of_one_arrangement_sit_at_the_null():
-    """Two members draw their neurons independently from one clustered law: their halves are
-    as alike as two halves of one member, up to the split and draw noise."""
-    sec = _sectors((2,), seed=1)
-    Ws = torch.stack([_drawn_clusters(SQUARE, sec, seed) for seed in (2, 3)])
-    null = split_half_similarity(Ws, sec, n_splits=200, seed=0)
-    assert null.within.shape == (2, 1) and null.between.shape == (2, 2, 1)
-    assert null.between[0, 1, 0].item() == pytest.approx(null.within.mean().item(), abs=0.03)
-    assert null.within.min().item() > 0.8
-
-
-def test_a_copy_of_one_member_sits_above_the_null():
-    """A copy shares its neurons, so its halves can overlap the other member's, which two
-    halves of one member never do: identical arrangements read above the null, not at it."""
-    sec = _sectors((2,), seed=1)
-    a = _drawn_clusters(SQUARE, sec, seed=2)
-    b = a[torch.randperm(a.shape[0], generator=torch.Generator().manual_seed(2))]
-    null = split_half_similarity(torch.stack([a, b]), sec, n_splits=200, seed=0)
-    assert null.between[0, 1, 0].item() > null.within[0, 0].item()
-
-
-def test_rotated_arrangements_sit_well_below_the_null():
+def test_arrangements_rotated_by_45_degrees_sit_below_the_null():
+    """Two four-fold cluster patterns at their worst relative angle: the rotation null averages
+    over every relative angle, so it sits clearly above their similarity."""
     sec = _sectors((2,), seed=3)
-    Ws = torch.stack([_clusters(SQUARE, sec), _clusters(SQUARE_45, sec)])
-    null = split_half_similarity(Ws, sec, n_splits=50, seed=0)
-    assert null.between[0, 1, 0].item() < 0.2
-    assert null.within.min().item() > 0.8
+    result = rotation_null_similarity(
+        torch.stack([_clusters(SQUARE, sec), _clusters(SQUARE_45, sec)]), sec, n_rotations=200
+    )
+    between, null = result.between[0, 1, 0].item(), result.null[0, 1, 0].item()
+    assert between < 0.2
+    assert null - between > 0.15
 
 
-def test_the_diagonal_of_between_is_within_and_between_is_symmetric_on_average():
-    sec = _sectors((2, 1), seed=4)
-    gen = torch.Generator().manual_seed(5)
-    Ws = torch.randn(3, 16, 3, dtype=F64, generator=gen)
-    null = split_half_similarity(Ws, sec, n_splits=400, seed=1)
-    torch.testing.assert_close(torch.diagonal(null.between, dim1=0, dim2=1), null.within.T)
-    # half 1 of a against half 2 of b, and the reverse, are the same law
-    torch.testing.assert_close(null.between, null.between.transpose(0, 1), atol=0.03, rtol=0)
+def test_the_same_arrangement_sits_above_the_null_and_self_rotation_reads_anisotropy():
+    sec = _sectors((2,), seed=4)
+    a = _clusters(SQUARE, sec)
+    result = rotation_null_similarity(torch.stack([a, a.flip(0)]), sec, n_rotations=200)
+    assert result.between[0, 1, 0].item() == pytest.approx(1.0)
+    assert result.null[0, 1, 0].item() < 0.7
+    # an isotropic member (stratified, dense) is barely changed by a rotation
+    iso = rotation_null_similarity(
+        _stratified(sec, torch.Generator().manual_seed(5))[None], sec, n_rotations=50
+    )
+    assert iso.null[0, 0, 0].item() > 0.95
 
 
-def test_a_member_whose_neurons_share_one_direction_has_a_null_of_one():
-    sec = _sectors((2,), seed=6)
-    a = _on_circle(torch.zeros(6, dtype=F64), sec) * torch.arange(1, 7, dtype=F64)[:, None]
-    null = split_half_similarity(a[None], sec, n_splits=5, seed=0)
-    torch.testing.assert_close(null.within, torch.ones(1, 1, dtype=F64))
+def test_rotating_within_sectors_keeps_each_sectors_gram_spectrum_and_the_other_sectors():
+    sec = _sectors((2, 3), seed=6)
+    W = torch.randn(10, 5, dtype=F64, generator=torch.Generator().manual_seed(7))
+    rng_rot = [haar_orthogonal(2, seed=1), torch.eye(3, dtype=F64)]
+    rotated = rotate_within_sectors(W, sec, rng_rot)
+    u, v = W @ sec.S, rotated @ sec.S
+    torch.testing.assert_close(v[:, 2:], u[:, 2:])
+    torch.testing.assert_close(v[:, :2].norm(dim=1), u[:, :2].norm(dim=1))
+    q = haar_orthogonal(4, seed=2)
+    torch.testing.assert_close(q.T @ q, torch.eye(4, dtype=F64))
 
 
-def test_the_splits_are_reproducible_from_the_seed():
-    sec = _sectors((2,), seed=7)
-    Ws = torch.randn(2, 10, 2, dtype=F64, generator=torch.Generator().manual_seed(8))
-    first = split_half_similarity(Ws, sec, n_splits=3, seed=11)
-    torch.testing.assert_close(first.within, split_half_similarity(Ws, sec, 3, seed=11).within)
-    assert not torch.equal(first.within, split_half_similarity(Ws, sec, 3, seed=12).within)
-    assert first.n_splits == 3
-
-
-def test_an_unloaded_sector_gives_nan():
-    sec = _sectors((1, 1), seed=9)
-    u = torch.zeros(4, 2, dtype=F64)
-    u[:, 0] = 1.0
-    null = split_half_similarity((u @ sec.S.T)[None], sec, n_splits=2, seed=0)
-    assert null.within[0, 0].item() == pytest.approx(1.0)
-    assert math.isnan(null.within[0, 1].item())
+def test_the_rotations_are_reproducible_from_the_seed_and_nan_marks_an_unloaded_sector():
+    sec = _sectors((1, 2), seed=8)
+    u = torch.zeros(6, 3, dtype=F64)
+    u[:, 1:] = torch.randn(6, 2, dtype=F64, generator=torch.Generator().manual_seed(9))
+    Ws = torch.stack([u @ sec.S.T, u.flip(0) @ sec.S.T])
+    first = rotation_null_similarity(Ws, sec, n_rotations=5, seed=3)
+    again = rotation_null_similarity(Ws, sec, n_rotations=5, seed=3)
+    torch.testing.assert_close(first.null, again.null, equal_nan=True)
+    assert math.isnan(first.null[0, 1, 0].item()) and math.isnan(first.between[0, 1, 0].item())
+    assert math.isfinite(first.null[0, 1, 1].item())
+    assert first.n_rotations == 5
 
 
 @pytest.mark.parametrize(
-    ("shape", "n_splits", "match"),
-    [((2, 1, 2), 1, "at least 2 neurons"), ((2, 4, 2), 0, "n_splits"), ((4, 2), 1, r"\(B, N, K\)")],
+    ("shape", "n_rotations", "match"),
+    [((2, 4, 2), 0, "n_rotations"), ((4, 2), 1, r"\(B, N, K\)")],
 )
-def test_bad_inputs_are_refused(shape, n_splits, match):
+def test_bad_inputs_are_refused(shape, n_rotations, match):
     sec = _sectors((2,), seed=10)
     with pytest.raises(ValueError, match=match):
-        split_half_similarity(torch.ones(shape, dtype=F64), sec, n_splits=n_splits)
+        rotation_null_similarity(torch.ones(shape, dtype=F64), sec, n_rotations=n_rotations)
+
+
+def test_the_batched_kernels_equal_loading_similarity_pair_by_pair():
+    """between is loading_similarity of each pair, and one rotation's null is that of the pair
+    with the second member rotated by rotate_within_sectors (two sectors, a silent neuron)."""
+    sec = _sectors((2, 3), seed=11)
+    gen = torch.Generator().manual_seed(12)
+    Ws = torch.randn(3, 9, 5, dtype=F64, generator=gen)
+    Ws[1, 4] = 0.0
+    result = rotation_null_similarity(Ws, sec, n_rotations=1, seed=13)
+    rng = np.random.default_rng(13)
+    rotations = [haar_orthogonal(d, rng) for d in sec.dims]
+    for a in range(3):
+        for b in range(3):
+            torch.testing.assert_close(result.between[a, b], loading_similarity(Ws[a], Ws[b], sec))
+            rotated = rotate_within_sectors(Ws[b], sec, rotations)
+            torch.testing.assert_close(result.null[a, b], loading_similarity(Ws[a], rotated, sec))

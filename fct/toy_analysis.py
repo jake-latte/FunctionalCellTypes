@@ -703,53 +703,106 @@ def seed_comparison(
     )
 
 
+def haar_orthogonal(d: int, seed: int | np.random.Generator) -> Tensor:
+    """A Haar-random d x d orthogonal matrix (float64): the Q of a Gaussian matrix with the
+    signs of R's diagonal moved into it, which makes the law exactly Haar. numpy PCG64, so the
+    draws are independent of torch's streams."""
+    rng = seed if isinstance(seed, np.random.Generator) else np.random.default_rng(seed)
+    q, r = np.linalg.qr(rng.standard_normal((d, d)))
+    return torch.from_numpy(q * np.sign(np.diag(r)))
+
+
+def rotate_within_sectors(W: Tensor, sectors: Sectors, rotations: Sequence[Tensor]) -> Tensor:
+    """W (N, K) with each sector's loadings rotated: U~_a -> U~_a R_a in the sector basis
+    (U~ = W S), returned in data coordinates. rotations[a] is d_a x d_a orthogonal."""
+    if len(rotations) != sectors.M:
+        raise ValueError(f"need one rotation per sector ({sectors.M}), got {len(rotations)}")
+    blocks = sector_loadings(W, sectors)
+    rotated = [b @ r.to(b.device, b.dtype) for b, r in zip(blocks, rotations, strict=True)]
+    return torch.cat(rotated, dim=1) @ sectors.S.T
+
+
 @dataclass(frozen=True)
-class SimilarityNull:
-    """The split-half null of the loading similarity, averaged over `n_splits` random splits.
-    `within` (B, M): sim(first half of b, second half of b), the similarity two draws of one
-    arrangement reach at N/2 neurons each. `between` (B, B, M): sim(first half of a, second half
-    of b), the seed comparison at the same size; its diagonal is `within`."""
+class RotationNull:
+    """The seed similarity and its rotation null, (B, B, M) each. `between[a, b]` is
+    sim(W_a, W_b) (`loading_similarity`), 1 on the diagonal. `null[a, b]` is the mean over
+    `n_rotations` Haar rotations R (independent per sector) of sim(W_a, R W_b); on the diagonal
+    it is the similarity of a member with itself rotated, below 1 as far as the member's
+    arrangement is anisotropic. `null_sd` is the spread over the rotations."""
 
-    within: Tensor
     between: Tensor
-    n_splits: int
+    null: Tensor
+    null_sd: Tensor
+    n_rotations: int
 
 
-def split_half_similarity(
-    Ws: Tensor, sectors: Sectors, n_splits: int = 20, seed: int = 0, kappa: float = KAPPA
-) -> SimilarityNull:
-    """The null for `loading_similarity` across seeds: how far below 1 two halves of one member's
-    neurons sit, against how far halves of two members sit, both at N/2 against N/2 neurons
-    (`SimilarityNull`). Symmetry breaking across seeds shows as `between` clearly below
-    `within`; equal values mean the seeds cannot be told apart from one seed's own spread
-    (two independent draws of one arrangement). Two halves of one member never share a neuron,
-    so an exact copy of a member reads above the null. Each split draws one permutation per member (numpy PCG64 from `seed`, independent of torch's
-    streams); with odd N one neuron is left out. Ws (B, N, K) share one dataset (one S); B = 1
-    gives `within` alone. NaN where a half does not load a sector."""
+def rotation_null_similarity(
+    Ws: Tensor, sectors: Sectors, n_rotations: int = 50, seed: int = 0, kappa: float = KAPPA
+) -> RotationNull:
+    """The null for `loading_similarity` across seeds (`RotationNull`), at full N against full N.
+
+    If the members' law is invariant under rotations within each sector, then R W_b has the law
+    of W_b and is independent of W_a. So E sim(W_a, W_b) = E sim(W_a, R W_b): between = null in
+    expectation, for any N, kappa or arrangement law. That is the hypothesis of seeds that
+    orient their arrangements independently (or have none).
+    - between above the null: the seeds share an orientation (pinned, e.g. by S or the sample).
+    - between below the null: the seeds avoid each other's orientation.
+    The rotations come from numpy PCG64 seeded by `seed` (`haar_orthogonal`), one draw per
+    rotation, shared by every pair. Ws (B, N, K) share one dataset (one S). NaN where a member
+    does not load a sector."""
     if Ws.ndim != 3:
         raise ValueError(f"need encoders (B, N, K), got shape {tuple(Ws.shape)}")
-    B, N, _ = Ws.shape
-    if N < 2:
-        raise ValueError(f"a split needs at least 2 neurons, got N = {N}")
-    if n_splits < 1:
-        raise ValueError(f"n_splits must be at least 1, got {n_splits}")
+    if n_rotations < 1:
+        raise ValueError(f"n_rotations must be at least 1, got {n_rotations}")
+    if not kappa > 0:
+        raise ValueError(f"kappa must be positive, got {kappa}")
     rng = np.random.default_rng(seed)
-    half = N // 2
+    # One draw per rotation and sector, in this order, shared by every pair.
+    rotations = [[haar_orthogonal(d, rng) for d in sectors.dims] for _ in range(n_rotations)]
+    # blocks[a] (B, N, d_a): every member's loadings on sector a
+    blocks = [torch.stack(b) for b in zip(*(sector_loadings(W, sectors) for W in Ws), strict=True)]
+    between, null, spread = [], [], []
+    for a, block in enumerate(blocks):
+        e, w = _weighted_directions(block)
+        self_k = _batch_kernel(e, w, e, w, kappa).diagonal()
+        norm = (self_k[:, None] * self_k[None, :]).sqrt()
+        loaded = torch.tensor([_loads(b, W) for b, W in zip(block, Ws, strict=True)])
+        pair_loaded = (loaded[:, None] & loaded[None, :]).to(norm.device)
+        nan = torch.full_like(norm, math.nan)
 
-    def one_split() -> Tensor:
-        perms = [torch.from_numpy(rng.permutation(N)).to(Ws.device) for _ in range(B)]
-        firsts = [Ws[b][p[:half]] for b, p in enumerate(perms)]
-        seconds = [Ws[b][p[half : 2 * half]] for b, p in enumerate(perms)]
-        return torch.stack(
-            [
-                torch.stack([loading_similarity(f, s, sectors, kappa) for s in seconds])
-                for f in firsts
-            ]
-        )
+        def similarity(
+            e_b: Tensor, norm=norm, e=e, w=w, pair_loaded=pair_loaded, nan=nan
+        ) -> Tensor:
+            return (_batch_kernel(e, w, e_b, w, kappa) / norm).where(pair_loaded, nan)
 
-    between = torch.stack([one_split() for _ in range(n_splits)]).mean(dim=0)
-    within = torch.diagonal(between, dim1=0, dim2=1).T
-    return SimilarityNull(within=within, between=between, n_splits=n_splits)
+        samples = torch.stack(
+            [similarity(e @ r[a].to(e.device, e.dtype)) for r in rotations]
+        )  # rotating the directions rotates the loadings: n_i is unchanged
+        between.append(similarity(e))
+        null.append(samples.mean(dim=0))
+        spread.append(samples.std(dim=0) if n_rotations > 1 else torch.zeros_like(samples[0]))
+    return RotationNull(
+        between=torch.stack(between, dim=-1),
+        null=torch.stack(null, dim=-1),
+        null_sd=torch.stack(spread, dim=-1),
+        n_rotations=n_rotations,
+    )
+
+
+def _weighted_directions(block: Tensor, active_tol: float = ACTIVE_TOL) -> tuple[Tensor, Tensor]:
+    """(unit directions (B, N, d), weights n_i^2 (B, N)) of one sector's loadings of every
+    member, with the weight of each member's inactive rows (`_active_directions`) set to 0, so
+    the kernel sums equal `loading_similarity`'s over the active rows."""
+    weights = block.square().sum(dim=2)
+    active = weights > active_tol * weights.max(dim=1, keepdim=True).values
+    directions = torch.nn.functional.normalize(block, dim=2)
+    return directions, weights * active
+
+
+def _batch_kernel(e_a: Tensor, w_a: Tensor, e_b: Tensor, w_b: Tensor, kappa: float) -> Tensor:
+    """(B, B): K_ab = sum_ij w_ai w_bj exp(kappa (e_ai . e_bj - 1)) for every pair of members."""
+    dots = torch.einsum("aid,bjd->abij", e_a, e_b)
+    return torch.einsum("ai,abij,bj->ab", w_a, torch.exp(kappa * (dots - 1)), w_b)
 
 
 # -------------------------------------------------------------------------------- readers
