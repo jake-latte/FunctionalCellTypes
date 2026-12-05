@@ -1,0 +1,182 @@
+{
+  "description": "Preset 'linear_variants_finite' with overrides: --set beta=1000",
+  "N": 1024,
+  "P": 256,
+  "n_epochs": 134800,
+  "lr": 0.0000125,
+  "log_int": 1000,
+  "save_int": 10000,
+  "monitor_int": 1000,
+  "monitor_bins": 2,
+  "monitor_shuffles": 1,
+  "linear_teacher": {
+    "n_features": 16,
+    "n_latents": 3,
+    "latent_min": [
+      -1.0,
+      -1.0,
+      -1.0
+    ],
+    "latent_max": [
+      1.0,
+      1.0,
+      1.0
+    ],
+    "teacher": "orthonormal",
+    "orthonormal_scale": "variance_matched",
+    "center": true
+  },
+  "object_action": {
+    "grid_size": 3,
+    "max_objects": 2
+  },
+  "what_where": {
+    "n_motifs": 4
+  },
+  "seeds": {
+    "data": 0,
+    "net": 0,
+    "train": 0
+  },
+  "dtype": "float32",
+  "device": "auto",
+  "task": "linear_teacher",
+  "L": 1,
+  "g": 1.0,
+  "B": 8,
+  "readout": "sqrt_D_over_N",
+  "phi": "id",
+  "weight_lambda": 1.0,
+  "rate_lambda": 0.0,
+  "optimizer": "sgld",
+  "beta": 1000.0,
+  "sgld_step_version": 2,
+  "sample_start": 17600,
+  "sample_int": 1172,
+  "member_noise": true,
+  "spatial": null,
+  "meanfield": {
+    "n_points": null,
+    "beta": null,
+    "prior_scale": null,
+    "alpha": null,
+    "learning_prefactor": null,
+    "rate_tilt": null,
+    "solver": {
+      "sampler": "hmc",
+      "n_outer": 300,
+      "n_inner_max": 30,
+      "inner_tol": 0.01,
+      "inner_tol_mc": 2.0,
+      "eta_phi": 0.05,
+      "eta_phihat": 0.05,
+      "eta_max": 0.25,
+      "eta_grow": 1.1,
+      "max_backtrack": 8,
+      "eta_min_rel": 0.001,
+      "max_div_frac": 0.02,
+      "max_h2_growth": 10.0,
+      "max_h2_prior_ratio": 100.0,
+      "max_mc_err_growth": 10.0,
+      "eps_collapse": 0.01,
+      "project_tilt": true,
+      "tilt_floor": 0.05,
+      "max_rel_step": 0.1,
+      "inner_step_control": "progress",
+      "eta_max_phihat": 0.25,
+      "phi_step_scale": "kernel",
+      "inner_start": "target",
+      "tilt_tripwire_resid": 0.9,
+      "tilt_tripwire_steps": 3,
+      "pd_floor_rel": 1e-8,
+      "inv_floor_rel": 0.0001,
+      "n_chains": 2048,
+      "n_trans": 2,
+      "n_trans_outer": 5,
+      "n_leap": 10,
+      "eps0": 0.05,
+      "target_accept": 0.75,
+      "adapt_rate": 0.05,
+      "warmup_trans": 200,
+      "sample_dtype": "float32",
+      "jitter_rel": 1e-6,
+      "precondition": true,
+      "n_importance_samples": 4096,
+      "importance_proposal_scale": 1.0,
+      "min_ess_drop": 0.1,
+      "min_ess_frac": 0.01,
+      "init": "lazy",
+      "n_init_samples": 20000,
+      "log_int": 5,
+      "save_int": 10,
+      "seed": 0
+    }
+  },
+  "axes": {
+    "data.teacher+data.orthonormal_scale+data.center+data.latent_min+data.latent_max": [
+      [
+        "orthonormal",
+        "variance_matched",
+        true,
+        [
+          -1.0,
+          -1.0,
+          -1.0
+        ],
+        [
+          1.0,
+          1.0,
+          1.0
+        ]
+      ],
+      [
+        "gaussian",
+        "unit",
+        true,
+        [
+          -1.0,
+          -1.0,
+          -1.0
+        ],
+        [
+          1.0,
+          1.0,
+          1.0
+        ]
+      ],
+      [
+        "orthonormal",
+        "variance_matched",
+        true,
+        [
+          -1.0,
+          -0.7,
+          -0.4
+        ],
+        [
+          1.0,
+          0.7,
+          0.4
+        ]
+      ]
+    ],
+    "net.N+train.lr": [
+      [
+        128,
+        0.0001
+      ],
+      [
+        256,
+        0.00005
+      ],
+      [
+        512,
+        0.000025
+      ],
+      [
+        1024,
+        0.0000125
+      ]
+    ]
+  }
+}
