@@ -1,7 +1,7 @@
 ---
 type: infrastructure
 complexity: complex
-status: in review
+status: done
 ---
 
 <!-- status: todo | in progress | in review | done | blocked |
@@ -350,3 +350,8 @@ Reading the tables:
   and comparable across batch sizes.
 - The exp layer (presets, a shared `batch_size` field, the toy task in `ExpConfig.task`) is
   T5's. `train.batch_size` can already be an axis, as any Config field.
+
+## Merge (2026-12-05)
+Review: merge after MED-1 (the large-data and lrtune refusals), then a confirmation review: fix first (the CPU pow in
+draw_batches was not bit-for-bit per member at d >= 3), fixed in round 2 with dims 3/5 and extension regressions.
+main (toy-bias-prior) was merged in. PM full suite at 0906f98: 4232 passed. Fast-forwarded to main.
