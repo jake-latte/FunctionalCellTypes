@@ -269,6 +269,7 @@ def test_an_sgld_hash_records_the_step_rule():
         "max_sample_bytes",
         "member_noise",
         "neg_lambda",
+        "batch_size",
     ):  # not hashed at default
         del payload["train"][field]
     drop_toy_fields(payload)  # not hashed at their defaults

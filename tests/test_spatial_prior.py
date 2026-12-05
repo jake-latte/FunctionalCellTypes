@@ -310,6 +310,7 @@ def test_spatial_hash_is_canonical_json_of_the_train_section_with_the_spatial_se
         "max_sample_bytes",
         "member_noise",
         "neg_lambda",
+        "batch_size",
     ):  # not hashed at default
         del payload["train"][field]
     del payload["spatial"]["lambda_max"]  # not hashed while unset

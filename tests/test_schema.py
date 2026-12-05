@@ -67,6 +67,7 @@ def test_the_config_hash_table_leaves_out_exactly_the_default_valued_fields():
             "sample_int": True,
             "member_noise": True,
             "neg_lambda": True,
+            "batch_size": True,
         },
     }
     assert "spatial" not in exclude_at_default(Config(), HASH_OMITTED_AT_DEFAULT)
