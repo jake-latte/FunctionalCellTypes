@@ -28,6 +28,7 @@ ROOTS_WITH_SPEC = [
 def make_tree(base: Path) -> Path:
     repo = base / "repo"
     (repo / "no-spec").mkdir(parents=True)
+    (repo / ".git").mkdir()
     for rel in ROOTS_WITH_SPEC:
         (repo / rel).mkdir(parents=True)
         (repo / rel / "exp.json").write_text("{}")
@@ -56,6 +57,20 @@ def test_plan_separates_missing_current_and_conflicting(tmp_path):
     assert rel(repo, plan.to_write) == ["exp-a", "nested/exp-b"]
     assert rel(repo, plan.current) == ["exp-has-ignore"]
     assert rel(repo, plan.conflicts) == ["exp-conflict"]
+
+
+def test_a_tmp_above_the_repo_does_not_make_roots_scratch(tmp_path):
+    repo = make_tree(tmp_path / "tmp" / "clone")
+    assert rel(repo, tes.plan(tes.find_roots(repo)).to_write) == ["exp-a", "nested/exp-b"]
+
+
+def test_the_repo_top_level_is_skipped(tmp_path):
+    repo = make_tree(tmp_path)
+    (repo / "exp.json").write_text("{}")
+    plan = tes.plan(tes.find_roots(repo))
+    assert repo in plan.skipped
+    tes.main([str(repo), "--write"])
+    assert not (repo / ".gitignore").exists()
 
 
 def test_dry_run_changes_nothing(tmp_path):

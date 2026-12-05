@@ -104,7 +104,7 @@ from fct.monitor import make_monitor
 from fct.no_saddle import NO_SADDLE_OUTCOME
 from fct.schema import LatentBound, exclude_at_default, per_latent_bounds
 from fct.spatial import SpatialConfig
-from fct.spec_ignore import ignore_conflict, is_under_tmp, write_spec_ignore
+from fct.spec_ignore import ignore_conflict, tracks_only_the_spec, write_spec_ignore
 from fct.spectrum import latent_basis
 from fct.train import (
     extend_trained,
@@ -819,7 +819,7 @@ def init_root(exp: ExpConfig, root: Path, force: bool = False) -> None:
     legacy check still applies)."""
     root, path = Path(root), exp_path(root)
     refuse_legacy(root)
-    track_only_the_spec = not is_under_tmp(root)
+    track_only_the_spec = tracks_only_the_spec(root)
     if track_only_the_spec and (message := ignore_conflict(root)):
         raise ExpError(message)  # before anything is written
     if force:

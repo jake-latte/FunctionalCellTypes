@@ -14,9 +14,27 @@ SPEC_IGNORE_TEXT = (
 )
 
 
+def repo_toplevel(path: Path) -> Path | None:
+    """The nearest ancestor of `path` (itself included, symlinks resolved) holding `.git`, or
+    None outside any repository. `.git` is a directory, or a file in a worktree."""
+    path = Path(path).resolve()
+    return next((d for d in [path, *path.parents] if (d / ".git").exists()), None)
+
+
 def is_under_tmp(path: Path) -> bool:
-    """Whether `path` (made absolute and symlink-resolved) has a directory component named tmp."""
-    return "tmp" in Path(path).resolve().parts
+    """Whether a directory named tmp lies between the repository's top level and `path`. Only
+    the part below the repository counts: a tmp above the clone (~/tmp/<clone>) must not make
+    every ROOT scratch. Outside any repository there is no repo-relative part, so False."""
+    path = Path(path).resolve()
+    top = repo_toplevel(path)
+    return top is not None and "tmp" in path.relative_to(top).parts
+
+
+def tracks_only_the_spec(root: Path) -> bool:
+    """Whether ROOT gets the spec-only `.gitignore`: it lies inside a repository, below its top
+    level, and not under tmp/. A ROOT outside any repository has nothing to track."""
+    top = repo_toplevel(root)
+    return top is not None and Path(root).resolve() != top and not is_under_tmp(root)
 
 
 def ignore_conflict(root: Path) -> str | None:
@@ -33,6 +51,10 @@ def ignore_conflict(root: Path) -> str | None:
 def write_spec_ignore(root: Path) -> bool:
     """Write ROOT/.gitignore. True if it was written, False if it was already right. The caller
     turns the ValueError for a different existing file into its own error type."""
+    if Path(root).resolve() == repo_toplevel(root):
+        raise ValueError(
+            f"{root} is the repository's top level; a `*` .gitignore there ignores the repo"
+        )
     message = ignore_conflict(root)
     if message is not None:
         raise ValueError(message)

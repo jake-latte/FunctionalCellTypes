@@ -1,5 +1,6 @@
 """The `.gitignore` that keeps an experiment ROOT's results local and tracks only its exp.json."""
 
+import os
 import subprocess
 from pathlib import Path
 
@@ -10,6 +11,7 @@ from fct.spec_ignore import (
     SPEC_IGNORE_TEXT,
     ignore_conflict,
     is_under_tmp,
+    tracks_only_the_spec,
     write_spec_ignore,
 )
 
@@ -23,19 +25,47 @@ def test_the_ignore_text_is_exactly_the_policy():
     assert SPEC_IGNORE_TEXT == EXPECTED
 
 
+def fake_repo(base: Path) -> Path:
+    repo = base / "clone"
+    (repo / ".git").mkdir(parents=True)
+    return repo
+
+
 @pytest.mark.parametrize(
-    ("path", "expected"),
+    ("rel", "under_tmp"),
     [
-        ("/repo/tmp/run", True),
-        ("/repo/tmp", True),
-        ("/repo/exp/tmp/a/b", True),
-        ("/repo/linear_finite-exp", False),
-        ("/repo/tmpfoo/run", False),
-        ("/repo/mytmp", False),
+        ("tmp/run", True),
+        ("tmp", True),
+        ("exp/tmp/a/b", True),
+        ("linear_finite-exp", False),
+        ("tmpfoo/run", False),
+        ("mytmp", False),
     ],
 )
-def test_a_root_is_under_tmp_only_if_a_directory_is_named_tmp(path, expected):
-    assert is_under_tmp(Path(path)) is expected
+def test_a_root_is_under_tmp_only_if_a_directory_below_the_repo_is_named_tmp(
+    tmp_path, rel, under_tmp
+):
+    assert is_under_tmp(fake_repo(tmp_path) / rel) is under_tmp
+
+
+def test_a_tmp_above_the_repo_does_not_count(tmp_path):
+    repo = fake_repo(tmp_path / "tmp" / "home")
+    assert not is_under_tmp(repo / "exp")
+    assert tracks_only_the_spec(repo / "exp")
+    assert is_under_tmp(repo / "tmp" / "exp")
+    assert not tracks_only_the_spec(repo / "tmp" / "exp")
+
+
+def test_outside_any_repository_there_is_nothing_to_track(tmp_path):
+    assert not tracks_only_the_spec(tmp_path / "exp")
+
+
+def test_the_repo_top_level_is_never_given_the_ignore(tmp_path):
+    repo = fake_repo(tmp_path)
+    assert not tracks_only_the_spec(repo)
+    with pytest.raises(ValueError, match="top level"):
+        write_spec_ignore(repo)
+    assert not (repo / ".gitignore").exists()
 
 
 def test_write_creates_the_exact_file(tmp_path):
@@ -62,24 +92,25 @@ def test_ignore_conflict_is_none_when_absent_or_equal(tmp_path):
 
 
 def test_init_root_inside_tmp_writes_no_gitignore(tmp_path):
-    # pytest's tmp_path sits under a directory named tmp (or the worktree's tmp/ basetemp)
-    root = tmp_path / "root"
-    if not is_under_tmp(root):
-        pytest.skip("this pytest basetemp is not under a tmp/ directory")
+    root = fake_repo(tmp_path) / "tmp" / "root"
     init_root(preset("modularity"), root)
     assert sorted(p.name for p in root.iterdir()) == ["exp.json"]
 
 
-def test_init_root_outside_tmp_writes_the_gitignore(tmp_path, monkeypatch):
-    monkeypatch.setattr("fct.exp.is_under_tmp", lambda root: False)
-    root = tmp_path / "root"
+def test_init_root_outside_tmp_writes_the_gitignore(tmp_path):
+    root = fake_repo(tmp_path) / "root"
     init_root(preset("modularity"), root)
     assert (root / ".gitignore").read_text() == EXPECTED
 
 
-def test_init_root_refuses_a_conflicting_gitignore_before_writing_the_spec(tmp_path, monkeypatch):
-    monkeypatch.setattr("fct.exp.is_under_tmp", lambda root: False)
-    root = tmp_path / "root"
+def test_init_root_with_force_also_writes_it(tmp_path):
+    root = fake_repo(tmp_path) / "root"
+    init_root(preset("modularity"), root, force=True)
+    assert (root / ".gitignore").read_text() == EXPECTED
+
+
+def test_init_root_refuses_a_conflicting_gitignore_before_writing_the_spec(tmp_path):
+    root = fake_repo(tmp_path) / "root"
     root.mkdir()
     (root / ".gitignore").write_text("other\n")
     with pytest.raises(ExpError, match="differs"):
@@ -88,8 +119,10 @@ def test_init_root_refuses_a_conflicting_gitignore_before_writing_the_spec(tmp_p
 
 
 def _git(repo: Path, *args: str) -> subprocess.CompletedProcess:
+    # the host's global excludes must not decide what is ignored
+    env = {**os.environ, "GIT_CONFIG_GLOBAL": "/dev/null", "GIT_CONFIG_SYSTEM": "/dev/null"}
     return subprocess.run(
-        ["git", "-C", str(repo), *args], capture_output=True, text=True, check=False
+        ["git", "-C", str(repo), *args], capture_output=True, text=True, check=False, env=env
     )
 
 
