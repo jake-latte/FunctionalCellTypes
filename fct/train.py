@@ -1,4 +1,5 @@
-"""Full-batch training of the MLP with periodic checkpoints and resume.
+"""Training of the MLP, full batch or online (`train.batch_size`: a fresh batch per member per
+step, `fct.online`), with periodic checkpoints and resume.
 
 Layout under `cache_dir/train/`: `ckpt_<epoch>.pt` (only the latest kept), `final.pt` and,
 for a run that draws posterior samples (`train.sample_int > 0`), `samples/sample_<epoch>.pt`
@@ -246,11 +247,11 @@ def compute_loss(
 
     `rate_l2` is the squared rates phi(h) summed over samples, neurons and layers, so it grows
     with the number of samples P (with `coefficients.per_sample`, as for `neg_l2`: summed over
-    neurons and layers, averaged over the samples, one per row of x); with biases (`net.bias`) h holds the hidden bias, so the rate
-    penalty is the only term on it. `weight_l2` is `weight_penalty(net)`: by default the plain
-    sum of squares of every weight (never the biases, which have no prior), with a spatial
-    prior the sum over layers of tr(M_post W M_pre W^T) (`make_weight_penalty` picks the one the
-    config asks for).
+    neurons and layers, averaged over the samples, one per row of x); with biases (`net.bias`)
+    h holds the hidden bias, so the rate penalty is the only term on it. `weight_l2` is
+    `weight_penalty(net)`: by default the plain sum of squares of every weight (never the
+    biases, which have no prior), with a spatial prior the sum over layers of
+    tr(M_post W M_pre W^T) (`make_weight_penalty` picks the one the config asks for).
 
     The parts are detached 0-d tensors: calling `.item()` here would force a host-device
     sync every epoch, so the caller converts only when it logs.
@@ -830,6 +831,11 @@ def train(
 ) -> tuple[Net, History]:
     """Train `net` in place on the full dataset (Adam or SGLD, `train.optimizer`) with the
     weight penalty of `make_weight_penalty`; resume from the latest checkpoint if any.
+
+    Online (`train.batch_size` set), every step trains instead on a fresh batch per member from
+    its data stream (`fct.online.make_data_streams`, with the task structure of `dataset`), and
+    `dataset` is the evaluation set the monitor and the start check read, never trained on.
+    The streams' states are checkpointed with the RNG states, so resume is exact.
 
     If `final.pt` exists the net is loaded from it and nothing else happens (no optimiser,
     no RNG change). A fresh SGLD run under the whitened spatial prior first checks that its
