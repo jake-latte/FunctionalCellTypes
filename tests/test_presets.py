@@ -57,6 +57,7 @@ PACKAGED = [
     "linear_variants_finite",
     "linear_variants_finite_tiny",
     "modularity",
+    "modularity_phase_transition",
     "phase_transition",
     "spatial_exp",
     "spatial_n_scan",
