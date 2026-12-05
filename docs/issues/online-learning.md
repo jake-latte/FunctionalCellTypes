@@ -211,6 +211,14 @@ The CLI reports the error in one line.
 - Toy analysis: the population law, the online shift (with a compute_loss check), the
   measures with and without a law, and load_toy_run and run_measures online vs full batch.
 
+## Results
+
+- Full suite at 6be0fbb (tmp/full.log): 3 failed, 4182 passed, 16 warnings in 3170.82s. All three
+  failures were tests that rebuild a hash by hand and needed the new field left out at its
+  default (test_schema, test_sgld_step_scale, test_spatial_prior). No hash moved. Fixed in
+  6694d25, and those three files then gave 89 passed.
+- ruff check and ruff format --check on fct and tests: clean.
+
 ## Open (for the PI)
 
 - **Rate scale.** At equal rate_lambda (and neg_lambda), an online rate tilt is P times
