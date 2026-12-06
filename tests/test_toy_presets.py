@@ -18,7 +18,11 @@ SPECTRA = "data.toy_sector_dims+data.toy_sector_radii"
 ACTIVATION = "net.phi+train.neg_lambda"
 # iso: one sector d = 4; two-lambda: d = (2, 2), radii (1, 0.5); two-d: d = (2, 4), radii 1.
 SPECTRA_VALUES = [[[4], [1.0]], [[2, 2], [1.0, 0.5]], [[2, 4], [1.0, 1.0]]]
-ACTIVATION_VALUES = [["id", 1.0], ["relu", 0.0], ["tanh", 1.0]]
+# neg_lambda 1e5 = 100 rate_lambda for id and tanh: only the negativity term breaks phi = id's O(N)
+# gauge symmetry, so it must dominate the rate term for the per-neuron measures to read anything
+# but a random gauge. relu is non-negative by construction.
+NEG_LAMBDA = 1e5
+ACTIVATION_VALUES = [["id", NEG_LAMBDA], ["relu", 0.0], ["tanh", NEG_LAMBDA]]
 SHARED = ("weight_lambda", "rate_lambda", "beta", "lr", "bias_var", "optimizer", "bias", "L")
 
 
@@ -45,13 +49,42 @@ def test_every_setting_is_the_toy_model_trained_online_with_sgld(name):
         # the toy measures read the weights; the MIR monitor needs two sectors, iso has one
         assert cfg.train.monitor_int == 0
         assert cfg.train.rate_lambda > 1  # the energy, not the bias prior, must set b
-        assert cfg.train.neg_lambda == (0.0 if cfg.net.phi == "relu" else 1.0)
+        assert cfg.train.neg_lambda == (0.0 if cfg.net.phi == "relu" else NEG_LAMBDA)
 
 
 def test_the_full_preset_has_the_decided_sizes():
     exp = preset(FULL)
     assert (exp.N, exp.B, exp.batch_size, exp.P) == (64, 8, 256, 4096)
     assert exp.device == "auto"
+
+
+def test_the_full_preset_has_the_decided_law_and_step():
+    """The PI's values (2026-12-06): beta 1e5, rate_lambda 1e3, weight_lambda 1 and the SGLD step
+    h = N lr = 0.2, at which the tuning measured T_eff beta = 1.00-1.01."""
+    exp = preset(FULL)
+    assert (exp.beta, exp.rate_lambda, exp.weight_lambda) == (1e5, 1e3, 1.0)
+    assert exp.N * exp.lr == pytest.approx(0.2)
+
+
+@pytest.mark.parametrize("name", [FULL, TINY])
+def test_the_stiffest_penalty_keeps_the_step_stable(name):
+    """The penalties are temperature-free, so their curvature in the SGLD drift is lambda / beta:
+    h max(rate_lambda, neg_lambda) / beta <= 0.2 keeps the stiffest direction (the negativity
+    term) stable and its discretisation error small."""
+    exp = preset(name)
+    for setting in expand(exp):
+        cfg = setting_config(exp, setting)
+        stiffest = max(cfg.train.rate_lambda, cfg.train.neg_lambda)
+        assert cfg.net.N * cfg.train.lr * stiffest / cfg.train.beta <= 0.2 + 1e-12
+
+
+def test_the_full_preset_samples_the_plateau():
+    """Posterior samples start once the measures have plateaued (half the run) and end at the
+    last step; the run saves checkpoints so an interrupted SLURM task resumes."""
+    exp = preset(FULL)
+    assert exp.sample_start >= exp.n_epochs // 2
+    assert (exp.n_epochs - exp.sample_start) % exp.sample_int == 0
+    assert exp.n_epochs % exp.save_int == 0 and exp.save_int < exp.n_epochs
 
 
 def test_the_tiny_twin_shares_the_full_presets_design_at_small_sizes():

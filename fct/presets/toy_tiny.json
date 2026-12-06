@@ -1,5 +1,5 @@
 {
-  "description": "Tiny CPU twin of `toy`: the same 9 settings (three latent spectra iso, two-lambda, two-d, crossed with id + neg_lambda 1, relu, tanh + neg_lambda 1), the same model and law (L = 1, net.bias with bias_var 1, SGLD, beta 1e4, weight_lambda 1, rate_lambda 1e3, intensive lr 0.003125, online learning), at N = 16, B = 2, batch 32, an evaluation set of P = 256 and 300 steps (step h = N lr = 0.05), with posterior samples at steps 100, 200 and 300 and no monitor, as in `toy`. A pipeline check, run in seconds per setting by tests/test_toy_presets.py; not for results: 300 steps is far from the relaxation the full preset needs.",
+  "description": "Tiny CPU twin of `toy`: the same 9 settings (three latent spectra iso, two-lambda, two-d, crossed with id + neg_lambda 1e5, relu, tanh + neg_lambda 1e5), the same model and law (L = 1, net.bias with bias_var 1, SGLD, beta 1e5, weight_lambda 1, rate_lambda 1e3, intensive lr 0.003125, online learning), at N = 16, B = 2, batch 32, an evaluation set of P = 256 and 300 steps (step h = N lr = 0.05), with posterior samples at steps 100, 200 and 300 and no monitor, as in `toy`. A pipeline check, run in seconds per setting by tests/test_toy_presets.py; not for results: 300 steps is far from the relaxation the full preset needs (its slowest measure relaxes over about 5e5 steps).",
   "N": 16,
   "P": 256,
   "n_epochs": 300,
@@ -36,7 +36,7 @@
   "weight_lambda": 1.0,
   "rate_lambda": 1000.0,
   "optimizer": "sgld",
-  "beta": 10000.0,
+  "beta": 100000.0,
   "sgld_step_version": 2,
   "batch_size": 32,
   "axes": {
@@ -46,9 +46,9 @@
       [[2, 4], [1.0, 1.0]]
     ],
     "net.phi+train.neg_lambda": [
-      ["id", 1.0],
+      ["id", 100000.0],
       ["relu", 0.0],
-      ["tanh", 1.0]
+      ["tanh", 100000.0]
     ]
   }
 }
