@@ -1,0 +1,4 @@
+# Experiment results stay local; only the spec is tracked (see docs/design.md).
+*
+!.gitignore
+!exp.json
