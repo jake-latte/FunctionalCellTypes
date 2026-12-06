@@ -11,6 +11,7 @@ member streams derived from them, so a run is reproducible.
 
     PYTHONPATH=. <venv>/bin/python scripts/toy_tune.py run STAGE [--root tmp/toy_tune]
     PYTHONPATH=. <venv>/bin/python scripts/toy_tune.py table STAGE [--root tmp/toy_tune]
+    PYTHONPATH=. <venv>/bin/python scripts/toy_tune.py trajectory STAGE [--root tmp/toy_tune]
     PYTHONPATH=. <venv>/bin/python scripts/toy_tune.py null STAGE RUN INDEX [--root tmp/toy_tune]
 """
 
@@ -29,6 +30,7 @@ import torch
 
 import fct.toy_analysis
 import fct.train
+from fct.activations import get_phi
 from fct.config import Config, resolve_device, resolve_dtype
 from fct.data import Dataset
 from fct.exp import (
@@ -43,8 +45,13 @@ from fct.exp import (
 from fct.model import Net
 from fct.toy_analysis import (
     ToyMeasures,
+    active_neurons,
     gauge_reference,
+    hidden_rates,
     load_toy_run,
+    loading_norms,
+    mixing_summary,
+    nonneg_fraction,
     off_block_mass,
     rotation_null_similarity,
     run_measures,
@@ -85,6 +92,7 @@ class Run:
 
 N_TUNE = 64  # the preset's N; the SGLD step is h = N lr
 TWO_LAMBDA_AXES = {SPECTRA: [TWO_LAMBDA], ACTIVATION: ACTIVATIONS}
+FINAL_STEPS = 1_000_000  # the final-values confirmation run: twenty samples, 50000 steps apart
 # Every experiment field a tuning run depends on, pinned here rather than read from the `toy`
 # preset, so that the runs (and their cached measures) stay what they were when the preset
 # changes. The schedule, the penalties, beta, lr and B are each run's own (`_short`, `_long`).
@@ -209,6 +217,31 @@ STAGES: dict[str, list[Run]] = {
             ("neg1e5", 1e5, [["id", 1e5], ["relu", 0.0], ["tanh", 1e5]]),
         )
     ],
+    # The PI's final values (beta 1e5, neg_lambda 1e5 for id and tanh, rate_lambda 1e3,
+    # weight_lambda 1, h = 0.2) on the two-lambda spectrum at B = 8, run far past the spectra
+    # stage's 60000 steps to find where the measures plateau. One run per activation setting,
+    # so the three can train in parallel (`--only`).
+    "final": [
+        Run(
+            f"two-lambda_{phi}",
+            {
+                **TUNE_BASE,
+                "B": 8,
+                "n_epochs": FINAL_STEPS,
+                "sample_start": FINAL_STEPS // 20,
+                "sample_int": FINAL_STEPS // 20,
+                "log_int": 1000,
+                "save_int": FINAL_STEPS // 20,
+                "monitor_int": 0,
+                "beta": 1e5,
+                "lr": 0.2 / N_TUNE,
+                "weight_lambda": 1.0,
+                "rate_lambda": 1e3,
+            },
+            {SPECTRA: [TWO_LAMBDA], ACTIVATION: [[phi, neg]]},
+        )
+        for phi, neg in (("id", 1e5), ("relu", 0.0), ("tanh", 1e5))
+    ],
 }
 
 
@@ -295,6 +328,19 @@ def temperature_ratio(history: dict, step: float, beta: float) -> list[float]:
     return (beta * late.mean(dim=0) / (2 * step)).reshape(-1).tolist()
 
 
+def temperature_windows(history: dict, step: float, beta: float, edges: list[int]) -> list[float]:
+    """beta * mean(param_msd) / (2 h), over members and the logged steps in each window
+    (edges[k-1], edges[k]] (the first window starts at step 0): `temperature_ratio` along the
+    run, so a chain that relaxes slowly shows it as a drift."""
+    epochs = torch.tensor(history["epoch"], dtype=torch.float64)
+    msd = torch.tensor(history["param_msd"], dtype=torch.float64).reshape(len(epochs), -1)
+    out = []
+    for lo, hi in zip([0, *edges[:-1]], edges, strict=True):
+        window = (epochs > lo) & (epochs <= hi)
+        out.append((beta * msd[window].mean() / (2 * step)).item() if window.any() else math.nan)
+    return out
+
+
 def eval_parts(cfg: Config, dataset: Dataset, net: Net) -> dict[str, list[float]]:
     """The loss parts of every member on the evaluation set, per sample as the online loss
     takes them (mse, rate_l2, neg_l2, bias_l2)."""
@@ -319,21 +365,32 @@ def history_is_finite(history: dict) -> bool:
 
 
 def chain_trajectory(cfg: Config, dataset: Dataset, samples: list[tuple[int, Net]]) -> dict:
-    """Along the chain, per sample epoch: the member means of the eval mse, the off-block mass
-    and the sector-weight ratio q^_last / q^_first (1 for a single sector)."""
+    """Along the chain, per sample epoch: the member means of the eval mse, the off-block mass,
+    the sector-weight ratio q^_last / q^_first (1 for a single sector), and of the per-neuron
+    measures the non-negative fraction and the mixing summary (`fct.toy_analysis.toy_measures`
+    on the evaluation set)."""
     sectors = toy_sectors(dataset)
+    phi = get_phi(cfg.net.phi)
     rows = []
     for epoch, net in samples:
         net = net.to(dataset.x.device)
-        W, _ = toy_encoders(net)
+        W, b = toy_encoders(net)
         mse = eval_parts(cfg, dataset, net)["mse"]
         q = torch.stack([sector_weights(w, sectors) for w in W])
+        rates = [hidden_rates(w, None if b is None else b[i], dataset.x, phi) for i, w in
+                 enumerate(W)]  # fmt: skip
+        norms = [loading_norms(w, sectors) for w in W]
         rows.append(
             {
                 "epoch": epoch,
                 "mse": sum(mse) / len(mse),
                 "off_block": sum(off_block_mass(w, sectors) for w in W) / len(W),
                 "q_ratio": (q[:, -1] / q[:, 0]).mean().item(),
+                "nonneg": sum(
+                    nonneg_fraction(r, active_neurons(w))[1] for r, w in zip(rates, W, strict=True)
+                )
+                / len(W),
+                "mixing": sum(mixing_summary(n) for n in norms) / len(W),
             }
         )
     return {
@@ -382,6 +439,7 @@ def setting_row(
         return list(_mean_se(values))
 
     step = cfg.net.N * cfg.train.lr
+    temperatures = temperature_windows(history, step, cfg.train.beta, trajectory["epochs"])
 
     return {
         "dims": cfg.data.toy_sector_dims,
@@ -424,7 +482,7 @@ def setting_row(
         "prior_to_rate": 1.0 / (cfg.train.rate_lambda * cfg.train.bias_var)
         if cfg.train.rate_lambda > 0
         else math.inf,
-        "trajectory": trajectory,
+        "trajectory": trajectory | {"temperature_ratio": temperatures},
         "drift": {k: plateau_drift(v) for k, v in trajectory.items() if k != "epochs"},
     }
 
@@ -469,6 +527,24 @@ def table(rows: list[dict]) -> str:
             f"{r['wall_seconds']:.0f}",
         ]
         lines.append("| " + " | ".join(cells) + " |")
+    return "\n".join(lines)
+
+
+def trajectory_table(row: dict) -> str:
+    """A markdown table of one setting's chain, one line per posterior sample: member means of
+    the fit, q^1/q^0, the off-block mass, the non-negative fraction and the mixing, and T_eff
+    beta over the steps since the previous sample."""
+    t = row["trajectory"]
+    lines = [
+        "| step | fit (mse/signal) | q̂1/q̂0 | off-block | nonneg | mixing | T_eff beta |",
+        "|---|---|---|---|---|---|---|",
+    ]
+    for k, epoch in enumerate(t["epochs"]):
+        lines.append(
+            f"| {epoch} | {t['mse'][k] / row['signal']:.3g} | {t['q_ratio'][k]:.3f} | "
+            f"{t['off_block'][k]:.4f} | {t['nonneg'][k]:.4f} | {t['mixing'][k]:.3f} | "
+            f"{t['temperature_ratio'][k]:.3f} |"
+        )
     return "\n".join(lines)
 
 
@@ -525,6 +601,7 @@ MEASURE_VERSION = hashlib.sha256(
                 eval_parts,
                 chain_trajectory,
                 temperature_ratio,
+                temperature_windows,
                 plateau_drift,
                 history_is_finite,
                 _mean_se,
@@ -538,7 +615,7 @@ MEASURE_VERSION = hashlib.sha256(
 # --------------------------------------------------------------------------------------- CLI
 def main(argv: list[str] | None = None) -> None:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    parser.add_argument("command", choices=["run", "table", "null"])
+    parser.add_argument("command", choices=["run", "table", "trajectory", "null"])
     parser.add_argument("stage", choices=sorted(STAGES))
     parser.add_argument("run_name", nargs="?")
     parser.add_argument("index", nargs="?", type=int)
@@ -556,6 +633,11 @@ def main(argv: list[str] | None = None) -> None:
         print(table([row for run in runs for row in measure_run(args.root, args.stage, run)]))
     elif args.command == "table":
         print(table([row for run in runs for row in measure_run(args.root, args.stage, run)]))
+    elif args.command == "trajectory":
+        for run in runs:
+            for row in measure_run(args.root, args.stage, run):
+                print(f"\n{run.name}, setting {row['index']} ({row['phi']}):\n")
+                print(trajectory_table(row))
     else:
         names = [r.name for r in runs]
         if args.run_name not in names or args.index is None:
