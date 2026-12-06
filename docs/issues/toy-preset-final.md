@@ -1,7 +1,7 @@
 ---
 type: data-science
 complexity: simple
-status: in review
+status: done
 ---
 
 <!-- status: todo | in progress | in review | done | blocked |
@@ -193,3 +193,11 @@ Along the chain:
 - toy_tiny end to end through the CLI (`exp init --preset toy_tiny`, then `exp run` over all 9
   settings, then `exp status`): 9 done, 2/2 members each.
 - The dry run above.
+
+## Merge (2026-12-06)
+Review: merge (a real CLI run of one setting on cuda:0 trained 8/8 members; a SIGKILL-and-resume run was bit-identical;
+dry run array 0-8; sample budget 0.3-0.43 MB per setting). Worker full suite at bb24763: 4360 passed; main since then only
+added spec files. Fast-forwarded to main. Low follow-ups, not blocking the submit: give the tau range (4-5.4 tau at
+sampling start, not "about 5"); effective draws are ~1.5 per member for mixing, not "a few"; T_eff 1.00-1.03 in two stale
+places; the plateau test should pin the resume cadence (save_int <= sample_int); say the run length was chosen on
+two-lambda only.
