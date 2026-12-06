@@ -251,6 +251,54 @@ gauge-random one: the self-rotation a member with no arrangement has at this N a
 - "Below ref - 2 sd" uses each member's own reference spread over its 20 gauge draws.
 - Final states only: the 11 chain samples per member were not used.
 
+## Stage final: the chosen values for 1e6 steps (two-lambda, B = 8)
+
+The values the `toy` preset holds: beta 1e5, neg_lambda 1e5 for id and tanh (relu 0),
+rate_lambda 1e3, weight_lambda 1, h = 0.2. 1e6 steps, posterior samples every 50000, no
+monitor; one run per activation setting, the three trained at once on cuda:0.
+
+| run | phi | dims/radii | fin | fit (mse/signal) | q̂1/q̂0 (pred) | dropped | off-block | mixing | nonneg | neg/mean abs rate | b/b* | b/b_emp | shift frac | prior/rate | T_eff beta | drift mse | drift q | wall s |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| two-lambda_id | id+neg100000 | [2, 2]/[1.0, 0.5] | y | 7.4e-05 ± 8e-06 | 1.98 ± 0.03 (1.99) | 0/8 | 0.024 ± 0.004 | 0.287 ± 0.01 | 0.933 ± 0.001 | 0.0102 ± 0.0002 | 0.664 ± 0.003 | 0.691 ± 0.003 | 0.013 | 0.001 | 1.02 ± 0.0009 | +0.03 | +0.00 | 2633 |
+| two-lambda_relu | relu | [2, 2]/[1.0, 0.5] | y | 0.000189 ± 6e-06 | 1.74 ± 0.04 (1.99) | 0/8 | 0.0563 ± 0.006 | 0.712 ± 0.03 | 1 ± 0 | 0 ± 0 | -0.0349 ± 0.004 | -0.0368 ± 0.004 | 0.013 | 0.001 | 1 ± 0.0007 | -0.02 | +0.02 | 2563 |
+| two-lambda_tanh | tanh+neg100000 | [2, 2]/[1.0, 0.5] | y | 0.000121 ± 7e-06 | 1.97 ± 0.03 (1.99) | 0/8 | 0.0205 ± 0.002 | 0.279 ± 0.009 | 0.93 ± 0.0007 | 0.0109 ± 0.0002 | 0.667 ± 0.002 | 0.693 ± 0.001 | 0.013 | 0.001 | 1.02 ± 0.0009 | -0.00 | -0.00 | 2668 |
+
+Along the chain (`scripts/toy_tune.py trajectory final`): member means per posterior sample,
+and T_eff beta over the 50000 steps before it. Every other sample is shown.
+
+| step | id: fit | q̂1/q̂0 | off-block | nonneg | mixing | T_eff beta | tanh: fit | q̂1/q̂0 | mixing | relu: fit | q̂1/q̂0 | off-block | mixing |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| 50000 | 1.5e-04 | 1.948 | 0.015 | 0.936 | 0.467 | 1.010 | 2.7e-04 | 1.974 | 0.439 | 5.3e-04 | 1.683 | 0.046 | 0.739 |
+| 150000 | 8.4e-05 | 1.977 | 0.020 | 0.937 | 0.413 | 1.006 | 1.5e-04 | 1.977 | 0.398 | 2.9e-04 | 1.792 | 0.044 | 0.726 |
+| 250000 | 6.4e-05 | 1.954 | 0.019 | 0.935 | 0.392 | 1.010 | 1.2e-04 | 1.945 | 0.383 | 2.4e-04 | 1.842 | 0.043 | 0.725 |
+| 350000 | 6.8e-05 | 1.961 | 0.023 | 0.934 | 0.362 | 1.022 | 1.1e-04 | 1.939 | 0.355 | 2.0e-04 | 1.800 | 0.065 | 0.712 |
+| 450000 | 7.8e-05 | 1.987 | 0.019 | 0.934 | 0.344 | 1.027 | 1.3e-04 | 1.971 | 0.337 | 2.2e-04 | 1.708 | 0.067 | 0.712 |
+| 550000 | 7.2e-05 | 1.964 | 0.018 | 0.936 | 0.335 | 1.024 | 1.2e-04 | 1.960 | 0.326 | 2.0e-04 | 1.662 | 0.065 | 0.721 |
+| 650000 | 6.1e-05 | 1.959 | 0.016 | 0.934 | 0.314 | 1.017 | 1.2e-04 | 1.953 | 0.305 | 1.9e-04 | 1.660 | 0.056 | 0.716 |
+| 750000 | 6.9e-05 | 1.976 | 0.021 | 0.932 | 0.295 | 1.018 | 1.2e-04 | 1.966 | 0.290 | 2.1e-04 | 1.707 | 0.049 | 0.708 |
+| 850000 | 7.1e-05 | 1.956 | 0.020 | 0.934 | 0.298 | 1.024 | 1.2e-04 | 1.941 | 0.289 | 1.9e-04 | 1.667 | 0.059 | 0.699 |
+| 950000 | 6.9e-05 | 1.969 | 0.024 | 0.935 | 0.293 | 1.025 | 1.1e-04 | 1.957 | 0.284 | 2.0e-04 | 1.710 | 0.056 | 0.716 |
+| 1000000 | 7.4e-05 | 1.981 | 0.024 | 0.933 | 0.287 | 1.019 | 1.2e-04 | 1.968 | 0.279 | 1.9e-04 | 1.743 | 0.056 | 0.712 |
+
+- The fit plateaus by 2.5e5 steps in all three settings (falling 2x from 5e4 to 2.5e5, then
+  flat within its sample-to-sample scatter of about 15%).
+- q̂1/q̂0, the off-block mass and the non-negative fraction of id and tanh are flat from the
+  first sample. relu's q̂1/q̂0 (1.62-1.84) and off-block mass (0.043-0.072) wander with no
+  trend, so their member means have a correlation time of order 1e5 steps.
+- The mixing summary of id and tanh falls throughout. A least-squares fit of
+  m_inf + A exp(-t / tau) to the 20 samples gives:
+  - id: m_inf 0.266 ± 0.008, A 0.22, tau (4.6 ± 0.5)e5 steps, residual sd 0.0055;
+  - tanh: m_inf 0.240 ± 0.014, A 0.21, tau (6.1 ± 0.9)e5 steps, residual sd 0.0055.
+  - tau is close to the weight prior's relaxation time beta / (h weight_lambda) = 5e5 steps.
+    The coincidence is noted, not derived.
+  - A fit linear in log t (slope -0.06 per e-fold, no plateau) fits worse but is not excluded:
+    residual sd 0.0075 (id) and 0.0094 (tanh). So the plateau is an extrapolation.
+- relu's mixing is flat at 0.70-0.74 from 1e5 steps.
+- T_eff beta of id and tanh rises from 1.01 to about 1.02 over the run; relu stays at 1.00.
+- Wall time: 2.6 ms per step with the three runs sharing the GPU. A single 20000-step run
+  alone on the GPU took 2.5 ms per step once started (from its checkpoint times), so a step is
+  bound by kernel launches, not by the GPU.
+
 ## GPU time
 
 Training wall time, summed over settings:
@@ -263,7 +311,8 @@ Training wall time, summed over settings:
 | rate | 62 min |
 | neg | 12 min |
 | spectra | 59 min |
-| total | 2.7 h |
+| final | 2.2 h (three runs at once: 45 min elapsed) |
+| total | 4.9 h |
 
 - A first spectra attempt was stopped after about 7 minutes, because the MIR monitor refused
   the one-sector spectrum. It ran six processes, so about 0.7 h more of process time.

@@ -127,3 +127,6 @@ These supersede decision 2 above and resolve MED-1 and MED-2 of `toy-net-bias.md
 
 T6 online learning (PI 2026-12-05): T5 uses online learning, batch 256, independent member streams; the fresh-sample control is dropped.
 (docs/issues/online-learning.md.)
+
+T5b (PI 2026-12-06: neg_lambda 1e5 with beta 1e5, rate_lambda 1e3, weight_lambda 1, h 0.2): the final preset (4e6 steps,
+from a 1e6-step confirmation run), the SLURM commands and the results-note plan. (docs/issues/toy-preset-final.md.)
