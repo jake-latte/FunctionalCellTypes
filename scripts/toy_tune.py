@@ -367,8 +367,8 @@ def history_is_finite(history: dict) -> bool:
 def chain_trajectory(cfg: Config, dataset: Dataset, samples: list[tuple[int, Net]]) -> dict:
     """Along the chain, per sample epoch: the member means of the eval mse, the off-block mass,
     the sector-weight ratio q^_last / q^_first (1 for a single sector), and of the per-neuron
-    measures the non-negative fraction and the mixing summary (`fct.toy_analysis.toy_measures`
-    on the evaluation set)."""
+    measures the non-negative fraction over active neurons and the mixing summary
+    (`fct.toy_analysis.nonneg_fraction`, `mixing_summary`), all on the evaluation set."""
     sectors = toy_sectors(dataset)
     phi = get_phi(cfg.net.phi)
     rows = []
