@@ -52,9 +52,13 @@ def plot_member_series(
     label: str = "member mean",
 ) -> Axes:
     """values (T, B) against x (T,): each member thin, the mean thick with its SE band. The y
-    axis is logarithmic when every value is positive."""
+    axis is logarithmic when every value is positive; with `log_x` the x axis is too, and the
+    points at x <= 0 (the step-0 log) are left out."""
     ax = _get_ax(ax)
     x, values = _np(x), _np(values)
+    if log_x:
+        kept = x > 0
+        x, values = x[kept], values[kept]
     for m in range(values.shape[1]):
         ax.plot(x, values[:, m], lw=0.8, alpha=0.5, color=member_color(m))
     mean, sem = _mean_sem(values)
@@ -62,7 +66,7 @@ def plot_member_series(
     if band and values.shape[1] > 1:
         ax.fill_between(x, mean - sem, mean + sem, color=color, alpha=0.2, lw=0)
     ax.set(ylabel=ylabel, yscale="log" if _positive(values) else "linear")
-    if log_x and _positive(x):
+    if log_x:
         ax.set_xscale("log")
     ax.grid(alpha=0.25, lw=0.5)
     return ax

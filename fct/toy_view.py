@@ -379,6 +379,10 @@ def load_toy_setting(root: Path, exp: ExpConfig, setting: Setting) -> ToyData:
     cfg = _cpu_config(exp, setting)
     check_toy_config(cfg, str(directory))
     status = setting_status(root, exp, setting)
+    if status == "partial" and (cache_paths(directory).train / "final.pt").exists():
+        # A running job may have finished between the two reads: ask again once. An extension
+        # pending (final.pt of fewer members) stays partial and is refused by `_read_net`.
+        status = setting_status(root, exp, setting)
     net, history, step = _read_net(directory, cfg, status)
     dataset = read_dataset(directory, cfg)
     return ToyData(
@@ -445,7 +449,7 @@ def overview_row(root: Path, exp: ExpConfig, setting: Setting) -> OverviewRow:
         run.dataset.x, run.dataset.y, net_outputs(data.net, run.dataset.x), run.dataset.extras["M"]
     )
     values = overview_values(run_measures(run), agreement)
-    return OverviewRow(setting, data.label, status, data.step, n_steps, values)
+    return OverviewRow(setting, data.label, data.status, data.step, n_steps, values)
 
 
 def load_overview(root: Path | str | None = None) -> list[OverviewRow]:

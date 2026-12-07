@@ -592,7 +592,11 @@ def seed_items(data: ToyData) -> list[Item]:
         "these SEs are optimistic). *self - reference*: a member against itself rotated, minus "
         f"the same for the member with its neurons replaced by a gauge-random set with the same "
         f"Gram ({N_GAUGE} draws per member); below 0 means the member has an arrangement beyond "
-        "finite-N sampling. The SE of this column is over members, which are independent. "
+        "finite-N sampling (an anisotropy at the kernel's scale); above 0 means its weighted "
+        "directions cover the sector more evenly than a gauge-random set does. The gauge-random "
+        "set also spreads each sector's loading over all N neurons, so the reference changes the "
+        "weights as well as the directions. The SE of this column is over members, which are "
+        "independent. "
         "Resolution: in earlier tuning a weak modulation below about 18 degrees was estimated "
         "not to be resolvable at B = 8 from end states alone, so a 0 here does not exclude one."
     )
