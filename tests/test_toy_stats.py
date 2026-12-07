@@ -5,6 +5,7 @@ drift, a history with a known temperature, and outputs with a known end-to-end m
 
 import math
 
+import numpy as np
 import pytest
 import torch
 
@@ -19,12 +20,15 @@ from fct.toy_analysis import (
 )
 from fct.toy_stats import (
     aligned_profile,
+    block_self_rotation,
     chain_measures,
     chain_mir,
     chain_seed_measures,
     data_covariance,
     disk_grid,
     dominant_sector,
+    drift_threshold,
+    ensemble_tuning,
     gram_mean_sem,
     half_drift,
     history_array,
@@ -32,8 +36,14 @@ from fct.toy_stats import (
     output_agreement,
     plane_fraction,
     population_map,
+    rate_nonlinearity,
+    reference_block,
+    reference_self_rotation,
     representative_neurons,
+    sector_allocation,
     sector_plane,
+    sector_rotations,
+    seed_summary,
     slice_rates,
     temperature_windows,
 )
@@ -309,3 +319,112 @@ def test_the_output_agreement_with_the_target_map():
     assert out.offset[1] == pytest.approx(0.5 * 2)  # ||(0.5, 0.5, 0.5, 0.5)||
     assert out.fit[2] == pytest.approx(0.01 / (y.square().mean()).item(), rel=0.15)
     assert 0 < out.map_error[2] < 0.05
+
+
+# ------------------------------------------------------------------------------ seed references
+def _ring(n: int, weights=None, offset: float = 0.0) -> torch.Tensor:
+    """(n, 2) rows at angles offset + 2 pi k / n with squared norms `weights` (default 1)."""
+    angles = offset + 2 * math.pi * torch.arange(n, dtype=F64) / n
+    norms = (
+        torch.ones(n, dtype=F64) if weights is None else torch.as_tensor(weights, dtype=F64).sqrt()
+    )
+    return norms[:, None] * torch.stack([angles.cos(), angles.sin()], dim=1)
+
+
+def test_the_block_self_rotation_is_the_rotation_nulls_diagonal():
+    sectors = _sectors((2, 3))
+    W = torch.randn(7, 5, dtype=F64, generator=torch.Generator().manual_seed(4))
+    rotations = sector_rotations(sectors.dims, 6, seed=2)
+    null = rotation_null_similarity(W[None], sectors, 6, 2).null[0, 0]
+    blocks = (W @ sectors.S).split(sectors.dims, dim=1)
+    for a, block in enumerate(blocks):
+        found = block_self_rotation(block, [r[a] for r in rotations])
+        assert found == pytest.approx(null[a].item(), rel=1e-10)
+
+
+def test_the_gram_matched_reference_keeps_the_gram_and_the_weights_only_one_the_weights():
+    block = torch.randn(12, 2, dtype=F64, generator=torch.Generator().manual_seed(1))
+    rng = np.random.default_rng(0)
+    matched = reference_block(block, rng, match_gram=True)
+    torch.testing.assert_close(matched.T @ matched, block.T @ block)
+    plain = reference_block(block, rng, match_gram=False)
+    torch.testing.assert_close(plain.square().sum(dim=1), block.square().sum(dim=1))
+    assert not torch.allclose(plain, block)
+
+
+def test_a_member_drawn_from_the_reference_law_sits_at_its_reference():
+    """Members whose directions are iid uniform, with fixed weights: self - weights-only
+    reference is 0 in expectation."""
+    rng = np.random.default_rng(5)
+    weights = torch.linspace(0.2, 1.0, 10, dtype=F64)
+    rotations = [haar_orthogonal(2, rng) for _ in range(30)]
+    gaps = []
+    for _ in range(40):
+        member = reference_block(_ring(10, weights), rng, match_gram=False)
+        ref = reference_self_rotation(member, rotations, rng, n_draws=10, match_gram=False)
+        gaps.append(block_self_rotation(member, rotations) - ref[0])
+    gaps = torch.tensor(gaps)
+    assert abs(gaps.mean()) < 3 * gaps.std() / math.sqrt(len(gaps))
+
+
+def test_an_even_ring_sits_above_and_tight_clusters_below_the_matched_reference():
+    rng = np.random.default_rng(6)
+    rotations = [haar_orthogonal(2, rng) for _ in range(30)]
+    even = _ring(16)
+    clustered = torch.cat([_ring(4, offset=0.02 * k) for k in range(4)])  # 4 clusters, 90 apart
+    for block, sign in ((even, 1), (clustered, -1)):
+        ref, sd = reference_self_rotation(block, rotations, rng, n_draws=20, match_gram=True)
+        assert sign * (block_self_rotation(block, rotations) - ref) > 3 * sd / math.sqrt(20)
+
+
+def test_the_seed_summary_holds_every_reference_per_member_and_sector():
+    sectors = _sectors((2, 2))
+    Ws = torch.randn(3, 8, 4, dtype=F64, generator=torch.Generator().manual_seed(2))
+    summary = seed_summary(Ws, sectors, n_rotations=5, n_draws=3, n_gauge=2, seed=0)
+    for name in ("self_rotation", "matched", "matched_sd", "weights_only", "gauge"):
+        assert getattr(summary, name).shape == (3, 2)
+    assert summary.excess.shape == (6, 2)  # ordered pairs of distinct members
+    null = rotation_null_similarity(Ws, sectors, 5, 0)
+    torch.testing.assert_close(summary.self_rotation, torch.diagonal(null.null, dim1=0, dim2=1).T)
+
+
+# ------------------------------------------------------------------------------ allocation
+def test_the_allocation_counts_argmax_pure_neurons_and_the_participation_ratio():
+    norms = torch.tensor([[2.0, 0.0], [1.0, 0.0], [1.0, 0.9], [0.0, 1.0]], dtype=F64)
+    allocation = sector_allocation(norms, quiet=0.1)
+    assert allocation.argmax.tolist() == [3, 1]
+    assert allocation.pure.tolist() == [2, 1]
+    # PR_a = (sum n^2)^2 / sum n^4: sector 0 (4 + 1 + 1)^2 / (16 + 1 + 1), sector 1 by hand
+    torch.testing.assert_close(allocation.participation[0], torch.tensor(36 / 18, dtype=F64))
+    expected = torch.tensor(1.81**2 / (0.81**2 + 1), dtype=F64)
+    torch.testing.assert_close(allocation.participation[1], expected)
+
+
+# ------------------------------------------------------------------------------ ensemble tuning
+def test_the_ensemble_tuning_stacks_each_members_profile_and_population_map():
+    sectors = _sectors((2, 2))
+    Ws = torch.randn(2, 6, 4, dtype=F64, generator=torch.Generator().manual_seed(3))
+    bs = torch.rand(2, 6, dtype=F64)
+    tuning = ensemble_tuning(Ws, bs, sectors, RELU, radii=(1.0, 0.5), n_points=9, grid=7)
+    assert tuning.profiles.shape == (2, 9, 2)  # (M, T, B)
+    torch.testing.assert_close(
+        tuning.profiles[1, :, 0], aligned_profile(Ws[0], bs[0], sectors, RELU, tuning.t[1])[1]
+    )
+    coords, _, _ = disk_grid(0.5, 7)
+    expected = population_map(Ws[1], bs[1], sectors, 1, RELU, coords, sector_plane(2))
+    torch.testing.assert_close(tuning.maps[1][1], expected)
+    assert tuning.counts.shape == (2, 2)
+
+
+# ------------------------------------------------------------------------------ small helpers
+def test_the_drift_threshold_is_the_t_quantile_with_B_minus_1_degrees_of_freedom():
+    assert drift_threshold(8) == pytest.approx(2.3646, abs=1e-4)
+
+
+def test_the_rate_nonlinearity_is_0_for_id_and_known_for_tanh():
+    W = torch.tensor([[1.0]], dtype=F64)
+    x = torch.tensor([[0.5], [-1.0]], dtype=F64)
+    assert rate_nonlinearity(W, None, x, IDENTITY) == 0.0
+    tanh = get_phi("tanh")
+    expected = (abs(math.tanh(0.5) - 0.5) + abs(math.tanh(-1.0) + 1.0)) / 1.5
+    assert rate_nonlinearity(W, None, x, tanh) == pytest.approx(expected)

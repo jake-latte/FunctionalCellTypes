@@ -46,8 +46,8 @@ from fct.exp_view import snap_to_axis
 from fct.model import Net
 from fct.report import ROOT_ENV
 from fct.tasks import Dataset
-from fct.toy_analysis import ToyRun, check_toy_config, run_measures, toy_encoders, toy_run
-from fct.toy_stats import OVERVIEW_COLUMNS, output_agreement, overview_values
+from fct.toy_analysis import ToyRun, check_toy_config, toy_encoders, toy_run
+from fct.toy_stats import OVERVIEW_COLUMNS, setting_overview
 from fct.train import load_latest_checkpoint, load_samples, load_trained, sample_net
 
 SPECTRUM_AXIS = "data.toy_sector_dims+data.toy_sector_radii"
@@ -307,27 +307,36 @@ def read_dataset(directory: Path, cfg: Config) -> Dataset:
 @dataclass(frozen=True)
 class ChainSamples:
     """The posterior samples of a setting: epochs (S,), encoders W (S, B, N, K) and hidden
-    biases b (S, B, N) or None (`fct.toy_analysis.toy_encoders` of each sample)."""
+    biases b (S, B, N) or None (`fct.toy_analysis.toy_encoders` of each sample).
+    `left_out` counts the samples on disk after the loaded step, which are not read."""
 
     epochs: tuple[int, ...]
     W: Tensor
     b: Tensor | None
+    left_out: int = 0
 
     def __len__(self) -> int:
         return len(self.epochs)
 
 
-def read_chain(directory: Path, cfg: Config) -> ChainSamples | None:
-    """Every sample written so far (all of them for a done run), or None for a run that draws
-    no samples or has written none yet."""
+def read_chain(directory: Path, cfg: Config, up_to: int) -> ChainSamples | None:
+    """The samples written at steps up to `up_to` (the step of the weights read beside them, so
+    the chain and the end state never come from different moments of a running job), or None
+    for a run that draws no samples or has none that early."""
     if cfg.train.sample_int == 0:
         return None
     samples = load_samples(directory, cfg)
-    if len(samples) == 0:
+    kept = [i for i, epoch in enumerate(samples.epochs) if epoch <= up_to]
+    if not kept:
         return None
-    encoders = [toy_encoders(sample_net(cfg, s, device=CPU)) for s in samples]
+    encoders = [toy_encoders(sample_net(cfg, samples[i], device=CPU)) for i in kept]
     b = None if encoders[0][1] is None else torch.stack([e[1] for e in encoders])
-    return ChainSamples(tuple(samples.epochs), torch.stack([e[0] for e in encoders]), b)
+    return ChainSamples(
+        tuple(samples.epochs[i] for i in kept),
+        torch.stack([e[0] for e in encoders]),
+        b,
+        left_out=len(samples) - len(kept),
+    )
 
 
 @dataclass(frozen=True)
@@ -359,31 +368,52 @@ class ToyData:
         return self.run.W.shape[0]
 
 
-def _read_net(directory: Path, cfg: Config, status: str) -> tuple[Net, dict, int]:
-    """(net, history, epochs completed): final.pt for a done setting, the latest checkpoint for a
-    partial one. LookupError for any other status, or a partial one with a final.pt (an
-    ensemble extension pending, which this notebook does not show)."""
+class NoWeightsError(LookupError):
+    """A setting with no weights to show; `status` is the status it was read under."""
+
+    def __init__(self, message: str, status: str):
+        super().__init__(message)
+        self.status = status
+
+
+def _final_exists(directory: Path) -> bool:
+    return (cache_paths(directory).train / "final.pt").exists()
+
+
+def _read_net(
+    root: Path, exp: ExpConfig, setting: Setting, cfg: Config
+) -> tuple[str, Net, dict, int]:
+    """(status, net, history, epochs completed): final.pt for a done setting, the latest
+    checkpoint for a partial one. A partial status with a final.pt beside it is asked again
+    once, since a running job may have finished between the two reads; if it stays partial,
+    the final.pt holds fewer members than net.B (an extension pending), which this notebook
+    does not show. `NoWeightsError` for that and for any status without weights."""
+    directory = setting_dir(root, setting)
+    status = setting_status(root, exp, setting)
+    if status == "partial" and _final_exists(directory):
+        status = setting_status(root, exp, setting)
+        if status == "partial" and _final_exists(directory):
+            raise NoWeightsError(
+                f"{directory}: train/final.pt holds fewer members than net.B (an ensemble "
+                "extension is pending); this notebook does not show it",
+                status,
+            )
     dtype = resolve_dtype(cfg.dtype)
     if status == "done":
         net, history = load_trained(directory, cfg, CPU, dtype)
-        return net, history, cfg.train.n_epochs
-    if status == "partial" and not (cache_paths(directory).train / "final.pt").exists():
-        return load_latest_checkpoint(directory, cfg, CPU, dtype)
-    raise LookupError(f"{directory} is {status}: there are no weights to show")
+        return status, net, history, cfg.train.n_epochs
+    if status == "partial":
+        return status, *load_latest_checkpoint(directory, cfg, CPU, dtype)
+    raise NoWeightsError(f"{directory} is {status}: there are no weights to show", status)
 
 
 def load_toy_setting(root: Path, exp: ExpConfig, setting: Setting) -> ToyData:
-    """Read one setting (read-only; module docstring). LookupError naming the status of a
-    setting with no weights (missing, stale)."""
+    """Read one setting (read-only; module docstring). `NoWeightsError` (a LookupError) naming
+    the status of a setting with no weights (missing, stale, extension pending)."""
     directory = setting_dir(root, setting)
     cfg = _cpu_config(exp, setting)
     check_toy_config(cfg, str(directory))
-    status = setting_status(root, exp, setting)
-    if status == "partial" and (cache_paths(directory).train / "final.pt").exists():
-        # A running job may have finished between the two reads: ask again once. An extension
-        # pending (final.pt of fewer members) stays partial and is refused by `_read_net`.
-        status = setting_status(root, exp, setting)
-    net, history, step = _read_net(directory, cfg, status)
+    status, net, history, step = _read_net(root, exp, setting, cfg)
     dataset = read_dataset(directory, cfg)
     return ToyData(
         setting=setting,
@@ -394,7 +424,7 @@ def load_toy_setting(root: Path, exp: ExpConfig, setting: Setting) -> ToyData:
         run=toy_run(cfg, dataset, net),
         net=net,
         history=history,
-        chain=read_chain(directory, cfg),
+        chain=read_chain(directory, cfg, step),
     )
 
 
@@ -405,13 +435,24 @@ def load_text(data: ToyData) -> str:
         "" if data.chain is None else f" (steps {data.chain.epochs[0]}..{data.chain.epochs[-1]})"
     )
     head = f"**{data.label}** (setting {data.setting.index}, `{data.setting.relpath}`)"
+    later = data.chain.left_out if data.chain is not None else 0
+    skipped = (
+        f" {later} sample(s) written after step {data.step} are left out, so the chain ends "
+        "where the weights were read."
+        if later
+        else ""
+    )
     if data.provisional:
         return (
-            f"{head}: **PARTIAL, step {data.step} of {data.n_steps}**. The run stopped before "
-            f"its end (no final.pt), so everything below is read from its latest checkpoint and "
-            f"the {chain}{epochs} written so far: provisional numbers, not the end state."
+            f"{head}: **PARTIAL, step {data.step} of {data.n_steps}**. The run has not reached "
+            "its end (no final.pt: it stopped, or is still running), so everything below is "
+            f"read from its latest checkpoint and the {chain}{epochs} up to it: provisional "
+            f"numbers, not the end state.{skipped}"
         )
-    return f"{head}: done, step {data.step} of {data.n_steps}; {data.B} members; {chain}{epochs}."
+    return (
+        f"{head}: done, step {data.step} of {data.n_steps}; {data.B} members; "
+        f"{chain}{epochs}.{skipped}"
+    )
 
 
 def net_outputs(net: Net, x: Tensor) -> Tensor:
@@ -436,19 +477,15 @@ class OverviewRow:
 
 
 def overview_row(root: Path, exp: ExpConfig, setting: Setting) -> OverviewRow:
-    """The `OverviewRow` of one setting; a setting with no weights is listed with its status."""
-    status = setting_status(root, exp, setting)
+    """The `OverviewRow` of one setting, under the status its weights were read with; a setting
+    with no weights is listed with the status the loader found."""
     n_steps = _cpu_config(exp, setting).train.n_epochs
     try:
         data = load_toy_setting(root, exp, setting)
-    except LookupError:
+    except NoWeightsError as err:
         label = setting_name(setting, experiment_axes(expand(exp)))
-        return OverviewRow(setting, label, status, None, n_steps, None)
-    run = data.run
-    agreement = output_agreement(
-        run.dataset.x, run.dataset.y, net_outputs(data.net, run.dataset.x), run.dataset.extras["M"]
-    )
-    values = overview_values(run_measures(run), agreement)
+        return OverviewRow(setting, label, err.status, None, n_steps, None)
+    values = setting_overview(data.run, net_outputs(data.net, data.run.dataset.x))
     return OverviewRow(setting, data.label, data.status, data.step, n_steps, values)
 
 

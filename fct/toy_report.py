@@ -20,12 +20,11 @@ from fct.config import sgld_step
 from fct.report import Item
 from fct.spectrum import member_mean_sem
 from fct.toy_analysis import (
+    KAPPA,
     active_neurons,
     cross_sector_mixing,
-    gauge_reference,
     loading_norms,
     population_law,
-    rotation_null_similarity,
     run_measures,
     summarise_members,
 )
@@ -49,22 +48,26 @@ from fct.toy_draw import (
 )
 from fct.toy_stats import (
     OVERVIEW_COLUMNS,
-    aligned_profile,
+    SeedSummary,
     chain_measures,
     chain_mir,
     chain_seed_measures,
     data_covariance,
     disk_grid,
     dominant_sector,
+    drift_threshold,
+    ensemble_tuning,
     gram_mean_sem,
     half_drift,
     history_array,
     neuron_order,
     output_agreement,
     plane_fraction,
-    population_map,
+    rate_nonlinearity,
     representative_neurons,
+    sector_allocation,
     sector_plane,
+    seed_summary,
     slice_rates,
     temperature_windows,
 )
@@ -75,6 +78,8 @@ GRID = 41  # points per side of a tuning map
 PROFILE_POINTS = 81
 N_ROTATIONS = 50  # Haar rotations per sector of the rotation null
 N_GAUGE = 20  # gauge draws per member of the gauge reference
+N_DRAWS = 20  # draws per member of the Gram-matched and weights-only references
+STATUS_ORDER = ("done", "partial", "missing", "stale")
 N_TEMPERATURE_WINDOWS = 8
 QUIET_MIXING = 0.1  # a neuron below this mixing counts as loading one sector
 
@@ -117,23 +122,33 @@ OVERVIEW_TEXT = (
 
 
 def overview_items(rows: Sequence[OverviewRow]) -> list[Item]:
-    counts = {s: sum(r.status == s for r in rows) for s in ("done", "partial", "missing")}
-    head = ", ".join(f"{n} {s}" for s, n in counts.items() if n)
+    """The counts of every status, the column legend, and the table."""
+    found = [r.status for r in rows]
+    statuses = [s for s in STATUS_ORDER if s in found] + sorted(set(found) - set(STATUS_ORDER))
+    head = ", ".join(f"{found.count(s)} {s}" for s in statuses)
     return [f"{len(rows)} settings: {head}. " + OVERVIEW_TEXT, overview_table(rows)]
 
 
 # ------------------------------------------------------------------------------ loss
+def _batch_text(data: ToyData) -> str:
+    tc = data.cfg.train
+    if tc.online:
+        return (
+            f"that step's training batch (online learning: a fresh batch of {tc.batch_size} "
+            "per step), so the curves carry batch noise"
+        )
+    return "the training set"
+
+
 def loss_items(data: ToyData) -> list[Item]:
     """The logged loss parts per member and their mean, and their last logged values."""
     parts = {key: history_array(data.history, key) for key in LOSS_PARTS if key in data.history}
     epochs = np.asarray(data.history["epoch"], dtype=float)
     last = "; ".join(f"{key} {np.mean(values[-1]):.4g}" for key, values in parts.items())
     text = (
-        f"Logged every {data.cfg.train.log_int} steps on that step's training batch (online "
-        f"learning: a fresh batch of {data.cfg.train.batch_size} per step), so the curves carry "
-        f"batch noise. The parts are as logged, not weighted: the loss is 0.5 N mse + the "
-        f"penalties times their coefficients / (2 beta). Member means at the last logged step "
-        f"({int(epochs[-1])}): {last}."
+        f"Logged every {data.cfg.train.log_int} steps on {_batch_text(data)}. The parts are as "
+        "logged, not weighted: the loss is 0.5 N mse + the penalties times their coefficients "
+        f"/ (2 beta). Member means at the last logged step ({int(epochs[-1])}): {last}."
     )
     return [
         text,
@@ -144,9 +159,15 @@ def loss_items(data: ToyData) -> list[Item]:
 # ------------------------------------------------------------------------------ MIR
 MIR_UNAVAILABLE = (
     "MIR is not available for this setting: its spectrum has one sector, so the latents form a "
-    "single factor group, and the MIR compares a neuron's information about two groups or "
-    "more. (The run had no MIR monitor either: monitor_int is 0.)"
+    "single factor group, and the MIR compares a neuron's information about two groups or more."
 )
+
+
+def _monitor_text(data: ToyData) -> str:
+    interval = data.cfg.train.monitor_int
+    if interval == 0:
+        return "The run had no MIR monitor (monitor_int 0)"
+    return f"The run's own MIR monitor (every {interval} steps) is in its history"
 
 
 def mir_items(data: ToyData) -> list[Item]:
@@ -169,13 +190,13 @@ def mir_items(data: ToyData) -> list[Item]:
         tc.seed,
     )
     text = (
-        f"The run had no MIR monitor (monitor_int 0), so the MIR is computed here from the "
-        f"{len(chain)} chain samples, with the monitor's estimator (`layer_mir_report`: "
-        f"{tc.monitor_bins} rate bins, {tc.monitor_shuffles} shuffles) on the evaluation set "
-        f"(P = {len(data.run.dataset.x)}). Factors are the sector-basis latents, groups the "
-        f"{sectors.M} sectors, so a neuron that loads one sector scores 1. At the last sample "
-        f"(step {chain.epochs[-1]}): corrected {_ms(mir.corrected[-1])}, raw "
-        f"{_ms(mir.raw[-1])}, chance {_ms(mir.chance[-1])}. Mean over the samples: corrected "
+        f"{_monitor_text(data)}; here the MIR is computed from the {len(chain)} chain samples, "
+        f"with the monitor's estimator (`layer_mir_report`: {tc.monitor_bins} rate bins, "
+        f"{tc.monitor_shuffles} shuffles) on the evaluation set (P = {len(data.run.dataset.x)}). "
+        f"Factors are the sector-basis latents, groups the {sectors.M} sectors, so a neuron "
+        f"that loads one sector scores 1. At the last sample (step {chain.epochs[-1]}): "
+        f"corrected {_ms(mir.corrected[-1])}, raw {_ms(mir.raw[-1])}, chance "
+        f"{_ms(mir.chance[-1])}. Mean over the samples: corrected "
         f"{_ms(mir.corrected.mean(dim=0))}."
     )
     series = {"raw": mir.raw, "corrected": mir.corrected, "chance": mir.chance}
@@ -257,80 +278,81 @@ def tuning_items(data: ToyData, member: int, per_sector: int = 2) -> list[Item]:
     return [text, table, figure]
 
 
-def tuning_average_items(data: ToyData) -> list[Item]:
-    """The ensemble's tuning, gauge-free: the aligned profile per sector and the population map
-    per sector, each averaged over members."""
-    run, sectors = data.run, data.run.sectors
-    bias = [None] * data.B if run.b is None else list(run.b)
-    t = [
-        torch.linspace(-_radius(data, a), _radius(data, a), PROFILE_POINTS)
-        for a in range(sectors.M)
-    ]
-    profiles = np.stack(
+def _allocation_text(data: ToyData) -> str:
+    sectors = data.run.sectors
+    allocations = [sector_allocation(loading_norms(W, sectors), QUIET_MIXING) for W in data.run.W]
+
+    def column(name: str, a: int) -> Tensor:
+        return torch.stack([getattr(x, name)[a] for x in allocations]).to(torch.float64)
+
+    per_sector = _per_sector(
         [
-            np.stack(
-                [
-                    aligned_profile(W, b, sectors, run.phi, t[a])[a].numpy()
-                    for W, b in zip(run.W, bias, strict=True)
-                ],
-                axis=1,
-            )
+            f"argmax {_ms(column('argmax', a))}, nearly pure {_ms(column('pure', a))}, "
+            f"participation ratio {_ms(column('participation', a))}"
             for a in range(sectors.M)
         ]
-    )  # (M, T, B)
-    counts = torch.stack(
-        [
-            torch.bincount(dominant_sector(loading_norms(W, sectors)), minlength=sectors.M)
-            for W in run.W
-        ]
-    ).to(torch.float64)
+    )
+    return (
+        "How many neurons a sector has depends on the criterion: the argmax count gives every "
+        "neuron, however mixed, to the sector it loads most; the nearly pure count keeps those "
+        f"with mixing m < {QUIET_MIXING}; the participation ratio (sum_i n_a,i^2)^2 / "
+        "sum_i n_a,i^4 is the effective number of neurons carrying the sector's loading. "
+        f"{per_sector}."
+    )
+
+
+POPULATION_ID_NOTE = (
+    " For phi = id the population map is affine in z, mean_i (w_i . z + b_i), so it shows only "
+    "the mean loading and the mean bias."
+)
+
+
+def tuning_average_items(data: ToyData) -> list[Item]:
+    """The ensemble's tuning, free of the neurons' order: the aligned profile per sector and the
+    population map per sector, each averaged over members; and how the neurons divide among the
+    sectors."""
+    run, sectors = data.run, data.run.sectors
+    radii = [_radius(data, a) for a in range(sectors.M)]
+    tuning = ensemble_tuning(run.W, run.b, sectors, run.phi, radii, PROFILE_POINTS, GRID)
     middle = PROFILE_POINTS // 2
     numbers = _per_sector(
         [
-            f"{_ms(counts[:, a])} neurons prefer it; rate at t = -a, 0, +a: "
-            + ", ".join(_ms(torch.as_tensor(profiles[a, k])) for k in (0, middle, -1))
+            "rate at t = -a, 0, +a: "
+            + ", ".join(_ms(tuning.profiles[a, k]) for k in (0, middle, -1))
             for a in range(sectors.M)
         ]
     )
     text = (
-        "Neurons are not aligned across members: for phi = id the law is invariant under "
-        "h -> R h (any rotation R of the neurons), and in every setting the neurons' order is "
-        "arbitrary, so neuron i of one member has nothing to do with neuron i of another, and "
+        "Neurons are not aligned across members: the neurons' order is arbitrary in every "
+        "setting, so neuron i of one member has nothing to do with neuron i of another, and "
         "their raw maps are never averaged. Two averages that are meaningful: (1) the aligned "
         "profile: each neuron read along its own preferred direction in its dominant sector, "
         "rate phi(n_a t + b) against the input's projection t on that direction (with every "
         "other sector at 0), averaged over the neurons that prefer the sector, then over "
         "members (thin lines: members, band: SE). (2) The population map: the mean rate over all "
-        "of a member's neurons on the sector's disk, which does not depend on the neurons' order "
-        "or gauge; the members share S, so it is averaged over members in the sector basis. A "
-        "population with no preferred orientation gives a radially symmetric map. "
-        f"{numbers}."
+        "of a member's neurons on the sector's disk, which does not depend on the neurons' "
+        "order (it does depend on their basis); the members share S, so it is averaged over "
+        "members in the sector basis. A population with no preferred orientation gives a "
+        "radially symmetric map."
+        + (POPULATION_ID_NOTE if data.cfg.net.phi == "id" else "")
+        + f" {numbers}. "
+        + _allocation_text(data)
     )
     figures = [
         fig_aligned_profiles(
-            [x.numpy() for x in t],
-            profiles,
+            [x.numpy() for x in tuning.t],
+            tuning.profiles.numpy(),
             [f"sector {a}" for a in range(sectors.M)],
             _title(data, "aligned tuning profile (member mean ± SE)"),
         )
     ]
-    mapped = _mapped_sectors(data)
-    if mapped:
-        maps = []
-        for a in mapped:
-            coords, inside, _ = disk_grid(_radius(data, a), GRID)
-            plane = sector_plane(sectors.dims[a])
-            mean = torch.stack(
-                [
-                    population_map(W, b, sectors, a, run.phi, coords, plane)
-                    for W, b in zip(run.W, bias, strict=True)
-                ]
-            ).mean(dim=0)
-            maps.append(_disk_image(mean, inside))
+    if tuning.maps:
+        mapped = list(tuning.maps)
+        images = [_disk_image(tuning.maps[a].mean(dim=0), tuning.grids[a][1]) for a in mapped]
         figures.append(
             fig_disk_maps(
-                np.stack(maps),
-                [disk_grid(_radius(data, a), GRID)[2] for a in mapped],
+                np.stack(images),
+                [tuning.grids[a][2] for a in mapped],
                 [f"sector {a}" for a in mapped],
                 _title(data, "population-average rate, mean over members"),
             )
@@ -346,9 +368,15 @@ def covariance_items(data: ToyData) -> list[Item]:
     law_lambdas, _ = population_law(data.cfg, run.W.device, torch.float64)
     cov = data_covariance(run.dataset.x.to(torch.float64), sectors, law_lambdas)
     off = _off_blocks(cov.sector, sectors.dims)
+    trained = (
+        "Training was online, on fresh batches from the law, not on this sample."
+        if data.cfg.train.online
+        else "This sample is the training set."
+    )
+    which = "evaluation" if data.cfg.train.online else "training"
     text = (
-        f"Sample covariance (mean subtracted) of the P = {len(run.dataset.x)} evaluation inputs "
-        "x = z. In the sector basis it is block diagonal with lambda_a I in block a, "
+        f"Sample covariance (mean subtracted) of the P = {len(run.dataset.x)} {which} inputs "
+        "x = z. In the sector basis the law's is block diagonal with lambda_a I in block a, "
         "lambda_a = a_a^2 / (d_a + 2) for the uniform d_a-ball of radius a_a (toy.tex's "
         "Sigma = S Lambda S^T). Law lambda_a: "
         + ", ".join(f"{v:.4g}" for v in law_lambdas.tolist())
@@ -358,7 +386,7 @@ def covariance_items(data: ToyData) -> list[Item]:
         + ", ".join(f"{v:.4g}" for v in cov.eigenvalues.tolist())
         + " against the law's "
         + ", ".join(f"{v:.4g}" for v in cov.law.tolist())
-        + ". (Training was online, on fresh batches from the law, not on this sample.)"
+        + f". {trained}"
     )
     figure = fig_covariance(
         cov.data,
@@ -391,7 +419,7 @@ def weight_items(data: ToyData, member: int) -> list[Item]:
         f"The effective first layer W = U / sqrt(D_in) (so h = W z + b), member {member}: in the "
         "data basis, and in the sector basis W S, where toy.tex predicts each neuron (row) to "
         "load one sector block. Neurons are sorted by dominant sector, then by their loading on "
-        f"it (lines between the groups: {sizes} neurons per sector)."
+        f"it (lines between the groups: {sizes} neurons per sector, by the argmax count)."
     )
     figures = [
         fig_encoder(W, WS, sectors.dims, sizes, _title(data, f"member {member}: first layer"))
@@ -404,11 +432,11 @@ def weight_items(data: ToyData, member: int) -> list[Item]:
         return [text, *figures]
     mean, sem = gram_mean_sem(run.W, sectors)
     gram_text = (
-        "U itself is not averaged over members: its rows are a gauge choice (for phi = id any "
-        "rotation h -> R h of the neurons is an equally likely state; otherwise at least their "
-        "order is arbitrary), so the mean of U across members is meaningless. The Gram "
-        "Q~ = (W S)^T (W S) is invariant under h -> R h; its member mean estimates E Q~, "
-        "predicted block diagonal and isotropic within each block (Q~*_aa = const q_a I). "
+        "U itself is not averaged over members: the neurons' order is arbitrary, so row i of "
+        "one member's U has no counterpart in another's. The Gram Q~ = (W S)^T (W S) does not "
+        "depend on the neurons' order or basis (it is unchanged by h -> R h for any orthogonal "
+        "R); its member mean estimates E Q~, predicted block diagonal and isotropic within each "
+        "block (Q~*_aa = const q_a I). "
         f"Largest |mean| off the blocks: {_off_block_max(mean, sectors.dims):.3g} (diagonal "
         f"entries {', '.join(f'{v:.3g}' for v in mean.diagonal().tolist())}); largest SE "
         f"{sem.max():.2g}."
@@ -480,40 +508,55 @@ def sector_weight_items(data: ToyData) -> list[Item]:
 
 
 # ------------------------------------------------------------------------------ mixing
-GAUGE_NOTES = {
-    "id": (
-        "phi = id: the law is invariant under h -> R h for every rotation R of the neurons "
-        "except through the negativity penalty, which alone picks the neurons' basis. So the "
-        "per-neuron mixing reads the gauge that penalty selects; only Q~ (above) is "
-        "gauge-invariant whatever neg_lambda is."
-    ),
-    "tanh": (
-        "phi = tanh is nearly linear at these rates, so as for id the per-neuron basis is "
-        "picked by the negativity penalty, and the mixing reads that choice."
-    ),
-    "relu": (
-        "phi = relu: the rates are non-negative by construction and the rotation gauge is "
-        "broken by the nonlinearity itself, so the neurons are physical and their mixing is a "
-        "property of the solution, up to the neurons' order."
-    ),
-}
+def basis_note(phi: str, neg_lambda: float, nonlinearity: float) -> str:
+    """What the per-neuron measures read, for this activation and negativity penalty;
+    `nonlinearity` is mean |phi(h) - h| / mean |h| on the data (`rate_nonlinearity`)."""
+    if phi == "id":
+        if neg_lambda == 0:
+            return (
+                "phi = id without a negativity penalty: the law is invariant under h -> R h for "
+                "every rotation R of the neurons, so the neurons' basis, and with it the "
+                "per-neuron mixing, is arbitrary; only Q~ (above) is meaningful."
+            )
+        return (
+            "phi = id: without the negativity penalty the law would be invariant under "
+            "h -> R h for every rotation R of the neurons; with neg_lambda = "
+            f"{neg_lambda:g} that penalty alone picks the neurons' basis, so the per-neuron "
+            "mixing reads the basis it selects. Q~ (above) does not depend on the basis."
+        )
+    return (
+        f"phi = {phi}: the rotation symmetry of the linear law is broken by the nonlinearity "
+        f"(here mean |phi(h) - h| / mean |h| = {nonlinearity:.2g} on the evaluation set)"
+        + (f" and by the negativity penalty (neg_lambda = {neg_lambda:g})" if neg_lambda else "")
+        + ", so the mixing is a property of the solution, up to the neurons' order."
+    )
 
 
 def mixing_items(data: ToyData) -> list[Item]:
     """The per-neuron cross-sector mixing, per member and pooled."""
     if data.run.sectors.M < 2:
         return ["One sector: the cross-sector mixing is 0 by definition, so it is not shown."]
-    measures = run_measures(data.run)
+    run = data.run
+    measures = run_measures(run)
     per_member = [m.mixing for m in measures]
     pooled = torch.cat(per_member)
     pooled = pooled[~pooled.isnan()]
     quiet = (pooled < QUIET_MIXING).to(torch.float64).mean().item()
+    bias = [None] * data.B if run.b is None else list(run.b)
+    nonlinearity = float(
+        np.mean(
+            [
+                rate_nonlinearity(W, b, run.dataset.x, run.phi)
+                for W, b in zip(run.W, bias, strict=True)
+            ]
+        )
+    )
     text = (
         "Each neuron's m_i = sum_{a != b} n_a n_b / ((M - 1) sum_a n_a^2): 0 when it loads one "
         "sector, 1 when it loads all equally; toy.tex predicts 0. Summary (energy-weighted "
         f"mean over neurons): {_ms([m.mixing_summary for m in measures])}. Pooled over members, "
         f"{quiet:.0%} of the active neurons have m < {QUIET_MIXING}. "
-        + GAUGE_NOTES.get(data.cfg.net.phi, "")
+        + basis_note(data.cfg.net.phi, data.cfg.train.neg_lambda, nonlinearity)
     )
     return [text, fig_mixing(per_member, _title(data, "per-neuron mixing"))]
 
@@ -546,73 +589,77 @@ def rate_items(data: ToyData) -> list[Item]:
 
 
 # ------------------------------------------------------------------------------ seeds
-def _seed_rows(data: ToyData) -> tuple[list[str], dict]:
-    run, sectors = data.run, data.run.sectors
-    null = rotation_null_similarity(run.W, sectors, N_ROTATIONS, 0)
-    off = ~torch.eye(data.B, dtype=torch.bool)
-    excess = (null.between - null.null)[off]  # (pairs, M)
-    self_rotation = torch.diagonal(null.null, dim1=0, dim2=1).T  # (B, M)
-    references = [
-        gauge_reference(W, sectors, N_GAUGE, N_ROTATIONS, seed=m) for m, W in enumerate(run.W)
+def _seed_rows(summary: SeedSummary, dims: Sequence[int]) -> list[str]:
+    """One markdown row per sector of the `SeedSummary` table."""
+    B = summary.self_rotation.shape[0]
+    matched_gap = summary.self_rotation - summary.matched
+    below = (summary.self_rotation < summary.matched - 2 * summary.matched_sd).sum(dim=0)
+    return [
+        f"| {a} | {d} | {_ms(summary.between[:, a])} | {_ms(summary.null[:, a])} | "
+        f"{_ms(summary.excess[:, a])} | {_ms(summary.self_rotation[:, a])} | "
+        f"{_ms(summary.matched[:, a])} | {_ms(matched_gap[:, a])} | {below[a]}/{B} | "
+        f"{_ms(summary.self_rotation[:, a] - summary.weights_only[:, a])} | "
+        f"{_ms(summary.self_rotation[:, a] - summary.gauge[:, a])} |"
+        for a, d in enumerate(dims)
     ]
-    ref_mean = torch.stack([r.mean for r in references])
-    ref_sd = torch.stack([r.sd for r in references])
-    gap = self_rotation - ref_mean
-    below = (self_rotation < ref_mean - 2 * ref_sd).sum(dim=0)
-    rows = [
-        f"| {a} | {sectors.dims[a]} | {_ms(null.between[off][:, a])} | {_ms(null.null[off][:, a])} | "
-        f"{_ms(excess[:, a])} | {_ms(self_rotation[:, a])} | {_ms(ref_mean[:, a])} | "
-        f"{_ms(gap[:, a])} | {below[a]}/{data.B} |"
-        for a in range(sectors.M)
-    ]
-    return rows, {"ref_mean": ref_mean}
+
+
+SEED_HEADER = (
+    "| sector | d | between seeds | rotation null | between - null | self-rotation | "
+    "Gram-matched reference | self - matched | members below matched - 2 sd | "
+    "self - weights only | self - gauge |\n|" + "---|" * 11
+)
+
+
+def _kernel_text() -> str:
+    width = math.degrees(math.sqrt(2 / KAPPA))
+    return (
+        f"kernel exp(kappa (e . e' - 1)) with kappa = {KAPPA:g}: two directions an angle Delta "
+        f"apart count about exp(-kappa Delta^2 / 2), 1/e at Delta = {width:.0f} degrees"
+    )
 
 
 def seed_items(data: ToyData) -> list[Item]:
     """Do seeds share an orientation (rotation null), and does a member have an arrangement
-    beyond finite-N sampling (gauge reference)? End state, then along the chain."""
+    beyond independent directions with its own weights (the Gram-matched reference)? End
+    state, then along the chain."""
     if data.B < 2:
         return ["The seed comparison needs at least 2 members."]
     sectors = data.run.sectors
-    rows, extra = _seed_rows(data)
-    table = "\n".join(
-        [
-            "| sector | d | between seeds | rotation null | between - null | self-rotation | gauge reference | self - reference | members below ref - 2 sd |",
-            "|---|---|---|---|---|---|---|---|---|",
-            *rows,
-        ]
-    )
+    summary = seed_summary(data.run.W, sectors, N_ROTATIONS, N_DRAWS, N_GAUGE, seed=0)
+    table = "\n".join([SEED_HEADER, *_seed_rows(summary, sectors.dims)])
     text = (
         "Within a degenerate sector toy.tex's solution is unique only up to a rotation, so seeds "
-        "may break the symmetry differently. The loading similarity (kernel kappa = 10, about "
-        "25 degrees) compares two members' weighted neuron directions in a sector. *between - "
-        f"null*: the similarity of two members against that of one and a Haar-rotated other "
+        "may break the symmetry differently. The loading similarity compares two weighted sets "
+        f"of neuron directions in a sector ({_kernel_text()}). *between - null*: the similarity "
+        "of two members against that of one and a Haar-rotated other "
         f"({N_ROTATIONS} rotations); 0 in expectation when each seed orients its arrangement "
         "independently, above 0 if seeds share an orientation (pairs are not independent, so "
-        "these SEs are optimistic). *self - reference*: a member against itself rotated, minus "
-        f"the same for the member with its neurons replaced by a gauge-random set with the same "
-        f"Gram ({N_GAUGE} draws per member); below 0 means the member has an arrangement beyond "
-        "finite-N sampling (an anisotropy at the kernel's scale); above 0 means its weighted "
-        "directions cover the sector more evenly than a gauge-random set does. The gauge-random "
-        "set also spreads each sector's loading over all N neurons, so the reference changes the "
-        "weights as well as the directions. The SE of this column is over members, which are "
-        "independent. "
-        "Resolution: in earlier tuning a weak modulation below about 18 degrees was estimated "
-        "not to be resolvable at B = 8 from end states alone, so a 0 here does not exclude one."
+        "these SEs are optimistic). *self-rotation*: a member against itself rotated; it is "
+        "below 1 for any finite set of directions, by an amount set as much by the weights "
+        "n_a,i^2 as by the directions, so it is read against references with the member's own "
+        "weights. *Gram-matched* (the reference to read): the member's weights on directions "
+        "drawn iid uniform in the sector, mapped linearly so that the block's Gram is the "
+        f"member's ({N_DRAWS} draws per member). *weights only*: the same without the Gram "
+        "match. *gauge*: Q W with Q Haar in O(N), which spreads each sector's loading over all "
+        "N neurons and so changes the weights too; it is shown for comparison only. self - "
+        "reference below 0 means an anisotropic arrangement at the kernel's scale; above 0 "
+        "means the directions are spread more evenly than independent ones. The SEs of the "
+        "self - reference columns are over members, which are independent. A value near 0 "
+        "does not exclude an arrangement weaker than the members' spread can show."
     )
     items: list[Item] = [text, table]
     chain = data.chain
     if chain is not None:
         excess, self_rotation = chain_seed_measures(chain.W, sectors, N_ROTATIONS, 0)
-        gap = (self_rotation - extra["ref_mean"][None]).mean(dim=0)  # (B, M), the chain mean
+        gap = (self_rotation - summary.matched[None]).mean(dim=0)  # (B, M), the chain mean
         items.append(
-            f"Along the {len(chain)} chain samples (the end-state gauge reference): "
-            f"between - null averaged over samples, "
+            f"Along the {len(chain)} chain samples (against the end state's Gram-matched "
+            "reference): between - null averaged over samples, "
             f"{_per_sector([f'{v:.3g}' for v in excess.mean(dim=0).tolist()])}; each member's "
-            f"chain-mean self - reference, mean ± SE over members, "
+            f"chain-mean self - matched, mean ± SE over members, "
             f"{_per_sector([_ms(gap[:, a]) for a in range(sectors.M)])}. Samples of one chain "
-            "are correlated (the slowest relaxation time was about 5e5 steps in the tuning), so "
-            "they add power only as far as they are decorrelated."
+            "are correlated, so they add power only as far as they are decorrelated."
         )
     for a in range(sectors.M):
         if sectors.dims[a] != 2:
@@ -657,28 +704,31 @@ def chain_items(data: ToyData) -> list[Item]:
     rows = []
     for name, values in series.items():
         drift = half_drift(values)
+        ratio = drift.mean / drift.sem if drift.sem > 0 else math.nan
         rows.append(
-            f"| {name} | {drift.first:.4g} | {drift.second:.4g} | {drift.mean:+.3g} ± {drift.sem:.2g} |"
+            f"| {name} | {drift.first:.4g} | {drift.second:.4g} | "
+            f"{drift.mean:+.3g} ± {drift.sem:.2g} | {ratio:+.2f} |"
         )
     table = "\n".join(
         [
-            "| measure | first half | second half | second - first (mean ± SE over members) |",
-            "|---|---|---|---|",
+            (
+                "| measure | first half | second half | second - first (mean ± SE over members) "
+                "| mean / SE |"
+            ),
+            "|---|---|---|---|---|",
             *rows,
         ]
     )
+    threshold = drift_threshold(data.B)
     text = (
         f"The measures on each of the {len(chain)} chain samples (steps {chain.epochs[0]}.."
         f"{chain.epochs[-1]}), per member and their mean, on the evaluation set. The drift is "
         "each member's mean over the second half of its samples minus that over the first half; "
-        "its SE is over members, which are independent, so a drift within about 2 SE of 0 is "
-        "consistent with a plateau over the sampled steps."
+        "its SE is over members, which are independent. A row is consistent with a plateau over "
+        f"the sampled steps when |mean / SE| is below {threshold:.2f}, the two-sided 95% "
+        f"Student-t quantile with B - 1 = {data.B - 1} degrees of freedom; with several rows, "
+        "one beyond it by chance is not unusual."
     )
-    if sectors.M > 1:
-        text += (
-            " The mixing summary is the slowest measure (it fell throughout a 1e6-step tuning "
-            "run), so its row is the key plateau check."
-        )
     figure = fig_chain_series(chain.epochs, series, _title(data, "along the chain"), references)
     return [text, table, figure]
 

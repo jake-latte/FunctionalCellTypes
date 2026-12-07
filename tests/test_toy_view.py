@@ -8,10 +8,11 @@ from pathlib import Path
 import pytest
 import torch
 
-from fct.exp import Setting, expand, preset
+from fct.exp import Setting, expand, preset, setting_config, setting_dir
 from fct.toy_view import (
     ACTIVATION_AXIS,
     SPECTRUM_AXIS,
+    NoWeightsError,
     axis_names,
     choice_text,
     choose_toy_setting,
@@ -20,6 +21,7 @@ from fct.toy_view import (
     load_toy_exp,
     load_toy_setting,
     overview_table,
+    read_chain,
     spectrum_name,
 )
 from tests.conftest import TOY_TINY_DONE, TOY_TINY_PARTIAL, TOY_TINY_PARTIAL_STEP
@@ -167,3 +169,36 @@ def test_reading_writes_nothing_under_root(toy_tiny_root):
     load_toy_setting(*_setting(toy_tiny_root, TOY_TINY_PARTIAL))
     load_toy_setting(*_setting(toy_tiny_root, TOY_TINY_DONE[0]))
     assert _snapshot(toy_tiny_root) == before
+
+
+# ------------------------------------------------------------------------------ races
+def test_a_run_that_finishes_between_two_status_reads_is_read_as_done(toy_tiny_root, monkeypatch):
+    from fct import toy_view
+
+    real = toy_view.setting_status
+    answers = iter(["partial"])  # the first read, as a job at its last checkpoint gives it
+
+    def status(*args):
+        return next(answers, None) or real(*args)
+
+    monkeypatch.setattr(toy_view, "setting_status", status)
+    data = load_toy_setting(*_setting(toy_tiny_root, TOY_TINY_DONE[1]))
+    assert data.status == "done" and data.step == 300
+
+
+def test_a_partial_setting_with_a_final_pt_is_refused_as_an_extension(toy_tiny_root, monkeypatch):
+    from fct import toy_view
+
+    monkeypatch.setattr(toy_view, "setting_status", lambda *args: "partial")
+    with pytest.raises(NoWeightsError, match="extension") as err:
+        load_toy_setting(*_setting(toy_tiny_root, TOY_TINY_DONE[1]))
+    assert err.value.status == "partial"
+
+
+def test_the_chain_stops_at_the_step_of_the_weights(toy_tiny_root):
+    root, exp, settings = load_toy_exp(toy_tiny_root)
+    setting = settings[TOY_TINY_DONE[1]]
+    cfg = setting_config(exp, setting).model_copy(update={"device": "cpu"})
+    chain = read_chain(setting_dir(root, setting), cfg, up_to=200)
+    assert chain.epochs == (100, 200) and chain.left_out == 1
+    assert read_chain(setting_dir(root, setting), cfg, up_to=50) is None

@@ -9,6 +9,7 @@ import nbformat
 import pytest
 from nbclient.exceptions import CellExecutionError
 
+from fct.report import ROOT_ENV
 from notebooks.build_modularity import execute_notebook, with_root
 from notebooks.build_toy import DEFAULT_FACETS, build_notebook, main, with_facets
 from tests.conftest import TOY_TINY_PARTIAL_STEP
@@ -95,7 +96,7 @@ def test_executes_on_a_done_two_sector_setting(toy_tiny_root):
     assert "9 settings: 2 done, 1 partial, 6 missing" in text
     assert "spectrum **two-lambda**" in text and "phi **id**" in text
     assert "done, step 300 of 300" in text and "PARTIAL, step" not in text
-    assert "computed here from the 3 chain samples" in text
+    assert "the MIR is computed from the 3 chain samples" in text
     assert _n_figures(nb) == FIGURES_TWO_LAMBDA
 
 
@@ -111,10 +112,14 @@ def test_executes_on_a_partial_setting_and_says_so(toy_tiny_root):
 
 
 @pytest.mark.slow
-def test_executes_on_one_sector_and_says_why_the_mir_is_missing(toy_tiny_root, tmp_path):
+def test_executes_on_one_sector_and_says_why_the_mir_is_missing(
+    toy_tiny_root, tmp_path, monkeypatch
+):
+    """Through the CLI with no ROOT argument: it falls back to $FCT_EXP_ROOT, as the notebook."""
+    monkeypatch.setenv(ROOT_ENV, str(toy_tiny_root))
     out = tmp_path / "iso.ipynb"
     facets = '{"spectrum": "iso", "phi": "id"}'
-    assert main([str(toy_tiny_root), "--facets", facets, "--out", str(out)]) == 0
+    assert main(["--facets", facets, "--out", str(out)]) == 0
     text = _text_outputs(nbformat.read(out, 4))
     assert "ERROR" not in text
     assert "MIR is not available for this setting" in text

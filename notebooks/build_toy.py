@@ -5,16 +5,17 @@ chains per setting).
 Pick a setting by FACETS (spectrum "iso" / "two-lambda" / "two-d", phi "id" / "relu" / "tanh") and
 an ensemble MEMBER, and see: an overview of every setting; the loss curves; the MIR over the chain
 samples (where there are two sectors); the tuning of example neurons and the ensemble's
-gauge-free tuning; the data covariance; the first layer and the member-averaged Gram; the sector
+tuning, free of the neurons' order; the data covariance; the first layer and the member-averaged Gram; the sector
 weights against toy.tex; the mixing; the rates and biases; the seeds' arrangements; the drift
 along the chain; the effective temperature; and the end-to-end map. A partial setting (a run cut
-by the walltime) is read from its latest checkpoint and every title says so. All logic is in
+by the walltime, or still running) is read from its latest checkpoint and every title says so. All logic is in
 `fct.toy_view`, `fct.toy_stats` and `fct.toy_report`; each cell only calls it. Run
 
-    python notebooks/build_toy.py ROOT [--facets '{"spectrum": "two-d", "phi": "relu"}']
+    python notebooks/build_toy.py [ROOT] [--facets '{"spectrum": "two-d", "phi": "relu"}']
     python notebooks/build_toy.py --no-execute  # source only, to notebooks/
 
-ROOT is the experiment directory (the one holding exp.json); `$FCT_EXP_ROOT` works too. Only the
+ROOT is the experiment directory (the one holding exp.json); without it, `$FCT_EXP_ROOT`, else
+toy-exp/ in the project root (`fct.toy_view.default_root`), as in the notebook. Only the
 source notebook is committed; an executed one records the ROOT path and its figures are large, so
 it goes to the git-ignored tmp/ unless --out says otherwise.
 """
@@ -22,13 +23,13 @@ it goes to the git-ignored tmp/ unless --out says otherwise.
 import argparse
 import copy
 import json
-import os
 from pathlib import Path
 
 from nbformat import NotebookNode
 from nbformat.v4 import new_code_cell, new_markdown_cell, new_notebook
 
 from fct.report import ROOT_ENV
+from fct.toy_view import default_root
 from notebooks.build_modularity import execute_notebook, write_notebook
 from notebooks.formatting import format_code_cells, format_source
 
@@ -198,7 +199,12 @@ def with_facets(nb: NotebookNode, facets: dict) -> NotebookNode:
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
-    parser.add_argument("root", nargs="?", type=Path, help=f"experiment ROOT (default ${ROOT_ENV})")
+    parser.add_argument(
+        "root",
+        nargs="?",
+        type=Path,
+        help=f"experiment ROOT (default ${ROOT_ENV}, else toy-exp/ in the project root)",
+    )
     parser.add_argument("--facets", type=json.loads, help="FACETS as JSON (default: the cell's)")
     parser.add_argument(
         "--out", type=Path, help="default: the source notebook, or tmp/ if executed"
@@ -211,10 +217,7 @@ def main(argv: list[str] | None = None) -> int:
             parser.error("--facets selects a setting to execute; the source keeps the default")
         nb = with_facets(nb, args.facets)
     if not args.no_execute:
-        root = args.root or os.environ.get(ROOT_ENV)
-        if not root:
-            parser.error(f"give an experiment ROOT or set ${ROOT_ENV}")
-        nb = execute_notebook(nb, Path(root))
+        nb = execute_notebook(nb, args.root or default_root())
     out = args.out or (SOURCE_OUT if args.no_execute else EXECUTED_OUT)
     out.parent.mkdir(parents=True, exist_ok=True)
     print(f"wrote {write_notebook(nb, out)}")

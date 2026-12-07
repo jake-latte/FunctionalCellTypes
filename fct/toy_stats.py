@@ -11,17 +11,19 @@ sector-basis loadings U~ = W S, and n_{a,i} = ||u~_{a,i}|| (`loading_norms`).
                   each sector does). A 2-d sector is its own plane; a larger one is sliced in its
                   first two sector-basis axes (`sector_plane`), and `plane_fraction` says how
                   much of a neuron's loading lies in that plane.
-  aligned profile Members are not aligned neuron by neuron (the gauge h -> R h for phi = id, and
-                  the neurons' order), so raw neuron i is never averaged across members. Each
+  aligned profile Members are not aligned neuron by neuron (the neurons' order is arbitrary in
+                  every setting), so raw neuron i is never averaged across members. Each
                   neuron is instead read in its own frame: along its preferred direction e in its
                   dominant sector its rate is phi(n t + b) (`aligned_profile`), which can be
                   averaged over a sector's neurons and then over members.
   population map  The mean rate over all of a member's neurons on one sector's disk
-                  (`population_map`): invariant to the neurons' order and, for phi = id, to the
-                  gauge. Members share S (one data seed), so it is averaged over members in the
-                  sector basis.
-  gram            Q~ = (W S)^T (W S) is invariant under h -> R h, so its member mean and SE
-                  (`gram_mean_sem`) estimate E Q~; U itself is not averaged.
+                  (`population_map`): invariant to the neurons' order, not to their basis (the
+                  mean of R h is not the mean of h). For phi = id it is affine in z, the mean
+                  loading and mean bias only. Members share S (one data seed), so it is averaged
+                  over members in the sector basis.
+  gram            Q~ = (W S)^T (W S) does not depend on the neurons' order or basis (it is
+                  unchanged by h -> R h), so its member mean and SE (`gram_mean_sem`) estimate
+                  E Q~; U itself is not averaged.
 """
 
 import itertools
@@ -30,6 +32,7 @@ from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 
 import numpy as np
+import scipy.stats
 import torch
 from torch import Tensor
 
@@ -37,15 +40,22 @@ from fct.modularity import layer_mir_report
 from fct.spectrum import member_mean_sem
 from fct.tasks import Dataset
 from fct.toy_analysis import (
+    ACTIVE_TOL,
+    KAPPA,
     Sectors,
     ToyMeasures,
+    ToyRun,
     active_neurons,
+    cross_sector_mixing,
+    gauge_reference,
+    haar_orthogonal,
     hidden_rates,
     loading_norms,
     mixing_summary,
     nonneg_fraction,
     off_block_mass,
     rotation_null_similarity,
+    run_measures,
     sector_gram,
     sector_loadings,
     sector_weights,
@@ -475,3 +485,252 @@ def overview_values(
     return {key: mean_sem(v) for key, v in per_member.items()} | {
         "q_pred": ((q[-1] / q[0]).item(), 0.0)
     }
+
+
+def setting_overview(run: ToyRun, outputs: Tensor) -> dict[str, tuple[float, float]]:
+    """`overview_values` of a run's end state, from its members' outputs (B, P, D) on its
+    dataset."""
+    dataset = run.dataset
+    agreement = output_agreement(dataset.x, dataset.y, outputs, dataset.extras["M"])
+    return overview_values(run_measures(run), agreement)
+
+
+# ------------------------------------------------------------------------------ seed references
+# A member's self-rotation (its similarity with itself rotated within a sector, the diagonal of
+# `rotation_null_similarity`) is below 1 for any finite set of directions, and how far below
+# depends on the weights n_{a,i}^2 as much as on the directions. So it is read against a
+# reference with the member's own weights: the same weights on directions drawn iid uniform in
+# the sector ("weights only"), and that block linearly mapped so that its Gram equals the
+# member's ("Gram matched", the default). Self - reference below 0: the member has an
+# anisotropic arrangement at the kernel's scale; above 0: its directions are spread more evenly
+# than independent ones.
+
+
+def sector_rotations(dims: Sequence[int], n_rotations: int, seed: int) -> list[list[Tensor]]:
+    """n_rotations lists of one Haar rotation per sector, drawn as `rotation_null_similarity`
+    draws them (numpy PCG64 seeded with `seed`, in the order rotation, then sector)."""
+    rng = np.random.default_rng(seed)
+    return [[haar_orthogonal(d, rng) for d in dims] for _ in range(n_rotations)]
+
+
+def block_self_rotation(block: Tensor, rotations: Sequence[Tensor], kappa: float = KAPPA) -> float:
+    """The mean over `rotations` (d x d) of the loading similarity of one sector block (N, d)
+    with itself rotated, its active rows (`ACTIVE_TOL`) weighted by n_i^2: the diagonal of
+    `rotation_null_similarity` for one member and sector. NaN for an unloaded block."""
+    weights = block.square().sum(dim=1)
+    if not weights.max() > 0:
+        return math.nan
+    weights = weights * (weights > ACTIVE_TOL * weights.max())
+    e = torch.nn.functional.normalize(block, dim=1)
+
+    def kernel(other: Tensor) -> Tensor:
+        return weights @ torch.exp(kappa * (e @ other.T - 1)) @ weights
+
+    own = kernel(e)
+    values = [kernel(e @ r.to(e.dtype)) / own for r in rotations]
+    return torch.stack(values).mean().item()
+
+
+def _symmetric_power(gram: Tensor, power: float) -> Tensor:
+    mu, vectors = torch.linalg.eigh(gram)
+    return vectors @ torch.diag(mu.clamp(min=0) ** power) @ vectors.T
+
+
+def reference_block(block: Tensor, rng: np.random.Generator, match_gram: bool = True) -> Tensor:
+    """(N, d) a reference for `block`: each row keeps its squared norm n_i^2 and takes a
+    direction drawn iid uniform on the sphere; with `match_gram` the result is then mapped by
+    G0^{-1/2} G^{1/2} on the right, so that its Gram is exactly the block's G (the weights then
+    move only as far as G differs from the drawn G0)."""
+    norms = block.norm(dim=1, keepdim=True)
+    directions = torch.as_tensor(rng.standard_normal(tuple(block.shape)), dtype=block.dtype)
+    drawn = norms * torch.nn.functional.normalize(directions, dim=1)
+    if not match_gram:
+        return drawn
+    return drawn @ _symmetric_power(drawn.T @ drawn, -0.5) @ _symmetric_power(block.T @ block, 0.5)
+
+
+def reference_self_rotation(
+    block: Tensor,
+    rotations: Sequence[Tensor],
+    rng: np.random.Generator,
+    n_draws: int,
+    match_gram: bool = True,
+    kappa: float = KAPPA,
+) -> tuple[float, float]:
+    """(mean, sd) over n_draws `reference_block`s of their `block_self_rotation`, with the same
+    rotations as the member's own."""
+    if n_draws < 2:
+        raise ValueError(f"n_draws must be at least 2 (for a spread), got {n_draws}")
+    values = torch.tensor(
+        [
+            block_self_rotation(reference_block(block, rng, match_gram), rotations, kappa)
+            for _ in range(n_draws)
+        ],
+        dtype=torch.float64,
+    )
+    return values.mean().item(), values.std().item()
+
+
+@dataclass(frozen=True)
+class SeedSummary:
+    """The seeds of one setting. Over the ordered pairs of distinct members (pairs, M): the
+    loading similarity `between`, its rotation `null` and `excess` = between - null. Per member
+    and sector (B, M): `self_rotation`, and the mean self-rotation of its references:
+    `matched` (Gram matched, with its spread `matched_sd` over draws), `weights_only`, and
+    `gauge` (`gauge_reference`: Q W with Q Haar in O(N), which spreads each sector's loading
+    over all N neurons and so changes the weights as well as the directions)."""
+
+    between: Tensor
+    null: Tensor
+    excess: Tensor
+    self_rotation: Tensor
+    matched: Tensor
+    matched_sd: Tensor
+    weights_only: Tensor
+    gauge: Tensor
+
+
+def seed_summary(
+    Ws: Tensor,
+    sectors: Sectors,
+    n_rotations: int = 50,
+    n_draws: int = 20,
+    n_gauge: int = 20,
+    seed: int = 0,
+    kappa: float = KAPPA,
+) -> SeedSummary:
+    """`SeedSummary` of the members' encoders Ws (B, N, K), B >= 2. The references use the
+    rotations of the rotation null (`sector_rotations` with `seed`); member m draws its
+    references from numpy PCG64 seeded with (seed, m), its gauge reference with seed m."""
+    if Ws.ndim != 3 or Ws.shape[0] < 2:
+        raise ValueError(f"need encoders of at least 2 members (B, N, K), got {tuple(Ws.shape)}")
+    null = rotation_null_similarity(Ws, sectors, n_rotations, seed, kappa)
+    off = ~torch.eye(Ws.shape[0], dtype=torch.bool)
+    rotations = sector_rotations(sectors.dims, n_rotations, seed)
+
+    def references(m: int, match_gram: bool) -> list[tuple[float, float]]:
+        rng = np.random.default_rng([seed, m])
+        blocks = [b.to(torch.float64) for b in sector_loadings(Ws[m], sectors)]
+        return [
+            reference_self_rotation(
+                block, [r[a] for r in rotations], rng, n_draws, match_gram, kappa
+            )
+            for a, block in enumerate(blocks)
+        ]
+
+    members = range(Ws.shape[0])
+    matched = torch.tensor([references(m, True) for m in members], dtype=torch.float64)
+    plain = torch.tensor([references(m, False) for m in members], dtype=torch.float64)
+    gauge = torch.stack(
+        [gauge_reference(W, sectors, n_gauge, n_rotations, m, kappa).mean for m, W in enumerate(Ws)]
+    )
+    return SeedSummary(
+        between=null.between[off],
+        null=null.null[off],
+        excess=(null.between - null.null)[off],
+        self_rotation=torch.diagonal(null.null, dim1=0, dim2=1).T,
+        matched=matched[..., 0],
+        matched_sd=matched[..., 1],
+        weights_only=plain[..., 0],
+        gauge=gauge.to(torch.float64),
+    )
+
+
+# ------------------------------------------------------------------------------ allocation
+@dataclass(frozen=True)
+class Allocation:
+    """How one member's neurons divide among the sectors (M,): `argmax`, the count whose largest
+    loading is on the sector (every neuron counts, however mixed); `pure`, the count of those
+    that are nearly pure (mixing below `quiet`); `participation`, the energy participation
+    ratio (sum_i n_{a,i}^2)^2 / sum_i n_{a,i}^4, the effective number of neurons carrying the
+    sector's loading."""
+
+    argmax: Tensor
+    pure: Tensor
+    participation: Tensor
+
+
+def sector_allocation(norms: Tensor, quiet: float) -> Allocation:
+    """`Allocation` of the loading norms (N, M)."""
+    mixing = cross_sector_mixing(norms)
+    dominant = dominant_sector(norms)
+    pure = (mixing < quiet) & ~mixing.isnan()
+    energy = norms.square()
+    return Allocation(
+        argmax=torch.bincount(dominant, minlength=norms.shape[1]),
+        pure=torch.bincount(dominant[pure], minlength=norms.shape[1]),
+        participation=energy.sum(dim=0).square() / energy.square().sum(dim=0),
+    )
+
+
+# ------------------------------------------------------------------------------ ensemble tuning
+@dataclass(frozen=True)
+class EnsembleTuning:
+    """Per sector a: the projections t[a] (T,) on the preferred direction (from -a_a to a_a);
+    `profiles` (M, T, B), each member's `aligned_profile`; for each sector with d >= 2,
+    `grids[a]` (coords, inside, extent) of `disk_grid` and `maps[a]` (B, G), each member's
+    `population_map` in the sector's `sector_plane`; `counts` (B, M) the argmax allocation."""
+
+    t: list[Tensor]
+    profiles: Tensor
+    grids: dict[int, tuple[Tensor, Tensor, tuple[float, float, float, float]]]
+    maps: dict[int, Tensor]
+    counts: Tensor
+
+
+def ensemble_tuning(
+    Ws: Tensor,
+    bs: Tensor | None,
+    sectors: Sectors,
+    phi: Phi,
+    radii: Sequence[float],
+    n_points: int,
+    grid: int,
+) -> EnsembleTuning:
+    """`EnsembleTuning` of the members Ws (B, N, K), bs (B, N) or None, sector radii a_a."""
+    bias = [None] * Ws.shape[0] if bs is None else list(bs)
+    members = list(zip(Ws, bias, strict=True))
+    t = [torch.linspace(-r, r, n_points, dtype=Ws.dtype) for r in radii]
+
+    def profile(a: int) -> Tensor:
+        return torch.stack([aligned_profile(W, b, sectors, phi, t[a])[a] for W, b in members], 1)
+
+    mapped = [a for a, d in enumerate(sectors.dims) if d >= 2]
+    grids = {a: disk_grid(radii[a], grid) for a in mapped}
+
+    def member_maps(a: int) -> Tensor:
+        plane = sector_plane(sectors.dims[a])
+        coords = grids[a][0]
+        return torch.stack(
+            [population_map(W, b, sectors, a, phi, coords, plane) for W, b in members]
+        )
+
+    counts = torch.stack(
+        [
+            torch.bincount(dominant_sector(loading_norms(W, sectors)), minlength=sectors.M)
+            for W in Ws
+        ]
+    )
+    return EnsembleTuning(
+        t=t,
+        profiles=torch.stack([profile(a) for a in range(sectors.M)]),
+        grids=grids,
+        maps={a: member_maps(a) for a in mapped},
+        counts=counts,
+    )
+
+
+# ------------------------------------------------------------------------------ small helpers
+def drift_threshold(B: int, level: float = 0.95) -> float:
+    """The two-sided Student-t quantile with B - 1 degrees of freedom: a drift whose |mean / SE|
+    over B members is below it is within the `level` interval of 0."""
+    if B < 2:
+        raise ValueError(f"need at least 2 members, got {B}")
+    return float(scipy.stats.t.ppf(0.5 + level / 2, B - 1))
+
+
+def rate_nonlinearity(W: Tensor, b: Tensor | None, x: Tensor, phi: Phi) -> float:
+    """mean |phi(h) - h| / mean |h| over the data and neurons: 0 for phi = id, small where phi is
+    nearly linear on the pre-activations the data give."""
+    h = hidden_rates(W, b, x, lambda v: v)
+    return ((phi(h) - h).abs().mean() / h.abs().mean()).item()

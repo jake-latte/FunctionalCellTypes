@@ -2,11 +2,14 @@
 the CLI (`toy_tiny_root`): every section of a done two-sector setting, a partial one and a
 one-sector one yields its text and figures, and says what it cannot show."""
 
+import dataclasses
+
 import pytest
 from matplotlib.figure import Figure
 
 from fct.toy_report import (
     MIR_UNAVAILABLE,
+    basis_note,
     chain_items,
     check_member,
     covariance_items,
@@ -75,14 +78,15 @@ def test_the_member_sections_name_the_member_and_draw(two_lambda):
     assert "most mixed" in _texts(tuning) or _texts(tuning).count("rank 1") == 2
     weights = weight_items(two_lambda, 0)
     assert _figures(weights) == 3  # the member's two bases, every member, the Gram
-    assert "gauge" in _texts(weights)
+    assert "order is arbitrary" in _texts(weights) and "basis" in _texts(weights)
     with pytest.raises(IndexError, match="MEMBER 2"):
         check_member(two_lambda, 2)
 
 
 def test_the_seed_section_compares_members_and_draws_each_2d_sector(two_lambda):
     items = seed_items(two_lambda)
-    assert "between - null" in _texts(items) and "18 degrees" in _texts(items)
+    assert "between - null" in _texts(items) and "Gram-matched" in _texts(items)
+    assert "self - matched" in _texts(items) and "tuning" not in _texts(items)
     assert "chain samples" in _texts(items)
     assert _figures(items) == 2  # two 2-d sectors
 
@@ -112,5 +116,25 @@ def test_a_single_sector_says_why_the_mir_and_mixing_are_not_shown(toy_tiny_root
 
 
 def test_the_overview_items_count_the_statuses(toy_tiny_root):
-    items = overview_items(load_overview(toy_tiny_root))
+    rows = load_overview(toy_tiny_root)
+    items = overview_items(rows)
     assert items[0].startswith("9 settings: 2 done, 1 partial, 6 missing")
+    stale = [dataclasses.replace(rows[8], status="stale"), *rows[:8]]
+    assert overview_items(stale)[0].startswith("9 settings: 2 done, 1 partial, 5 missing, 1 stale")
+
+
+def test_no_section_claims_the_id_law_is_rotation_invariant_under_a_negativity_penalty(two_lambda):
+    """toy_tiny's id setting has neg_lambda 1e5, which breaks h -> R h."""
+    assert two_lambda.cfg.net.phi == "id" and two_lambda.cfg.train.neg_lambda > 0
+    texts = "\n".join(
+        _texts(items(two_lambda)) for items in (tuning_average_items, mixing_items)
+    ) + _texts(weight_items(two_lambda, 0))
+    assert "law is invariant" not in texts
+    assert "would be invariant" in texts  # the mixing note says what the penalty breaks
+    assert "affine" in texts  # the id population map shows the mean loading only
+
+
+def test_the_basis_note_reports_the_computed_nonlinearity():
+    note = basis_note("tanh", 1e5, 0.0123)
+    assert "0.012" in note and "nearly linear" not in note and "neg_lambda = 100000" in note
+    assert "arbitrary" in basis_note("id", 0.0, 0.0)
