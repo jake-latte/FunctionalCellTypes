@@ -305,6 +305,7 @@ def test_the_output_agreement_with_the_target_map():
     assert out.fit[0] == pytest.approx(0.0, abs=1e-20)
     assert out.map_error[0] == pytest.approx(0.0, abs=1e-12)
     assert out.map_error[1] == pytest.approx(1.0)
+    torch.testing.assert_close(out.maps[1], 2 * M)
     assert out.offset[1] == pytest.approx(0.5 * 2)  # ||(0.5, 0.5, 0.5, 0.5)||
     assert out.fit[2] == pytest.approx(0.01 / (y.square().mean()).item(), rel=0.15)
     assert 0 < out.map_error[2] < 0.05

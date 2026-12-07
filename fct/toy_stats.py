@@ -405,11 +405,13 @@ def temperature_windows(
 @dataclass(frozen=True)
 class OutputAgreement:
     """Per member (B,): the fit mean (f - y)^2 / mean y^2 on the data, and the least-squares
-    affine fit f ~ A z + c of the member's end-to-end map: ||A - M||_F / ||M||_F and ||c||."""
+    affine fit f ~ A z + c of the member's end-to-end map: ||A - M||_F / ||M||_F and ||c||;
+    the fitted maps A (B, D, K)."""
 
     fit: Tensor
     map_error: Tensor
     offset: Tensor
+    maps: Tensor
 
 
 def output_agreement(x: Tensor, y: Tensor, Z: Tensor, M: Tensor) -> OutputAgreement:
@@ -426,6 +428,7 @@ def output_agreement(x: Tensor, y: Tensor, Z: Tensor, M: Tensor) -> OutputAgreem
         fit=(Z64 - y64).square().mean(dim=(1, 2)) / y64.square().mean(),
         map_error=torch.linalg.matrix_norm(A - M64) / torch.linalg.matrix_norm(M64),
         offset=coef[:, -1].norm(dim=1),
+        maps=A,
     )
 
 
