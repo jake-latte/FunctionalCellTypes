@@ -898,30 +898,44 @@ class ToyRun:
     law: tuple[Tensor, Tensor] | None = None  # `population_law` of an online run, else None
 
 
-def load_toy_run(cache_dir: Path | str) -> ToyRun:
-    """Read the trained run in CACHE_DIR (config.json, data/dataset.pt, train/final.pt).
-    ValueError, before reading any weights, for a run that is not of task 'toy', not L = 1,
-    or has a spatial weight prior. An online run (`train.batch_size`) trained on the task's law,
-    not on the dataset (its evaluation set), so its `law` is set and its predictions use it."""
-    cache_dir = Path(cache_dir)
-    cfg = load_config(cache_dir / "config.json")
+def check_toy_config(cfg: Config, where: str) -> None:
+    """ValueError, naming `where`, for a config the toy analysis cannot read: not of task 'toy',
+    not L = 1, or with a spatial weight prior (the analysis and its shift assume the plain
+    weight L2 norm)."""
     if cfg.data.task != "toy":
-        raise ValueError(f"the run in {cache_dir} is of task {cfg.data.task!r}, not 'toy'")
+        raise ValueError(f"the run in {where} is of task {cfg.data.task!r}, not 'toy'")
     if cfg.net.L != 1:
         raise ValueError(
             f"the toy analysis needs a one-hidden-layer net (L = 1), got L = {cfg.net.L}"
         )
     if cfg.spatial is not None:
         raise ValueError(
-            f"the run in {cache_dir} has a spatial weight prior; the toy analysis (and its "
+            f"the run in {where} has a spatial weight prior; the toy analysis (and its "
             "prior shift) assumes the plain weight L2 norm"
         )
-    dataset = get_dataset(cache_dir, cfg)
-    net, _ = load_trained(cache_dir, cfg, resolve_device(cfg), resolve_dtype(cfg.dtype))
+
+
+def toy_run(cfg: Config, dataset: Dataset, net: Net) -> ToyRun:
+    """The `ToyRun` of a trained (or checkpointed) `net` of the toy config `cfg` on its dataset
+    (the training data, or an online run's evaluation set). `check_toy_config` first."""
     W, b = toy_encoders(net)
     shift = prior_shift(cfg) if cfg.train.rate_lambda > 0 else None
     law = population_law(cfg, W.device, W.dtype) if cfg.train.online else None
     return ToyRun(W, b, dataset, toy_sectors(dataset), get_phi(cfg.net.phi), cfg, shift, law)
+
+
+def load_toy_run(cache_dir: Path | str) -> ToyRun:
+    """Read the trained run in CACHE_DIR (config.json, data/dataset.pt, train/final.pt).
+    ValueError, before reading any weights, for a run that is not of task 'toy', not L = 1,
+    or has a spatial weight prior (`check_toy_config`). An online run (`train.batch_size`)
+    trained on the task's law, not on the dataset (its evaluation set), so its `law` is set and
+    its predictions use it."""
+    cache_dir = Path(cache_dir)
+    cfg = load_config(cache_dir / "config.json")
+    check_toy_config(cfg, str(cache_dir))
+    dataset = get_dataset(cache_dir, cfg)
+    net, _ = load_trained(cache_dir, cfg, resolve_device(cfg), resolve_dtype(cfg.dtype))
+    return toy_run(cfg, dataset, net)
 
 
 def run_measures(run: ToyRun) -> list[ToyMeasures]:
