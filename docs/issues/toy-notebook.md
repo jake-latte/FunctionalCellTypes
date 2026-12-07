@@ -1,7 +1,7 @@
 ---
 type: data-science
 complexity: complex
-status: in review
+status: done
 ---
 
 <!-- status: todo | in progress | in review | done | blocked |
@@ -215,3 +215,8 @@ First looks (member mean ± SE over B = 8; not a results note):
    notebook (tested through $FCT_EXP_ROOT).
 8. `setting_overview`, `seed_summary`, `sector_allocation` and `ensemble_tuning` are in toy_stats,
    with unit tests.
+
+## Merge (2026-12-07)
+Review: fix first (the seed gauge reference was an artefact; wrong gauge claims; allocation criterion; races; hand-typed
+text), fixed; confirmation review: merge (the Gram-matched reference reproduced at 400 rotations / 60 draws). Worker full
+suite at 4693270: 4440 passed. Fast-forwarded to main. Settings 0 and 1 of toy-exp were still running at merge.
