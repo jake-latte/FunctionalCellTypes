@@ -71,7 +71,7 @@ from fct.toy_stats import (
     slice_rates,
     temperature_windows,
 )
-from fct.toy_view import OverviewRow, ToyData, net_outputs, overview_table
+from fct.toy_view import OverviewRow, ToyData, net_outputs, no_samples_reason, overview_table
 
 LOSS_PARTS = ("loss", "mse", "weight_l2", "rate_l2", "neg_l2", "bias_l2")
 GRID = 41  # points per side of a tuning map
@@ -176,6 +176,8 @@ def mir_items(data: ToyData) -> list[Item]:
     sectors = data.run.sectors
     if sectors.M < 2:
         return [MIR_UNAVAILABLE]
+    if not data.cfg.train.samples_on:
+        return [f"MIR is not available: {no_samples_reason(data.cfg.train)}."]
     if data.chain is None:
         return ["MIR is not available: the run has written no chain samples yet."]
     tc, chain = data.cfg.train, data.chain
@@ -683,6 +685,9 @@ def seed_items(data: ToyData) -> list[Item]:
 # ------------------------------------------------------------------------------ chain drift
 def chain_items(data: ToyData) -> list[Item]:
     """The measures along the chain samples, and their drift from the first half to the second."""
+    if not data.cfg.train.samples_on:
+        reason = no_samples_reason(data.cfg.train)
+        return [f"The chain drift does not apply: {reason}. The end state's measures are above."]
     chain = data.chain
     if chain is None or len(chain) < 2:
         n = 0 if chain is None else len(chain)
@@ -736,8 +741,15 @@ def chain_items(data: ToyData) -> list[Item]:
 # ------------------------------------------------------------------------------ temperature
 def temperature_items(data: ToyData) -> list[Item]:
     """T_eff beta per window of the run, from the logged param_msd."""
+    if data.cfg.train.optimizer != "sgld":
+        optimizer = data.cfg.train.optimizer.capitalize()
+        text = (
+            "T_eff beta does not apply: it compares a step's displacement with the noise SGLD "
+            f"injects, and this run is optimised by {optimizer}, which injects none."
+        )
+        return [text]
     if "param_msd" not in data.history:
-        return ["T_eff beta is not available: the history has no param_msd (not an SGLD run)."]
+        return ["T_eff beta is not available: the history has no param_msd."]
     tc = data.cfg.train
     step = sgld_step(tc, data.cfg.net.N)
     edges, ratio = temperature_windows(

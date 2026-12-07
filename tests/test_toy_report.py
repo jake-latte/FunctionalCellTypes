@@ -27,7 +27,12 @@ from fct.toy_report import (
     weight_items,
 )
 from fct.toy_view import load_overview, load_toy_exp, load_toy_setting
-from tests.conftest import TOY_TINY_DONE, TOY_TINY_PARTIAL, TOY_TINY_PARTIAL_STEP
+from tests.conftest import (
+    TOY_ADAM_TINY_DONE,
+    TOY_TINY_DONE,
+    TOY_TINY_PARTIAL,
+    TOY_TINY_PARTIAL_STEP,
+)
 
 ISO, TWO_LAMBDA = TOY_TINY_DONE
 
@@ -138,3 +143,39 @@ def test_the_basis_note_reports_the_computed_nonlinearity():
     note = basis_note("tanh", 1e5, 0.0123)
     assert "0.012" in note and "nearly linear" not in note and "neg_lambda = 100000" in note
     assert "arbitrary" in basis_note("id", 0.0, 0.0)
+
+
+@pytest.fixture(scope="module")
+def adam_two_lambda(toy_adam_tiny_root):
+    return _data(toy_adam_tiny_root, TOY_ADAM_TINY_DONE)
+
+
+# The sections an Adam run (`toy_adam_tiny`) draws: those of the end state. The chain sections
+# and the effective temperature do not apply to a run that converges to one point.
+ADAM_DRAWS = ("loss", "tuning_average", "covariance", "sector_weights", "mixing", "rates", "output")
+
+
+@pytest.mark.parametrize("name", ADAM_DRAWS)
+def test_every_end_state_section_of_an_adam_run_draws(adam_two_lambda, name):
+    items_of, n_figures = SECTIONS[name]
+    assert _figures(items_of(adam_two_lambda)) == n_figures
+
+
+@pytest.mark.parametrize("items_of", [mir_items, chain_items])
+def test_an_adam_run_says_it_has_no_chain_because_it_samples_nothing(adam_two_lambda, items_of):
+    items = items_of(adam_two_lambda)
+    assert _figures(items) == 0
+    text = _texts(items)
+    assert "draws no chain samples" in text and "Adam" in text and "minimum" in text
+    assert "so far" not in text and "yet" not in text  # it will never have any
+
+
+def test_an_adam_run_says_the_effective_temperature_is_for_sgld_only(adam_two_lambda):
+    items = temperature_items(adam_two_lambda)
+    assert _figures(items) == 0 and "Adam" in _texts(items) and "SGLD" in _texts(items)
+
+
+def test_the_seed_section_of_an_adam_run_compares_end_states_only(adam_two_lambda):
+    items = seed_items(adam_two_lambda)
+    assert "between - null" in _texts(items) and "chain samples" not in _texts(items)
+    assert _figures(items) == 2

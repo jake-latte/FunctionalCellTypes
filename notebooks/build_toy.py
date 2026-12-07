@@ -1,6 +1,6 @@
 """Build and execute `toy.ipynb`, the notebook of a toy experiment (the `toy` preset: toy.tex's
 one-hidden-layer model, three latent spectra x three activation settings, an ensemble of SGLD
-chains per setting).
+chains per setting; or the `toy_adam` preset, the same objective minimised by Adam).
 
 Pick a setting by FACETS (spectrum "iso" / "two-lambda" / "two-d", phi "id" / "relu" / "tanh") and
 an ensemble MEMBER, and see: an overview of every setting; the loss curves; the MIR over the chain
@@ -40,9 +40,11 @@ FACETS_LINE = "FACETS = "
 
 INTRO = """# The toy model (latex/article/appendix/toy.tex) in the pipeline: one setting of a toy experiment
 
-A one-hidden-layer net with biases, h = W z + b, f = V phi(h) / N + c / sqrt(N), trained by SGLD
-with online learning to output y = M z, under a rate penalty, a negativity penalty (id, tanh) and
-priors. The latents are uniform in a ball per symmetry sector (dimension d_a, radius a_a) and
+A one-hidden-layer net with biases, h = W z + b, f = V phi(h) / N + c / sqrt(N), trained with
+online learning to output y = M z, under a rate penalty, a negativity penalty (id, tanh) and
+priors: by SGLD, which samples the law exp(-beta L) (the `toy` preset), or by Adam, which finds
+the minimum of the same L (`toy_adam`). An Adam run has no chain samples and no temperature, so
+the MIR, the chain and the effective temperature sections say so instead. The latents are uniform in a ball per symmetry sector (dimension d_a, radius a_a) and
 rotated by a seeded S, so the sectors are not coordinate blocks. toy.tex predicts:
 
 - the Gram Q~ = (W S)^T (W S) is block diagonal in the sector basis (off-block mass 0) and

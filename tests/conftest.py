@@ -134,3 +134,29 @@ def toy_tiny_root(tmp_path_factory) -> Path:
     sample_path(train / "samples", 300).unlink()
     assert (train / f"ckpt_{TOY_TINY_PARTIAL_STEP:06d}.pt").exists()
     return root
+
+
+# Settings of `toy_adam_tiny` that `toy_adam_tiny_root` trains: two-lambda / id to the end, and
+# two-lambda / relu left as a run stopped at its step-200 checkpoint.
+TOY_ADAM_TINY_DONE = 3
+TOY_ADAM_TINY_PARTIAL = 4
+
+
+@pytest.fixture(scope="session")
+def toy_adam_tiny_root(tmp_path_factory) -> Path:
+    """The `toy_adam_tiny` experiment (Adam, 300 steps, no chain samples) with a checkpoint every
+    100 steps, trained through `fct exp run`: setting `TOY_ADAM_TINY_DONE` done,
+    `TOY_ADAM_TINY_PARTIAL` stopped at its step-200 checkpoint (its final.pt removed), the
+    other seven never run. Readers must not write into it."""
+    from fct.cli import main
+    from fct.exp import expand, load_exp, setting_dir
+
+    root = tmp_path_factory.mktemp("toy_adam_tiny") / "toy"
+    init = ["exp", "init", str(root), "--preset", "toy_adam_tiny", "--set", "save_int=100"]
+    assert main(init) == 0
+    for index in (TOY_ADAM_TINY_DONE, TOY_ADAM_TINY_PARTIAL):
+        assert main(["exp", "run", str(root), "--index", str(index)]) == 0
+    train = setting_dir(root, expand(load_exp(root))[TOY_ADAM_TINY_PARTIAL]) / "train"
+    (train / "final.pt").unlink()
+    assert (train / "ckpt_000200.pt").exists()
+    return root

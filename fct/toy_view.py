@@ -29,7 +29,7 @@ import torch
 from torch import Tensor
 
 from fct.cache import cache_paths, load_artefact
-from fct.config import Config, resolve_dtype
+from fct.config import Config, TrainConfig, resolve_dtype
 from fct.exp import (
     AXIS_LINK,
     ExpConfig,
@@ -428,6 +428,18 @@ def load_toy_setting(root: Path, exp: ExpConfig, setting: Setting) -> ToyData:
     )
 
 
+def no_samples_reason(tc: TrainConfig) -> str:
+    """Why a run that draws no chain samples (train.sample_int 0) has none, for the texts of the
+    sections that read the chain."""
+    reason = "this run draws no chain samples (train.sample_int 0)"
+    if tc.optimizer == "sgld":
+        return reason
+    return (
+        f"{reason}: Adam converges to one point, the minimum of the loss (the mode of the law "
+        "exp(-beta L) that SGLD samples), so there is no chain to read"
+    )
+
+
 def load_text(data: ToyData) -> str:
     """What was read: the setting, its status and progress, and the samples."""
     chain = "no chain samples" if data.chain is None else f"{len(data.chain)} chain samples"
@@ -442,16 +454,22 @@ def load_text(data: ToyData) -> str:
         if later
         else ""
     )
+    sampled = data.cfg.train.samples_on
+    unsampled = "" if sampled else f" Note: {no_samples_reason(data.cfg.train)}."
     if data.provisional:
+        read = (
+            f"its latest checkpoint and the {chain}{epochs} up to it"
+            if sampled
+            else "its latest checkpoint"
+        )
         return (
             f"{head}: **PARTIAL, step {data.step} of {data.n_steps}**. The run has not reached "
             "its end (no final.pt: it stopped, or is still running), so everything below is "
-            f"read from its latest checkpoint and the {chain}{epochs} up to it: provisional "
-            f"numbers, not the end state.{skipped}"
+            f"read from {read}: provisional numbers, not the end state.{skipped}{unsampled}"
         )
     return (
         f"{head}: done, step {data.step} of {data.n_steps}; {data.B} members; "
-        f"{chain}{epochs}.{skipped}"
+        f"{chain}{epochs}.{skipped}{unsampled}"
     )
 
 

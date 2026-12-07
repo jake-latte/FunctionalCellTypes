@@ -24,7 +24,13 @@ from fct.toy_view import (
     read_chain,
     spectrum_name,
 )
-from tests.conftest import TOY_TINY_DONE, TOY_TINY_PARTIAL, TOY_TINY_PARTIAL_STEP
+from tests.conftest import (
+    TOY_ADAM_TINY_DONE,
+    TOY_ADAM_TINY_PARTIAL,
+    TOY_TINY_DONE,
+    TOY_TINY_PARTIAL,
+    TOY_TINY_PARTIAL_STEP,
+)
 
 SETTINGS = expand(preset("toy_tiny"))
 
@@ -202,3 +208,18 @@ def test_the_chain_stops_at_the_step_of_the_weights(toy_tiny_root):
     chain = read_chain(setting_dir(root, setting), cfg, up_to=200)
     assert chain.epochs == (100, 200) and chain.left_out == 1
     assert read_chain(setting_dir(root, setting), cfg, up_to=50) is None
+
+
+def test_an_adam_run_is_read_without_a_chain_and_says_why(toy_adam_tiny_root):
+    data = load_toy_setting(*_setting(toy_adam_tiny_root, TOY_ADAM_TINY_DONE))
+    assert data.status == "done" and data.chain is None
+    assert (data.step, data.n_steps) == (300, 300)
+    assert "draws no chain samples" in load_text(data) and "Adam" in load_text(data)
+
+
+def test_a_partial_adam_run_is_read_from_its_checkpoint_without_a_chain(toy_adam_tiny_root):
+    data = load_toy_setting(*_setting(toy_adam_tiny_root, TOY_ADAM_TINY_PARTIAL))
+    assert data.provisional and data.chain is None and data.step == 200
+    text = load_text(data)
+    assert "PARTIAL, step 200 of 300" in text and "read from its latest checkpoint:" in text
+    assert "draws no chain samples" in text
