@@ -1,0 +1,54 @@
+{
+  "description": "The Adam twin of `toy`: the minimum (the MAP) of the objective whose law `toy` samples with SGLD. latex/article/appendix/toy.tex states its predictions for energy minima, so this is the run they are about: does the one-hidden-layer net with biases (h = U z / sqrt(K) + b, f = V^T phi(h) / N + c / sqrt(N)) at the minimum of the fit plus the rate and negativity penalties have Q~ block-diagonal in the sector basis with q_a = 1 / sqrt(lambda_a + a_a^2), non-negative rates with b_i = sum_a a_a |u~_a,i|, and neurons that each load one sector? The design is `toy`'s: 9 settings, the three latent spectra iso (d = 4, radius 1), two-lambda (d = (2, 2), radii (1, 0.5); predicted q^1/q^0 = 1.99) and two-d (d = (2, 4), radii 1; predicted 1.03) on task 'toy' (x = z, y = M z, D_out = K), crossed with the linked activation settings id, relu and tanh; L = 1, N = 64, net.bias, B = 8 members (each its own seed and data stream), online learning on fresh batches of 256, P = 4096 evaluation samples for fct.toy_analysis, no monitor, the same seeds and lr 0.003125. The law and the mapping: SGLD samples exp(-beta L) with L = (N / 2) mse + weight_lambda / (2 beta) |W|^2 + rate_lambda / (2 beta) E sum phi^2 + neg_lambda / (2 beta) E sum min(phi, 0)^2 + |b|^2 / (2 beta bias_var) (fct.train.loss_coefficients), so only the fit carries beta in the law. Adam minimises L at beta = 1, so the same L needs every penalty of `toy` divided by its beta 1e5 and bias_var multiplied by it: weight_lambda 1e-5 (toy 1), rate_lambda 1e-2 (1e3), neg_lambda 1 for id and tanh (1e5), 0 for relu, bias_var 1e5 (1). tests/test_toy_adam_presets.py checks, setting by setting, that the loss coefficients equal `toy`'s. At `toy`'s values instead Adam stalls far from the fit (mse about 0.15 in a 2e4-step check). Run length (local runs, scripts/toy_adam_convergence.py, docs/issues/toy-adam-preset.md): 1.2e6 steps, checkpoints every 1e4. For id and tanh at two-lambda and two-d every measure (the fit, q^1/q^0, the off-block mass, the mixing, the non-negative fraction, b/b*, each penalty) is on its plateau by 1.2e5 steps (most by 2e4; the hidden-bias norm is the slowest). relu's cross-sector mixing is far slower: at two-lambda it falls from 0.69 (5e4) to 0.64 (2e5) and plateaus at 0.587 from 7.5e5; 1.2e6 is 1.6 times that. At 11 ms per step (the cluster's speed on `toy`) a setting takes 3.7 h, inside the 8 h of jobs/fct_exp.sh; a task that hits the limit resumes from its last checkpoint, losing at most 1e4 steps. Measured locally at the end (two-lambda; two-d in brackets): fit 4e-5, 2.4e-5 and 7e-5 of the signal for id, relu and tanh (7.6e-5, 4.1e-5, 1.5e-4); q^1/q^0 1.98, 1.88, 2.00 against 1.99 (1.15, 1.21, 1.13 against 1.03); off-block mass 0.002 (0.002-0.003); mixing 0.014 (id), 0.015 (tanh), 0.59 (relu) (0.020, 0.020, 0.69 and falling); non-negative fraction 0.925 (0.93-0.934) for id and tanh; b/b* 0.74 (0.64) for id and tanh and 0.002 for relu, whose biases go to 0. The penalties sit at the SGLD run's levels or a little below (weight 5.9e3 against 6.0e3 at two-lambda id). Caveats. (a) Minibatch jitter: at a fixed lr the end state jitters around the minimum. Over the last half of a run the member-mean fit varies by 1-4%, the mixing and off-block mass by 3-14% of their small values, the negativity penalty by under 1%, and q^1/q^0, the non-negative fraction, b/b* and the other penalties by 0.1% or less. The jitter also lifts the floor of the small measures: at lr 0.001 the id mixing ends at 0.009 and the off-block mass at 0.0012 instead of 0.014 and 0.0018, the rest within 0.5% (the fit 4%). There is no lr schedule. (b) relu's mixing at two-d has not plateaued even at 1e6 steps (0.739 at 5e4, 0.692 at 1e6, falling steadily) while every loss part is flat to four digits: it moves along a nearly flat direction of L, so its end value depends on the run length. At two-lambda, lr 0.01 hardly sped relu's drift up. (c) There are no chain samples (Adam converges to one point), so the notebook's chain, MIR and effective-temperature sections do not apply; the seed comparison reads the B end states. (d) The two-d q^1/q^0 of 1.13-1.21 against a predicted 1.03 is seen at the minimum too, so it is not a temperature effect. (e) For relu and tanh toy.tex's prediction is approximate, since the rate term is not |h|^2.",
+  "N": 64,
+  "P": 4096,
+  "n_epochs": 1200000,
+  "lr": 0.003125,
+  "log_int": 1000,
+  "save_int": 10000,
+  "monitor_int": 0,
+  "monitor_bins": 10,
+  "monitor_shuffles": 2,
+  "sample_start": 0,
+  "sample_int": 0,
+  "member_noise": false,
+  "linear_teacher": {
+    "n_features": 8,
+    "n_latents": 3,
+    "latent_min": -1.0,
+    "latent_max": 1.0
+  },
+  "object_action": {
+    "grid_size": 3,
+    "max_objects": 2
+  },
+  "what_where": {
+    "n_motifs": 4
+  },
+  "dtype": "float32",
+  "device": "auto",
+  "task": "toy",
+  "L": 1,
+  "B": 8,
+  "bias": true,
+  "bias_var": 100000.0,
+  "phi": "id",
+  "weight_lambda": 1e-05,
+  "rate_lambda": 0.01,
+  "optimizer": "adam",
+  "beta": 1.0,
+  "sgld_step_version": 2,
+  "batch_size": 256,
+  "axes": {
+    "data.toy_sector_dims+data.toy_sector_radii": [
+      [[4], [1.0]],
+      [[2, 2], [1.0, 0.5]],
+      [[2, 4], [1.0, 1.0]]
+    ],
+    "net.phi+train.neg_lambda": [
+      ["id", 1.0],
+      ["relu", 0.0],
+      ["tanh", 1.0]
+    ]
+  }
+}

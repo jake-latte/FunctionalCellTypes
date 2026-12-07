@@ -65,6 +65,8 @@ PACKAGED = [
     "spatial_tiny",
     "tiny",
     "toy",
+    "toy_adam",
+    "toy_adam_tiny",
     "toy_tiny",
 ]
 

@@ -62,6 +62,8 @@ NOT_PYTHON_ERA_TEXT = {
     "modularity_phase_transition_spatial",
     "phase_transition",
     "toy",
+    "toy_adam",
+    "toy_adam_tiny",
     "toy_tiny",
 }
 NEW_EXP_JSON = {

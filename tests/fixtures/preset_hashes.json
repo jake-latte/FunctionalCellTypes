@@ -1933,5 +1933,79 @@
    "toy/s0007_toy_sector_dims2_4+toy_sector_radii1_1_relu+neg_lambda0",
    "toy/s0008_toy_sector_dims2_4+toy_sector_radii1_1_tanh+neg_lambda100000"
   ]
+ },
+ "toy_adam": {
+  "exp_hash": "6616c5a36211",
+  "n_settings": 9,
+  "train": [
+   "b2185addf96b",
+   "94e4fc529c18",
+   "fd01becb8ec6",
+   "fec95c35983f",
+   "f0ea7ab309f9",
+   "46fde6fa4fe0",
+   "64bcc3017d51",
+   "6bb525dace3d",
+   "71a023065766"
+  ],
+  "solve": [
+   "e2a7f57e93e6",
+   "a13d9c55d3c8",
+   "c1acbb562d51",
+   "5722335d1f75",
+   "cbe7989d8cb6",
+   "39212bb3b652",
+   "32255389bed2",
+   "a51ae99f7f8c",
+   "657cf5064596"
+  ],
+  "relpaths": [
+   "toy/s0000_toy_sector_dims4+toy_sector_radii1_id+neg_lambda1",
+   "toy/s0001_toy_sector_dims4+toy_sector_radii1_relu+neg_lambda0",
+   "toy/s0002_toy_sector_dims4+toy_sector_radii1_tanh+neg_lambda1",
+   "toy/s0003_toy_sector_dims2_2+toy_sector_radii1_0.5_id+neg_lambda1",
+   "toy/s0004_toy_sector_dims2_2+toy_sector_radii1_0.5_relu+neg_lambda0",
+   "toy/s0005_toy_sector_dims2_2+toy_sector_radii1_0.5_tanh+neg_lambda1",
+   "toy/s0006_toy_sector_dims2_4+toy_sector_radii1_1_id+neg_lambda1",
+   "toy/s0007_toy_sector_dims2_4+toy_sector_radii1_1_relu+neg_lambda0",
+   "toy/s0008_toy_sector_dims2_4+toy_sector_radii1_1_tanh+neg_lambda1"
+  ]
+ },
+ "toy_adam_tiny": {
+  "exp_hash": "6616c5a36211",
+  "n_settings": 9,
+  "train": [
+   "9caa9d14ca40",
+   "a76708f4f612",
+   "af916adfda54",
+   "be8fdc80a462",
+   "4ef41c8c052f",
+   "2adb6a1cf711",
+   "e9f04820b6c2",
+   "7d0abc293aa1",
+   "5779638d3e0d"
+  ],
+  "solve": [
+   "3012d1592ee4",
+   "25d446ce3824",
+   "36499b840bb2",
+   "3cf7d7f43c60",
+   "53badb67b096",
+   "e36461e2143d",
+   "b8331ea09f20",
+   "5bcd67eadd32",
+   "345e2721a8d9"
+  ],
+  "relpaths": [
+   "toy/s0000_toy_sector_dims4+toy_sector_radii1_id+neg_lambda1",
+   "toy/s0001_toy_sector_dims4+toy_sector_radii1_relu+neg_lambda0",
+   "toy/s0002_toy_sector_dims4+toy_sector_radii1_tanh+neg_lambda1",
+   "toy/s0003_toy_sector_dims2_2+toy_sector_radii1_0.5_id+neg_lambda1",
+   "toy/s0004_toy_sector_dims2_2+toy_sector_radii1_0.5_relu+neg_lambda0",
+   "toy/s0005_toy_sector_dims2_2+toy_sector_radii1_0.5_tanh+neg_lambda1",
+   "toy/s0006_toy_sector_dims2_4+toy_sector_radii1_1_id+neg_lambda1",
+   "toy/s0007_toy_sector_dims2_4+toy_sector_radii1_1_relu+neg_lambda0",
+   "toy/s0008_toy_sector_dims2_4+toy_sector_radii1_1_tanh+neg_lambda1"
+  ]
  }
 }

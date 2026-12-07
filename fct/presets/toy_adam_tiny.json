@@ -1,0 +1,54 @@
+{
+  "description": "Tiny CPU twin of `toy_adam`: the same 9 settings (three latent spectra iso, two-lambda, two-d, crossed with id + neg_lambda 1, relu, tanh + neg_lambda 1) and the same objective and optimiser (L = 1, net.bias, online learning, Adam at lr 0.003125 and beta 1, weight_lambda 1e-5, rate_lambda 1e-2, bias_var 1e5: `toy_tiny`'s penalties divided by its SGLD beta 1e5, so Adam minimises the loss whose law `toy_tiny` samples), at N = 16, B = 2, batch 32, an evaluation set of P = 256 and 300 steps, with no chain samples and no monitor. A pipeline check of an Adam toy run (training, the toy analysis and the toy notebook), run in seconds per setting by tests/test_toy_adam_presets.py; not for results: 300 steps is far from the minimum (the fit alone needs about 1e4 steps at N = 64).",
+  "N": 16,
+  "P": 256,
+  "n_epochs": 300,
+  "lr": 0.003125,
+  "log_int": 100,
+  "save_int": 300,
+  "monitor_int": 0,
+  "monitor_bins": 2,
+  "monitor_shuffles": 1,
+  "sample_start": 0,
+  "sample_int": 0,
+  "member_noise": false,
+  "linear_teacher": {
+    "n_features": 8,
+    "n_latents": 3,
+    "latent_min": -1.0,
+    "latent_max": 1.0
+  },
+  "object_action": {
+    "grid_size": 3,
+    "max_objects": 2
+  },
+  "what_where": {
+    "n_motifs": 4
+  },
+  "dtype": "float32",
+  "device": "cpu",
+  "task": "toy",
+  "L": 1,
+  "B": 2,
+  "bias": true,
+  "bias_var": 100000.0,
+  "phi": "id",
+  "weight_lambda": 1e-05,
+  "rate_lambda": 0.01,
+  "optimizer": "adam",
+  "beta": 1.0,
+  "sgld_step_version": 2,
+  "batch_size": 32,
+  "axes": {
+    "data.toy_sector_dims+data.toy_sector_radii": [
+      [[4], [1.0]],
+      [[2, 2], [1.0, 0.5]],
+      [[2, 4], [1.0, 1.0]]
+    ],
+    "net.phi+train.neg_lambda": [
+      ["id", 1.0],
+      ["relu", 0.0],
+      ["tanh", 1.0]
+    ]
+  }
+}
