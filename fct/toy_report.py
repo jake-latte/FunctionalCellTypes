@@ -642,10 +642,11 @@ def chain_items(data: ToyData) -> list[Item]:
         return [f"The chain drift needs at least 2 samples; this run has {n} so far."]
     run, sectors = data.run, data.run.sectors
     measures = chain_measures(chain.epochs, chain.W, chain.b, run.dataset.x, sectors, run.phi)
-    series = {"mixing summary": measures.mixing, "non-negative fraction": measures.nonneg}
+    series = {"non-negative fraction": measures.nonneg}
     references = {"non-negative fraction": 1.0}
-    if sectors.M > 1:
+    if sectors.M > 1:  # with one sector the mixing is 0 and q^ has one entry, by definition
         q = run_measures(run)[0].predicted_weights
+        series["mixing summary"] = measures.mixing
         series["q^_last / q^_first"] = measures.q[:, :, -1] / measures.q[:, :, 0]
         series["off-block mass"] = measures.off_block
         references |= {
@@ -671,9 +672,13 @@ def chain_items(data: ToyData) -> list[Item]:
         f"{chain.epochs[-1]}), per member and their mean, on the evaluation set. The drift is "
         "each member's mean over the second half of its samples minus that over the first half; "
         "its SE is over members, which are independent, so a drift within about 2 SE of 0 is "
-        "consistent with a plateau over the sampled steps. The mixing is the slowest measure "
-        "(it fell throughout a 1e6-step tuning run), so its row is the key plateau check."
+        "consistent with a plateau over the sampled steps."
     )
+    if sectors.M > 1:
+        text += (
+            " The mixing summary is the slowest measure (it fell throughout a 1e6-step tuning "
+            "run), so its row is the key plateau check."
+        )
     figure = fig_chain_series(chain.epochs, series, _title(data, "along the chain"), references)
     return [text, table, figure]
 

@@ -108,6 +108,7 @@ def test_a_single_sector_says_why_the_mir_and_mixing_are_not_shown(toy_tiny_root
     assert _figures(tuning_items(data, 0)) == 1  # the 4-d sector is sliced in a plane
     assert "d > 2" in _texts(tuning_items(data, 0))
     assert _figures(seed_items(data)) == 0  # no 2-d sector to draw
+    assert "mixing" not in _texts(chain_items(data))  # 0 by definition, not a drift to check
 
 
 def test_the_overview_items_count_the_statuses(toy_tiny_root):
