@@ -1,7 +1,7 @@
 ---
 type: data-science
 complexity: simple
-status: in review
+status: done
 ---
 
 <!-- status: todo | in progress | in review | done | blocked |
@@ -189,3 +189,14 @@ Checked on:
 - scripts/toy_adam_convergence.py: the convergence runs and tables.
 - fct/toy_view.py (`no_samples_reason`, `load_text`), fct/toy_report.py (MIR, chain,
   temperature), notebooks/build_toy.py and toy.ipynb (intro).
+
+## Merge (2026-12-07)
+Review: merge. Independently confirmed on the PI's toy-adam (cluster, 2e5 steps): Adam mixing / off-block mass is
+0.014 / 0.002 (two-lambda id), 0.015 / 0.002 (tanh), 0.020 / 0.002 (two-d id and tanh), against SGLD's 0.20-0.24 /
+0.017-0.026. Mixing as "thermal" is inferred, not shown: the direct test is SGLD at a larger beta (thermal mixing
+should fall roughly as beta^-1/2). Adam's 0.014 is a floor set by minibatch jitter (0.009 at lr 1e-3).
+Recommended use: the PI's toy-adam is the converged minimum for id and tanh (settings 0, 2, 3, 5, 6, 8). Only relu at
+two-lambda and two-d (indices 4 and 7) needs the 1.2e6-step preset in a new ROOT; iso relu (index 1) was not checked
+for convergence and is optional. Low follow-ups: observed cluster speed 4.8-13.5 ms/step (1.6-4.5 h per setting, still
+inside 8 h; the test's 11 ms premise is optimistic); no automated notebook test on an Adam ROOT; the ExpConfig comment
+on sgld_step_version is stale for toy_adam; minor nits.
