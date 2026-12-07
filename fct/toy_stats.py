@@ -38,6 +38,7 @@ from fct.spectrum import member_mean_sem
 from fct.tasks import Dataset
 from fct.toy_analysis import (
     Sectors,
+    ToyMeasures,
     active_neurons,
     hidden_rates,
     loading_norms,
@@ -426,3 +427,48 @@ def output_agreement(x: Tensor, y: Tensor, Z: Tensor, M: Tensor) -> OutputAgreem
         map_error=torch.linalg.matrix_norm(A - M64) / torch.linalg.matrix_norm(M64),
         offset=coef[:, -1].norm(dim=1),
     )
+
+
+# ------------------------------------------------------------------------------ overview
+# The overview's columns: key -> what it is. Each is a per-member value; the table shows the
+# mean and SE over members.
+OVERVIEW_COLUMNS = {
+    "fit": "eval mse / mean y^2",
+    "q_ratio": "q^_last / q^_first (predicted in brackets)",
+    "off_block": "off-block mass",
+    "anisotropy": "largest block anisotropy",
+    "mixing": "mixing summary",
+    "nonneg": "non-negative fraction",
+    "negative": "mean negative part / mean |rate|",
+    "bias_ratio": "median b / b*",
+}
+
+
+def _median_ratio(ratio: Tensor | None) -> float:
+    return math.nan if ratio is None else ratio.nanmedian().item()
+
+
+def overview_values(
+    measures: Sequence[ToyMeasures], agreement: OutputAgreement
+) -> dict[str, tuple[float, float]]:
+    """(mean, SE over members) of each `OVERVIEW_COLUMNS` entry, plus "q_pred", the predicted
+    q_last / q_first (SE 0). Needs B >= 2 members."""
+    per_member = {
+        "fit": agreement.fit.tolist(),
+        "q_ratio": [(m.sector_weights[-1] / m.sector_weights[0]).item() for m in measures],
+        "off_block": [m.off_block_mass for m in measures],
+        "anisotropy": [m.block_anisotropy.max().item() for m in measures],
+        "mixing": [m.mixing_summary for m in measures],
+        "nonneg": [m.nonneg_overall for m in measures],
+        "negative": [m.relative_negative for m in measures],
+        "bias_ratio": [_median_ratio(m.bias_ratio_predicted) for m in measures],
+    }
+
+    def mean_sem(values: list[float]) -> tuple[float, float]:
+        mean, sem = member_mean_sem(torch.tensor(values, dtype=torch.float64))
+        return mean.item(), sem.item()
+
+    q = measures[0].predicted_weights
+    return {key: mean_sem(v) for key, v in per_member.items()} | {
+        "q_pred": ((q[-1] / q[0]).item(), 0.0)
+    }

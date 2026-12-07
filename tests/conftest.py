@@ -106,3 +106,31 @@ def unset_points_hashed_as_none(monkeypatch):
         return payload
 
     monkeypatch.setattr(MeanFieldConfig, "hash_payload", as_none)
+
+
+# Settings of `toy_tiny` that `toy_tiny_root` trains: iso / id and two-lambda / id run to the
+# end; two-lambda / relu is left as a run stopped at a checkpoint.
+TOY_TINY_DONE = (0, 3)
+TOY_TINY_PARTIAL = 4
+TOY_TINY_PARTIAL_STEP = 200
+
+
+@pytest.fixture(scope="session")
+def toy_tiny_root(tmp_path_factory) -> Path:
+    """The `toy_tiny` experiment (300 steps, samples at 100, 200, 300) with a checkpoint every
+    100 steps, trained through `fct exp run`: settings `TOY_TINY_DONE` done, `TOY_TINY_PARTIAL`
+    stopped at its step-200 checkpoint as a run cut by the walltime leaves it (its final.pt and
+    its step-300 sample removed), the other six never run. Readers must not write into it."""
+    from fct.cli import main
+    from fct.exp import expand, load_exp, setting_dir
+    from fct.samples import sample_path
+
+    root = tmp_path_factory.mktemp("toy_tiny") / "toy"
+    assert main(["exp", "init", str(root), "--preset", "toy_tiny", "--set", "save_int=100"]) == 0
+    for index in (*TOY_TINY_DONE, TOY_TINY_PARTIAL):
+        assert main(["exp", "run", str(root), "--index", str(index)]) == 0
+    train = setting_dir(root, expand(load_exp(root))[TOY_TINY_PARTIAL]) / "train"
+    (train / "final.pt").unlink()
+    sample_path(train / "samples", 300).unlink()
+    assert (train / f"ckpt_{TOY_TINY_PARTIAL_STEP:06d}.pt").exists()
+    return root
