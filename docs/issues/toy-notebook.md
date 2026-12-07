@@ -168,6 +168,9 @@ First looks (member mean ± SE over B = 8; not a results note):
 - The mixing plateau at about 0.23 (id, tanh) is resolved by the chain; why it is not 0 is still
   open (the positivity is soft: 6-7% of rates negative, b about 0.67 b*).
 - The MIR of id (0.89) is below tanh's (0.96) at equal mixing; not looked into.
+- In the id loss curves (log steps) bias_l2 still falls slowly after 1e5 steps (member mean
+  about 8 at 1e5, about 6 at 4e6) and wanders per member, while the other parts are flat: a
+  slow direction in the biases, read off the figure only.
 - Settings 0 and 1 were still running (iso, id and relu), so their overview rows are provisional;
   the notebook reads them as they are when executed.
 - The executed copies hold numbers that differ slightly from the overview shown in an earlier
